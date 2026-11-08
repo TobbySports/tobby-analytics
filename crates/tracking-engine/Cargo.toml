@@ -1,0 +1,15 @@
+[package]
+name = "tracking-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+shared-types = { path = "../shared-types" }
+serde.workspace = true
+tracing.workspace = true
+
+# Descomentar cuando se integre el tracking real por vision por computadora:
+# ort = "2"              # onnxruntime bindings (inferencia de modelos de deteccion)
+# opencv = "0.93"         # procesamiento de frames, homografia de cancha
+# ffmpeg-next = "7"       # decodificacion/encodificacion de video
