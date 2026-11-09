@@ -6,6 +6,7 @@ Cargo.lock.bak
 # Node / frontend
 frontend/node_modules
 frontend/dist
+frontend/.angular
 desktop/node_modules
 desktop/dist
 

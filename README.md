@@ -5,7 +5,7 @@ App de escritorio para tracking y analisis de video deportivo (estilo Metrica Ne
 ## Stack
 
 - **Desktop**: [Tauri 2](https://tauri.app/) (Rust + WebView nativo, sin Chromium embebido)
-- **Frontend**: Svelte + TypeScript + Vite
+- **Frontend**: Angular + TypeScript (Angular CLI 22, build con esbuild, tests con Vitest)
 - **Capa de datos**: SQLite embebido (`rusqlite`) por defecto, modo local-first sin servidor
 - **Backend opcional**: axum + WebSocket, para correr en una PC de la red local y compartir datos entre varios clientes (ver `backend/`)
 - **Tracking engine**: crate separado (`crates/tracking-engine`) pensado para integrar ONNX Runtime + OpenCV + FFmpeg
@@ -22,7 +22,7 @@ tobby-analytics/
 ├── backend/                 # servidor axum opcional (modo LAN multi-usuario)
 ├── desktop/
 │   └── src-tauri/          # shell de Tauri, usa shared-types y core-db directo
-└── frontend/                # UI Svelte + TS + Vite
+└── frontend/                # UI Angular + TypeScript
 ```
 
 ## Modo de uso
@@ -41,8 +41,11 @@ El backend (`backend/`) puede correr en cualquier PC de la red local (o un Raspb
 # Instalar dependencias del frontend
 cd frontend && npm install
 
-# Correr la app de escritorio en modo dev (levanta Vite + Tauri)
+# Correr la app de escritorio en modo dev (levanta Angular dev server + Tauri)
 cd desktop/src-tauri && cargo tauri dev
+
+# Correr los tests del frontend (Vitest)
+cd frontend && npm test -- --watch=false
 
 # Correr el backend opcional (modo servidor LAN)
 cd backend && cargo run

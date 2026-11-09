@@ -1,0 +1,11 @@
+<main>
+  <h1>Tobby Analytics</h1>
+  <p>Scaffold Angular: esto llama al comando <code>add_event</code> en Rust, que escribe en SQLite via <code>core-db</code>.</p>
+
+  <input [(ngModel)]="eventName" placeholder="nombre del evento" />
+  <button (click)="addEvent()">Guardar evento</button>
+
+  @if (status()) {
+    <p>{{ status() }}</p>
+  }
+</main>

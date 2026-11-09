@@ -1,0 +1,13 @@
+main {
+  max-width: 480px;
+  margin: 4rem auto;
+  font-family: system-ui, sans-serif;
+  text-align: center;
+}
+input {
+  margin-right: 0.5rem;
+  padding: 0.4rem 0.6rem;
+}
+button {
+  padding: 0.4rem 0.8rem;
+}
