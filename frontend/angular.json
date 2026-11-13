@@ -2,7 +2,8 @@
   "$schema": "./node_modules/@angular/cli/lib/config/schema.json",
   "version": 1,
   "cli": {
-    "packageManager": "npm"
+    "packageManager": "npm",
+    "analytics": "af94946f-8a0d-44b0-8a64-f21f745fe576"
   },
   "newProjectRoot": "projects",
   "projects": {
@@ -22,6 +23,11 @@
               {
                 "glob": "**/*",
                 "input": "public"
+              },
+              {
+                "glob": "inter-latin-{400,700}-normal.woff",
+                "input": "node_modules/@fontsource/inter/files",
+                "output": "assets/fonts"
               }
             ],
             "styles": [
@@ -68,7 +74,11 @@
           "defaultConfiguration": "development"
         },
         "test": {
-          "builder": "@angular/build:unit-test"
+          "builder": "@angular/build:unit-test",
+          "options": {
+            "isolate": true,
+            "runnerConfig": "vitest-base.config.mts"
+          }
         }
       }
     }

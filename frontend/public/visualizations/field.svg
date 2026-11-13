@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="680" viewBox="0 0 105 68">
+  <!-- Cancha de fútbol 105 x 68 m (diseño propio, medidas reglamentarias). -->
+  <rect x="0" y="0" width="105" height="68" fill="#2f8f3a"/>
+  <g fill="#2a8234">
+    <rect x="0" y="0" width="10.5" height="68"/><rect x="21" y="0" width="10.5" height="68"/>
+    <rect x="42" y="0" width="10.5" height="68"/><rect x="63" y="0" width="10.5" height="68"/>
+    <rect x="84" y="0" width="10.5" height="68"/>
+  </g>
+  <g fill="none" stroke="#ffffff" stroke-width="0.3">
+    <rect x="1" y="1" width="103" height="66"/>
+    <line x1="52.5" y1="1" x2="52.5" y2="67"/>
+    <circle cx="52.5" cy="34" r="9.15"/>
+    <rect x="1" y="13.84" width="16.5" height="40.32"/>
+    <rect x="87.5" y="13.84" width="16.5" height="40.32"/>
+    <rect x="1" y="24.84" width="5.5" height="18.32"/>
+    <rect x="98.5" y="24.84" width="5.5" height="18.32"/>
+    <path d="M17.5 26.69 A9.15 9.15 0 0 1 17.5 41.31"/>
+    <path d="M87.5 26.69 A9.15 9.15 0 0 0 87.5 41.31"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="52.5" cy="34" r="0.4"/><circle cx="12" cy="34" r="0.4"/><circle cx="93" cy="34" r="0.4"/>
+  </g>
+</svg>

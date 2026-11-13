@@ -1,0 +1,418 @@
+import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { invoke } from '@tauri-apps/api/core';
+import { vi, describe, it, beforeEach, afterEach, expect } from 'vitest';
+import { DatabaseType as D } from '../../core/models/database/database-type.model';
+import { WorkspaceDatabases } from '../../core/services/database/workspace-databases';
+import { DatabaseService } from '../../core/services/database/database-service/database.service';
+import { CodingService } from '../../core/services/coding/coding.service';
+import { CodingPadService, clampPadBounds } from '../../core/services/coding/coding-pad.service';
+import { CodingElementsService } from '../../core/services/coding/coding-elements.service';
+import { UndoRedoService } from '../../core/services/undo-redo.service';
+import { Playback } from '../../core/services/playback/playback.class';
+import { PlaybackKind } from '../../core/services/organizer/organizer-bridges';
+import { CodingPadComponent } from './coding-pad.component';
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+const ref = { workspaceId: 'ws', _id: 'timeline-1' };
+let db: WorkspaceDatabases;
+let coding: CodingService;
+let pad: CodingPadService;
+let fixture: ComponentFixture<CodingPadComponent> | null;
+let persisted: Map<string, Map<string, any>>;
+beforeEach(async () => {
+  persisted = new Map();
+  fixture = null;
+  vi.mocked(invoke)
+    .mockReset()
+    .mockImplementation(async (command, args: any) => {
+      const store = (type: string) => {
+        if (!persisted.has(type)) persisted.set(type, new Map());
+        return persisted.get(type)!;
+      };
+      if (command === 'workspace_db_get_all') return [...store(args.dbType).values()];
+      if (command === 'workspace_db_put')
+        for (const doc of args.documents) store(args.dbType).set(doc._id, structuredClone(doc));
+      if (command === 'workspace_db_apply')
+        for (const change of args.changes) {
+          if (change.document)
+            store(change.dbType).set(change.id, structuredClone(change.document));
+          else store(change.dbType).delete(change.id);
+        }
+      return undefined;
+    });
+  db = new WorkspaceDatabases('ws', 'Local', '/project/project.tobbyworkspace');
+  TestBed.configureTestingModule({
+    providers: [{ provide: DatabaseService, useValue: { get: () => db } }],
+  });
+  db.updateMany(D.Timeline, [ref._id], [{}]);
+  coding = TestBed.inject(CodingService);
+  pad = TestBed.inject(CodingPadService);
+  coding.selectTimeline(ref);
+  coding.addCode('Pase');
+  coding.addTag('Derecha');
+  coding.addCaption('Ataque');
+  await db.flush();
+});
+afterEach(async () => {
+  fixture?.destroy();
+  await db.flush();
+});
+function mount() {
+  const playback = new Playback('p', PlaybackKind.Coding);
+  playback.setTimes(ref._id, {
+    start: 0,
+    startOffset: 0,
+    end: 10000,
+    endOffset: 0,
+    fps: 25,
+    length: 10000,
+  });
+  playback.seekTime(1200);
+  fixture = TestBed.createComponent(CodingPadComponent);
+  fixture.componentRef.setInput('playback', playback);
+  fixture.detectChanges();
+  return {
+    component: fixture.componentInstance as any,
+    root: fixture.nativeElement as HTMLElement,
+    playback,
+  };
+}
+
+it('los proyectos antiguos reciben una disposición utilizable sin escrituras al abrir el panel', () => {
+  const calls = vi.mocked(invoke).mock.calls.length;
+  const { root } = mount();
+  expect(root.querySelectorAll('.pad-item')).toHaveLength(3);
+  expect(pad.items()[0].bounds.x).not.toBe(pad.items()[1].bounds.x);
+  expect(vi.mocked(invoke).mock.calls).toHaveLength(calls);
+});
+
+it('guarda disposición y aspecto, se deshace y se recupera al reabrir', async () => {
+  const id = coding.codes()[0]._id;
+  const bounds = { x: 0.4, y: 0.5, width: 0.3, height: 0.2 };
+  pad.saveBounds(new Map([[id, bounds]]));
+  await TestBed.inject(UndoRedoService).undo();
+  expect(pad.items()[0].bounds.x).toBe(0.015);
+  await TestBed.inject(UndoRedoService).redo();
+  const appearance = {
+    ...pad.appearance(id),
+    color: '#ff0000',
+    shortcut: 'Ctrl+1',
+    showCounter: true,
+  };
+  pad.saveAppearance(id, appearance);
+  await db.flush();
+  const reopened = new WorkspaceDatabases('ws', 'Local', '/project/project.tobbyworkspace');
+  await reopened.open();
+  db = reopened;
+  coding.selectTimeline(ref);
+  expect(pad.items()[0].bounds).toEqual(bounds);
+  expect(pad.appearance(id)).toMatchObject({ color: '#ff0000', shortcut: 'Ctrl+1' });
+});
+
+it('rechaza posiciones no finitas y mantiene los límites al redimensionar', () => {
+  expect(() => clampPadBounds({ x: NaN, y: 0, width: 0.2, height: 0.2 })).toThrow();
+  expect(() => clampPadBounds({ x: 0 } as any)).toThrow();
+  expect(clampPadBounds({ x: 0.9, y: -1, width: 2, height: 0 })).toEqual({
+    x: 0,
+    y: 0,
+    width: 1,
+    height: 0.07,
+  });
+});
+
+it('un botón registra en el reloj del vídeo y el contador refleja los eventos', async () => {
+  const { root } = mount();
+  (root.querySelector('button.element') as HTMLButtonElement).click();
+  await fixture!.whenStable();
+  fixture!.detectChanges();
+  expect(coding.events()[0].endTime).toBe(1200);
+  expect(pad.items()[0].count).toBe(1);
+});
+
+it('un atajo activa el código, se ignora al escribir y reconoce conflictos equivalentes', async () => {
+  const id = coding.codes()[0]._id;
+  pad.saveAppearance(id, { ...pad.appearance(id), shortcut: 'Ctrl+1' });
+  const { root } = mount();
+  root
+    .querySelector('section')!
+    .dispatchEvent(
+      new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+  await fixture!.whenStable();
+  expect(coding.events()).toHaveLength(1);
+  const input = document.createElement('input');
+  root.querySelector('section')!.append(input);
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true }));
+  expect(coding.events()).toHaveLength(1);
+  const tag = coding.tags()[0]._id;
+  expect(() =>
+    pad.saveAppearance(tag, { ...pad.appearance(tag), shortcut: 'CmdOrCtrl+1' }),
+  ).toThrow('ya está asignado');
+  expect(() => pad.saveAppearance(tag, { ...pad.appearance(tag), shortcut: 'Ctlr+1' })).toThrow('Atajo inválido');
+  expect(() => pad.saveAppearance(tag, { ...pad.appearance(tag), shortcut: 'CmdOrCtrl+Z' })).toThrow('reservado');
+});
+
+it('la etiqueta se muestra pendiente y se aplica al evento; un intervalo se puede cerrar tras cambiar de modo', () => {
+  const code = coding.codes()[0]._id,
+    tag = coding.tags()[0]._id;
+  pad.activate(tag, 1000);
+  expect(coding.pendingTagIds().has(tag)).toBe(true);
+  pad.activate(code, 1000, true);
+  pad.activate(code, 3000, false);
+  expect(coding.events()[0]).toMatchObject({ startTime: 1000, endTime: 3000, tagIds: [tag] });
+  expect(coding.recordingEvent()).toBeNull();
+  expect(coding.pendingTagIds().size).toBe(0);
+});
+
+it('arrastra con previsualización, guarda un solo cambio y Escape cancela', async () => {
+  const { component, root } = mount();
+  component.setEditing(true);
+  fixture!.detectChanges();
+  const board = root.querySelector('.board') as HTMLElement;
+  board.getBoundingClientRect = () => ({ width: 1000 }) as DOMRect;
+  board.setPointerCapture = () => {};
+  board.hasPointerCapture = () => false;
+  const id = coding.codes()[0]._id;
+  const event = (x: number, y: number) =>
+    ({
+      pointerId: 1,
+      button: 0,
+      clientX: x,
+      clientY: y,
+      preventDefault() {},
+      stopPropagation() {},
+    }) as PointerEvent;
+  const commands = TestBed.inject(UndoRedoService).getCommands().length;
+  component.down(event(0, 0), id);
+  component.move(event(100, 80));
+  expect(pad.items()[0].bounds.x).toBe(0.015);
+  component.up(event(100, 80));
+  await fixture!.whenStable();
+  expect(pad.items()[0].bounds.x).toBeCloseTo(0.115);
+  expect(TestBed.inject(UndoRedoService).getCommands()).toHaveLength(commands + 1);
+  component.down(event(0, 0), id);
+  component.move(event(100, 80));
+  board.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  expect(pad.items()[0].bounds.x).toBeCloseTo(0.115);
+});
+
+it('la copia del timeline conserva el diseño y reasigna los vínculos', () => {
+  const id = coding.codes()[0]._id;
+  pad.saveBounds(new Map([[id, { x: 0.4, y: 0.2, width: 0.2, height: 0.2 }]]));
+  coding.linkTag(id, coding.tags()[0]._id, true);
+  TestBed.inject(CodingElementsService).copyGroupKeysData('ws', [ref._id], 'ws', ['copy'], null);
+  db.updateMany(D.Timeline, ['copy'], [{}]);
+  coding.selectTimeline({ workspaceId: 'ws', _id: 'copy' });
+  expect(pad.items()[0].bounds.x).toBe(0.4);
+  expect(pad.links()[0].from.item._id).toBe(coding.codes()[0]._id);
+  expect(coding.codes()[0]._id).not.toBe(id);
+});
+
+it('la disposición admite desplazamiento vertical y descarta datos antiguos corruptos', () => {
+  const code = coding.codes()[0];
+  TestBed.inject(CodingElementsService).save('ws', [
+    { ...code, options: { ...code.options, padBounds: { x: 0.2 } } },
+  ]);
+  expect(pad.items()[0].bounds.x).toBe(0.015);
+  pad.saveBounds(new Map([[code._id, { x: 0.2, y: 2, width: 0.3, height: 0.2 }]]));
+  const { component } = mount();
+  expect(component.boardHeight()).toBeGreaterThan(800);
+});
+
+it('redimensionar se guarda y un cambio de secuencia cancela el gesto anterior', async () => {
+  const { component, root } = mount();
+  component.setEditing(true);
+  fixture!.detectChanges();
+  const board = root.querySelector('.board') as HTMLElement;
+  board.getBoundingClientRect = () => ({ width: 1000 }) as DOMRect;
+  board.setPointerCapture = () => {};
+  board.hasPointerCapture = () => false;
+  const id = coding.codes()[0]._id;
+  const event = (x: number, y: number) =>
+    ({
+      pointerId: 1,
+      button: 0,
+      clientX: x,
+      clientY: y,
+      preventDefault() {},
+      stopPropagation() {},
+    }) as PointerEvent;
+  component.down(event(0, 0), id, true);
+  component.move(event(100, 40));
+  component.up(event(100, 40));
+  await fixture!.whenStable();
+  expect(pad.items()[0].bounds.width).toBeCloseTo(0.32);
+  expect(pad.items()[0].bounds.height).toBeCloseTo(0.24);
+  component.down(event(0, 0), id);
+  component.move(event(100, 40));
+  const save = vi.spyOn(pad, 'saveBounds');
+  db.updateMany(D.Timeline, ['other'], [{}]);
+  coding.selectTimeline({ workspaceId: 'ws', _id: 'other' });
+  component.up(event(100, 40));
+  expect(save).not.toHaveBeenCalled();
+});
+
+it('el inspector conserva la posibilidad de quitar textos del panel', async () => {
+  const { component, root } = mount();
+  component.setEditing(true);
+  component.selected.set([coding.captions()[0]._id]);
+  fixture!.detectChanges();
+  const remove = [...root.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === 'Quitar texto',
+  );
+  expect(remove).toBeDefined();
+  remove!.click();
+  await fixture!.whenStable();
+  expect(coding.captions()).toHaveLength(0);
+});
+
+it('duplica la selección con vínculos internos, sin eventos ni atajos repetidos, en un solo deshacer', async () => {
+  const code = coding.codes()[0],
+    tag = coding.tags()[0];
+  pad.saveAppearance(code._id, { ...pad.appearance(code._id), shortcut: 'Ctrl+1' });
+  coding.record(code._id, 1000);
+  coding.linkTag(code._id, tag._id, true);
+  const positions = new Map(pad.items().map((view) => [view.item._id, view.bounds]));
+  const history = TestBed.inject(UndoRedoService);
+  const before = history.getCommands().length;
+  const ids = pad.duplicate([code._id, tag._id]);
+  const copy = coding.codes().find((item) => ids.includes(item._id))!;
+  expect(copy._id).not.toBe(code._id);
+  expect(copy.name).toBe('Pase (copia)');
+  expect(copy.options?.['name']?.text).toBe(copy.name);
+  expect(copy.options?.['dataId']).toBe(copy._id);
+  expect(copy.options?.['shortcut']?.text).toBe('');
+  expect(pad.items().find((view) => view.item._id === copy._id)?.count).toBe(0);
+  expect(coding.events()).toHaveLength(1);
+  expect(pad.links()).toHaveLength(2);
+  const copiedLink = pad.links().find((link) => link.from.item._id === copy._id)!;
+  expect(ids).toContain(copiedLink.to.item._id);
+  for (const [id, bounds] of positions)
+    expect(pad.items().find((view) => view.item._id === id)?.bounds).toEqual(bounds);
+  expect(history.getCommands()).toHaveLength(before + 1);
+  await history.undo();
+  expect(coding.codes()).toHaveLength(1);
+  expect(coding.tags()).toHaveLength(1);
+  expect(pad.links()).toHaveLength(1);
+  await history.redo();
+  expect(coding.codes().find((item) => item._id === copy._id)).toBeDefined();
+  expect(pad.links()).toHaveLength(2);
+  await db.flush();
+  const reopened = new WorkspaceDatabases('ws', 'Local', '/project/project.tobbyworkspace');
+  await reopened.open();
+  db = reopened;
+  coding.selectTimeline(ref);
+  expect(coding.codes().find((item) => item._id === copy._id)).toBeDefined();
+  expect(pad.links()).toHaveLength(2);
+});
+
+it('duplicar solo el código conserva los vínculos originales y deja su copia independiente', () => {
+  const code = coding.codes()[0]._id;
+  coding.linkTag(code, coding.tags()[0]._id, true);
+  const [copy] = pad.duplicate([code]);
+  expect(pad.links()).toHaveLength(1);
+  expect(pad.links().some((link) => link.from.item._id === copy)).toBe(false);
+});
+
+it('alinea los bordes y centros de una selección conservando el tamaño y el deshacer', async () => {
+  const [a, b] = pad.items();
+  pad.saveBounds(
+    new Map([
+      [a.item._id, { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }],
+      [b.item._id, { x: 0.6, y: 0.7, width: 0.3, height: 0.1 }],
+    ]),
+  );
+  const ids = [a.item._id, b.item._id];
+  pad.align(ids, 'right');
+  let views = pad.items().filter((view) => ids.includes(view.item._id));
+  expect(views[0].bounds.x + views[0].bounds.width).toBeCloseTo(
+    views[1].bounds.x + views[1].bounds.width,
+  );
+  expect(views[0].bounds.width).toBe(0.2);
+  expect(views[1].bounds.width).toBe(0.3);
+  await TestBed.inject(UndoRedoService).undo();
+  expect(pad.items()[0].bounds.x).toBe(0.1);
+  pad.align(ids, 'middle');
+  views = pad.items().filter((view) => ids.includes(view.item._id));
+  expect(views[0].bounds.y + views[0].bounds.height / 2).toBeCloseTo(
+    views[1].bounds.y + views[1].bounds.height / 2,
+  );
+});
+
+it('el movimiento con teclado conserva la separación del grupo al tocar el borde', async () => {
+  const [a, b] = pad.items();
+  pad.saveBounds(
+    new Map([
+      [a.item._id, { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }],
+      [b.item._id, { x: 0.7, y: 0.2, width: 0.3, height: 0.1 }],
+    ]),
+  );
+  const ids = [a.item._id, b.item._id];
+  const before = TestBed.inject(UndoRedoService).getCommands().length;
+  pad.translate(ids, 0.5, 0);
+  expect(TestBed.inject(UndoRedoService).getCommands()).toHaveLength(before);
+  const { component, root } = mount();
+  component.setEditing(true);
+  component.selected.set(ids);
+  fixture!.detectChanges();
+  root
+    .querySelector('.board')!
+    .dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }),
+    );
+  await fixture!.whenStable();
+  const views = pad.items();
+  expect(views[1].bounds.x - views[0].bounds.x).toBeCloseTo(0.6);
+  expect(views[0].bounds.x).toBeCloseTo(0.095);
+});
+
+it('el panel permite duplicar con teclado y seleccionar las copias', async () => {
+  const { component, root } = mount();
+  const id = coding.codes()[0]._id;
+  component.setEditing(true);
+  component.selected.set([id]);
+  fixture!.detectChanges();
+  const event = new KeyboardEvent('keydown', {
+    key: 'd',
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  root.querySelector('.board')!.dispatchEvent(event);
+  await fixture!.whenStable();
+  expect(event.defaultPrevented).toBe(true);
+  expect(coding.codes()).toHaveLength(2);
+  expect(component.selected()).toEqual([coding.codes()[1]._id]);
+  await TestBed.inject(UndoRedoService).undo();
+  fixture!.detectChanges();
+  expect(component.selected()).toEqual([]);
+});
+
+it('crea un vínculo desde la selección del panel y rechaza pares incompatibles', async () => {
+  const { component, root } = mount();
+  const code = coding.codes()[0]._id,
+    tag = coding.tags()[0]._id;
+  component.setEditing(true);
+  component.selected.set([code, tag]);
+  component.includeLink = false;
+  fixture!.detectChanges();
+  const button = [...root.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === 'Vincular código y etiqueta',
+  )!;
+  expect(button.disabled).toBe(false);
+  button.click();
+  await fixture!.whenStable();
+  fixture!.detectChanges();
+  expect(pad.links()[0].exclude).toBe(true);
+  expect(root.querySelector('line.exclude')).not.toBeNull();
+  expect(() => pad.linkSelection([code, coding.captions()[0]._id], true)).toThrow(
+    'código y una etiqueta',
+  );
+});
+
+it('ordenar repetidamente no agrega cambios redundantes al historial', () => {
+  pad.arrange();
+  const history = TestBed.inject(UndoRedoService);
+  const count = history.getCommands().length;
+  pad.arrange();
+  expect(history.getCommands()).toHaveLength(count);
+});

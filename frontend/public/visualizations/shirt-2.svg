@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Camiseta de Tobby (diseño propio): a rayas verticales. -->
+  <defs>
+    <clipPath id="body">
+      <path d="M176 64 L120 82 L40 150 L92 226 L136 196 L136 452 L376 452 L376 196 L420 226 L472 150 L392 82 L336 64 C326 104 296 128 256 128 C216 128 186 104 176 64 Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#body)">
+    <rect x="0" y="0" width="512" height="512" fill="#1d4ed8"/>
+    <rect x="166" y="0" width="44" height="512" fill="#ffffff"/>
+    <rect x="234" y="0" width="44" height="512" fill="#ffffff"/>
+    <rect x="302" y="0" width="44" height="512" fill="#ffffff"/>
+  </g>
+  <path d="M176 64 L120 82 L40 150 L92 226 L136 196 L136 452 L376 452 L376 196 L420 226 L472 150 L392 82 L336 64 C326 104 296 128 256 128 C216 128 186 104 176 64 Z"
+    fill="none" stroke="#0b1d4d" stroke-width="12" stroke-linejoin="round"/>
+</svg>

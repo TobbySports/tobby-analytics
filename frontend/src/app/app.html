@@ -1,11 +1,136 @@
 <main>
-  <h1>Tobby Analytics</h1>
-  <p>Scaffold Angular: esto llama al comando <code>add_event</code> en Rust, que escribe en SQLite via <code>core-db</code>.</p>
-
-  <input [(ngModel)]="eventName" placeholder="nombre del evento" />
-  <button (click)="addEvent()">Guardar evento</button>
-
-  @if (status()) {
-    <p>{{ status() }}</p>
+  <header><h1>Tobby Analytics</h1><nav>
+    <button [disabled]="busy()" (click)="run(() => open(true))">Crear proyecto</button>
+    <button [disabled]="busy()" (click)="run(() => open(false))">Abrir proyecto</button>
+    <button (click)="news.show()">Novedades</button>
+    <button [disabled]="busy()" (click)="run(() => backupPreferences())">Respaldar preferencias</button>
+    <button [disabled]="busy()" (click)="run(() => restorePreferences())">Restaurar preferencias</button>
+  </nav></header>
+  @if (news.visible()) {
+    <section class="news-panel" aria-label="Novedades de Tobby">
+      <h2>Novedades de Tobby</h2>
+      <ul>@for (feature of news.features; track feature.title) {
+        <li><strong>{{ feature.title }}</strong>: {{ feature.description }}</li>
+      }</ul>
+      <button (click)="news.hide()">Cerrar</button>
+    </section>
+  }
+  @if (workspace(); as db) {
+    @if (!coding.timeline()) {
+      <!-- Sin secuencia abierta: el organizador solo, para elegir o crear una. -->
+      <section class="organizer-alone">
+        @defer (on immediate) {
+          <app-organizer-panel [workspace]="db" [activeTimelineId]="coding.timeline()?._id ?? null"
+              (openTimeline)="run(() => select($event))" (closeTimeline)="run(() => select(''))"
+              (newWorkspace)="run(() => open(true))" (openWorkspace)="run(() => open(false))" (importVideo)="run(() => importVideoInto($event))" />
+        } @placeholder { <p role="status">Cargando el organizador…</p> }
+      </section>
+    }
+    @if (coding.timeline()) {
+      <nav><button [disabled]="busy() || !history.hasUndo()" (click)="run(() => history.undo())">Deshacer</button>
+        <button [disabled]="busy() || !history.hasRedo()" (click)="run(() => history.redo())">Rehacer</button></nav>
+      <app-flexible-layout>
+        <ng-template appLayoutPanel="organizer" panelTitle="Organizador">
+          @defer (on immediate) {
+            <app-organizer-panel [workspace]="db" [activeTimelineId]="coding.timeline()?._id ?? null"
+              (openTimeline)="run(() => select($event))" (closeTimeline)="run(() => select(''))"
+              (newWorkspace)="run(() => open(true))" (openWorkspace)="run(() => open(false))" (importVideo)="run(() => importVideoInto($event))" />
+          } @placeholder { <p role="status">Cargando el organizador…</p> }
+        </ng-template>
+        <ng-template appLayoutPanel="player" panelTitle="Reproductor">
+          @defer (on immediate) {
+            <app-playback-panel [playbackId]="playback.id" />
+          } @placeholder {
+            <p role="status">Preparando el lienzo…</p>
+          }
+        </ng-template>
+        <ng-template appLayoutPanel="coding" panelTitle="Panel de codificación">
+      <fieldset class="plain" [disabled]="busy()">
+        <label>Nombre <input [(ngModel)]="name"></label>
+        <button [disabled]="!name.trim()" (click)="run(() => add(false))">Añadir código</button>
+        <button [disabled]="!name.trim()" (click)="run(() => add(true))">Añadir etiqueta</button>
+        <button [disabled]="!name.trim()" (click)="run(() => coding.addCaption(name))">Añadir texto al panel</button>
+        <app-coding-pad [playback]="playback" [disabled]="busy()" />
+        @if (coding.codes().length && coding.tags().length) {
+          <details><summary>Etiquetas automáticas</summary>
+            <label>Código <select [(ngModel)]="linkCode"><option value="">Elegir</option>@for (code of coding.codes(); track code._id) { <option [value]="code._id">{{ code.name }}</option> }</select></label>
+            <label>Acción <select [(ngModel)]="includeTag"><option [ngValue]="true">Incluir</option><option [ngValue]="false">Excluir</option></select></label>
+            <label>Etiqueta <select [(ngModel)]="linkTag"><option value="">Elegir</option>@for (tag of coding.tags(); track tag._id) { <option [value]="tag._id">{{ tag.name }}</option> }</select></label>
+            <button [disabled]="!linkCode || !linkTag" (click)="run(() => coding.linkTag(linkCode, linkTag, includeTag))">Guardar vínculo</button>
+            @for (link of coding.links(); track link._id) {
+              <p>{{ link.name }} ({{ link.options?.['type']?.selected === 'deactivation' ? 'excluir' : 'incluir' }}) <button (click)="run(() => coding.removePadItem(link._id))">Quitar vínculo</button></p>
+            }
+          </details>
+        }
+      </fieldset>
+        </ng-template>
+        <ng-template appLayoutPanel="events" panelTitle="Eventos">
+      <fieldset class="plain" [disabled]="busy()">
+        <button (click)="run(() => importEvents())">Importar XML / CSV</button>
+        <button [disabled]="coding.codes().length < 2" (click)="run(() => merge())">Unir según orden de códigos</button>
+        <button [disabled]="!coding.events().length" (click)="run(() => clips())">Crear recortes del filtro</button>
+        <label>Filtrar por código <select [(ngModel)]="selectedCode"><option value="">Todos</option>
+          @for (code of coding.codes(); track code._id) { <option [value]="code._id">{{ code.name }}</option> }
+        </select></label>
+        @defer (on immediate) {
+          <app-coding-events-table [codeId]="selectedCode" (seek)="seekToEvent($event)" (createClips)="run(() => clipsOf($event))" />
+        }
+      </fieldset>
+        </ng-template>
+        <ng-template appLayoutPanel="timeline" panelTitle="Línea de tiempo">
+          @defer (on immediate) { <app-timeline-panel [playback]="playback" /> }
+        </ng-template>
+        <ng-template appLayoutPanel="annotations" panelTitle="Dibujos">
+          @defer (on immediate) {
+            <app-annotation-list />
+          }
+        </ng-template>
+        <ng-template appLayoutPanel="inspector" panelTitle="Propiedades del dibujo">
+          @defer (on immediate) {
+            <app-annotation-inspector />
+          }
+        </ng-template>
+        <ng-template appLayoutPanel="presets" panelTitle="Visualizaciones">
+          @defer (on immediate) {
+            <app-visualization-panel />
+          }
+        </ng-template>
+        <ng-template appLayoutPanel="canvas-options" panelTitle="Opciones del lienzo">
+          @defer (on immediate) {
+            <app-canvas-options />
+          }
+        </ng-template>
+        <ng-template appLayoutPanel="export" panelTitle="Exportar">
+          @defer (on immediate) {
+            <app-export-panel [workspace]="db" [currentTimelineId]="coding.timeline()?._id ?? null" />
+          }
+        </ng-template>
+        <ng-template appLayoutPanel="capture" panelTitle="Cámara">
+          @defer (on immediate) { <app-capture-panel (recorded)="run(() => importCapturedVideo($event))" /> }
+        </ng-template>
+        <ng-template appLayoutPanel="communication" panelTitle="Compartir en vivo">
+          @defer (on immediate) { <app-communication-panel /> }
+        </ng-template>
+      </app-flexible-layout>
+    }
+  }
+  <p role="status">{{ status() }}</p>
+  @if (repairCandidate()) {
+    <p>La base del proyecto no se pudo leer. Reparar crea una copia de seguridad y descarta los documentos dañados.</p>
+    <button [disabled]="busy()" (click)="run(() => repairFailedWorkspace())">Reparar y abrir proyecto</button>
+  }
+  @if (repairBackup()) {
+    <button [disabled]="busy()" (click)="run(() => restoreRepairedWorkspace())">Restaurar copia anterior a la reparación</button>
+  }
+  @if (pendingImportPath()) {
+    <button [disabled]="busy()" (click)="run(() => importDuplicates())">Importar duplicados de todos modos</button>
+    <button [disabled]="busy()" (click)="pendingImportPath.set(null)">Cancelar importación</button>
   }
 </main>
+<!-- Capas de toda la app: notificaciones, menú del clic derecho, ventanas bloqueantes y barra de estado. -->
+@defer (on idle) {
+  <app-notifications-center />
+  <app-context-menu />
+  <app-blocking-popup />
+  <app-status-bar />
+}

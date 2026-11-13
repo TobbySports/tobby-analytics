@@ -1,0 +1,244 @@
+import { Component, effect, untracked, DestroyRef, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import type { Observable, Subscription } from 'rxjs';
+import { Z_INDEX } from '../../constants/z-index.constants';
+import { BlockingPopupType, ComponentPopupType } from '../../models/blocking-popup/blocking-popup.model';
+import { BlockingPopupService, type ActionPopupContent, type BlockingPopupButton, type BlockingPopupData } from '../../services/blocking-popup.service';
+import { LanguageService, type Translation } from '../../services/language.service';
+import { ShortcutService } from '../../services/shortcut.service';
+
+/** Datos de la ventana de progreso (`ComponentPopupType.BlockingProgress`). */
+export interface BlockingProgressData {
+  title?: Translation;
+  description?: Translation;
+  /** 0..1. Sin esto se muestra una rueda de espera. Al completarse, la ventana se cierra sola. */
+  progress$?: Observable<number>;
+  /** Con esto aparece «Cancelar» (en Metrica no se podía cancelar). */
+  cancel?: () => void;
+}
+
+/** Datos de la ventana de renombrar (`ComponentPopupType.Rename`); devuelve `('ok', nombre)`. */
+export interface RenamePopupData {
+  title?: Translation;
+  name: string;
+}
+
+/** Contenido de las ventanas personalizadas (icono, título subrayado, descripciones con formato). */
+interface CustomContent extends ActionPopupContent {
+  icon?: string;
+  underlineTitle?: boolean;
+}
+
+/**
+ * Ventana que bloquea la app hasta que se responde (como el popup
+ * bloqueante de Metrica): confirmaciones con botones, ventanas
+ * personalizadas, progreso de una tarea larga y renombrar. Se ve la de
+ * arriba de la pila. Escape y la X cierran solo si se puede cerrar; Enter
+ * elige el botón principal; el foco no sale de la ventana.
+ */
+@Component({
+  selector: 'app-blocking-popup',
+  template: `
+    @if (popup(); as p) {
+      <div class="backdrop" [class.clear]="p.clearBackdrop" [style.z-index]="zIndex()">
+        <div #dialog class="dialog" [class.transparent]="p.transparent" role="dialog" aria-modal="true" aria-labelledby="blocking-title" aria-describedby="blocking-body" tabindex="-1">
+          @if (p.isClosable) {
+            <button type="button" class="x" aria-label="Cerrar" (click)="p.dismiss()">✕</button>
+          }
+          @switch (kind()) {
+            @case ('action') {
+              <h2 id="blocking-title" [class.underline]="content()?.underlineTitle">{{ t(content()?.title) }}</h2>
+              <div id="blocking-body">
+                @if (content()?.icon; as icon) { <img class="icon" [src]="icon" alt=""> }
+                @for (line of content()?.descriptions ?? []; track $index) {
+                  @if (p.type === customType) { <p [innerHTML]="t(line)"></p> } @else { <p>{{ t(line) }}</p> }
+                }
+              </div>
+              <div class="buttons">
+                @for (button of buttons(); track button.id) {
+                  <button type="button" [class.primary]="button.isDefault" [class.danger]="isDanger(button.color)" [attr.data-default]="button.isDefault ? '' : null"
+                    (click)="p.dismiss(button.id || undefined)">{{ t(button.label) }}</button>
+                }
+              </div>
+            }
+            @case ('progress') {
+              <h2 id="blocking-title">{{ t(progressData()?.title) }}</h2>
+              <div id="blocking-body">
+                @if (progressData()?.description) { <p>{{ t(progressData()?.description) }}</p> }
+                @if (progressData()?.progress$) {
+                  <progress max="1" [value]="progress()" aria-label="Progreso"></progress>
+                  <span class="percent">{{ (progress() * 100).toFixed(0) }} %</span>
+                } @else {
+                  <span class="spinner" role="progressbar" aria-label="Trabajando"></span>
+                }
+              </div>
+              @if (progressData()?.cancel) {
+                <div class="buttons"><button type="button" data-default (click)="progressData()!.cancel!()">Cancelar</button></div>
+              }
+            }
+            @case ('rename') {
+              <h2 id="blocking-title">{{ t(renameData()?.title || 'Renombrar') }}</h2>
+              <form id="blocking-body" (submit)="$event.preventDefault(); confirmRename(p)">
+                <input aria-label="Nombre nuevo" data-default [value]="renameData()?.name ?? ''" (input)="renameValue.set($any($event.target).value)">
+                <div class="buttons">
+                  <button type="button" (click)="p.dismiss()">Cancelar</button>
+                  <button type="submit" class="primary" [disabled]="!renameValue().trim()">Renombrar</button>
+                </div>
+              </form>
+            }
+          }
+        </div>
+      </div>
+    }
+  `,
+  styles: `
+    .backdrop { position: fixed; inset: 0; display: grid; place-items: center; background: #0d1a2066; padding: 1rem; }
+    .backdrop.clear { background: transparent; }
+    .dialog { position: relative; width: min(32rem, 100%); max-height: 90vh; overflow: auto; padding: 1.1rem 1.25rem; background: #fff; color: #1d2933;
+      border-radius: .5rem; box-shadow: 0 16px 40px #0004; outline: none; }
+    .dialog.transparent { background: #ffffffe6; }
+    .x { position: absolute; top: .5rem; right: .5rem; margin: 0; padding: .1rem .4rem; border: none; background: none; color: inherit; }
+    h2 { margin: 0 1.5rem .6rem 0; font-size: 1.1rem; }
+    h2.underline { text-decoration: underline; }
+    .icon { display: block; width: 4.5rem; height: 4.5rem; margin: .5rem auto; }
+    p { margin: .35rem 0; }
+    .buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .4rem; margin-top: 1rem; }
+    .buttons button { margin: 0; }
+    .primary { background: #164c44; color: #fff; border-color: #164c44; font-weight: 600; }
+    .primary.danger { background: #b42318; border-color: #b42318; }
+    progress { width: 100%; }
+    .percent { font-variant-numeric: tabular-nums; }
+    input { margin: 0; width: 100%; box-sizing: border-box; }
+    .spinner { display: block; width: 2rem; height: 2rem; margin: .75rem auto; border: 3px solid #cbd4d7; border-top-color: #164c44; border-radius: 50%; animation: spin .9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+  `,
+})
+export class BlockingPopupComponent {
+  private readonly _service = inject(BlockingPopupService);
+  private readonly _language = inject(LanguageService);
+  private readonly _shortcuts = inject(ShortcutService);
+  /** Los atajos los pausó esta ventana (se reanudan al cerrarla). */
+  private _pausedShortcuts = false;
+  private readonly _dialog = viewChild<ElementRef<HTMLElement>>('dialog');
+  protected readonly popup = toSignal(this._service.blockingPopup$, { initialValue: null });
+  private readonly _offset = toSignal(this._service.zIndexOffset$, { initialValue: Z_INDEX.blockingPopupOffset });
+  protected readonly zIndex = computed(() => Z_INDEX.overlayBase + this._offset());
+  protected readonly customType = BlockingPopupType.Custom;
+  protected readonly renameValue = signal('');
+  protected readonly progress = signal(0);
+  private _previousFocus: HTMLElement | null = null;
+  private _shown: BlockingPopupData | null = null;
+  private _progressSubscription: Subscription | null = null;
+
+  protected readonly kind = computed<'action' | 'progress' | 'rename' | null>(() => {
+    const p = this.popup();
+    if (!p) return null;
+    if (p.type !== BlockingPopupType.Component) return 'action';
+    if (p.innerType === ComponentPopupType.BlockingProgress) return 'progress';
+    if (p.innerType === ComponentPopupType.Rename) return 'rename';
+    return null;
+  });
+  protected readonly content = computed(() => (this.kind() === 'action' ? (this.popup()!.content as CustomContent) : null));
+  protected readonly buttons = computed<BlockingPopupButton[]>(() => this.content()?.buttons ?? [{ id: 'ok', label: 'Aceptar', isDefault: true }]);
+  protected readonly progressData = computed(() => (this.kind() === 'progress' ? (this.popup()!.data as BlockingProgressData) : null));
+  protected readonly renameData = computed(() => (this.kind() === 'rename' ? (this.popup()!.data as RenamePopupData) : null));
+
+  constructor() {
+    // En captura, antes que los atajos de la app: con una ventana abierta no corren.
+    const onKey = (event: KeyboardEvent) => this.onKey(event);
+    window.addEventListener('keydown', onKey, true);
+    inject(DestroyRef).onDestroy(() => window.removeEventListener('keydown', onKey, true));
+    effect(() => {
+      const popup = this.popup();
+      untracked(() => this._onPopup(popup));
+    });
+  }
+
+  /** Cada ventana nueva: pausa los atajos, sigue su progreso y pone el foco en el botón principal. */
+  private _onPopup(popup: BlockingPopupData | null): void {
+    {
+      if (popup === this._shown) return;
+      this._shown = popup;
+      this._progressSubscription?.unsubscribe();
+      this._progressSubscription = null;
+      if (!popup) {
+        if (this._pausedShortcuts) this._shortcuts.start();
+        this._pausedShortcuts = false;
+        this._previousFocus?.focus();
+        this._previousFocus = null;
+        return;
+      }
+      this._previousFocus ??= document.activeElement as HTMLElement | null;
+      // Como en Metrica: con una ventana bloqueante no corren los atajos de la app.
+      if (!this._pausedShortcuts && this._shortcuts.isActive) {
+        this._shortcuts.stop();
+        this._pausedShortcuts = true;
+      }
+      // El progreso: al completarse, la ventana se cierra sola.
+      const progress$ = this.progressData()?.progress$;
+      this.progress.set(0);
+      if (progress$) {
+        this._progressSubscription = progress$.subscribe({ next: (v) => this.progress.set(Math.min(1, Math.max(0, v))), complete: () => popup.dismiss() });
+      }
+      this.renameValue.set(this.renameData()?.name ?? '');
+      // Después de dibujarse.
+      setTimeout(() => {
+        if (this._shown !== popup) return;
+        const dialog = this._dialog()?.nativeElement;
+        const target = dialog?.querySelector<HTMLElement>('[data-default]') ?? dialog;
+        target?.focus();
+        if (target instanceof HTMLInputElement) target.select();
+      });
+    }
+  }
+
+  protected t(value: Translation | undefined): string {
+    return value ? this._language.translate(value) : '';
+  }
+
+  protected isDanger(color: string | undefined): boolean {
+    return !!color && /danger|red/i.test(color);
+  }
+
+  protected confirmRename(popup: BlockingPopupData): void {
+    const value = this.renameValue().trim();
+    if (value) popup.dismiss('ok', value);
+  }
+
+  protected onKey(event: KeyboardEvent): void {
+    const popup = this.popup();
+    if (!popup) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (popup.isClosable) popup.dismiss();
+      return;
+    }
+    if (event.key === 'Enter' && this.kind() === 'action') {
+      // Enter elige el botón principal, salvo que el foco esté en otro botón.
+      if (document.activeElement instanceof HTMLButtonElement && !document.activeElement.hasAttribute('data-default')) return;
+      const button = this.buttons().find((b) => b.isDefault);
+      if (button) {
+        event.preventDefault();
+        event.stopPropagation();
+        popup.dismiss(button.id || undefined);
+      }
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const dialog = this._dialog()?.nativeElement;
+    if (!dialog) return;
+    const items = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')];
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+}

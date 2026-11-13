@@ -1,0 +1,377 @@
+import * as THREE from 'three';
+import type { AnnotationBaseRendererOptions } from '../../../factories/rendering/annotation-base-options.factory';
+import type { ColorField, SelectedField, ValueField, Vector2 } from '../../../factories/rendering/controlled-value.model';
+import type { VideoComponentType } from '../../../models/rendering/video-component-type.model';
+import { cssAlpha, cssToThreeColor } from '../../../utils/color.utils';
+import type { ReadonlyTimeCode } from '../../playback/playback.class';
+import { BaseObjectRenderer, RenderingContext } from '../base-object.renderer';
+import type { Vec3 } from '../geometry/curve.utils';
+import { FillMaterial, FillType } from '../geometry/fill-material';
+import { RibbonLineMaterial } from '../geometry/line-material';
+import { cumulativeLengths } from '../geometry/curve.utils';
+import type { LineMaterialStyle } from '../geometry/line-material';
+import { buildArrowHead, buildChevrons, buildRibbon, mergeRibbons, RibbonData, toBufferGeometry } from '../geometry/ribbon-geometry';
+import { RenderingType } from '../rendering.model';
+import { buildPolylineCurve, buildShadowPath, SegmentSettings, slicePath } from './line-path.utils';
+
+/** Opciones comunes de lo que se dibuja como linea (linea, poligono, mano alzada). */
+export interface LineLikeOptions extends AnnotationBaseRendererOptions {
+  color: ColorField;
+  edgeOpacity: ValueField;
+  arrowMultiplier: ValueField;
+  thicknessMultiplier: ValueField;
+  widthMultiplier: ValueField;
+  dashSize: ValueField;
+  isPlanar: { checked: boolean };
+  points: Vector2[];
+  arrowType?: SelectedField;
+  height?: ValueField;
+  heightCenter?: ValueField;
+  curvature?: ValueField;
+  fillColor?: ColorField;
+  fillType?: SelectedField;
+  fillSize?: ValueField;
+  fillRotation?: ValueField;
+  closed?: { checked: boolean };
+  fixedArrow?: { checked: boolean };
+  tMax?: ValueField;
+  hasArrow?: { checked: boolean };
+  isDashed?: { checked: boolean };
+  tOpacity?: ValueField;
+}
+
+/** Ancho de una linea por unidad de `widthMultiplier` (como la referencia: 0,01 a cada lado). */
+export const LineUnitWidth = 0.02;
+/** Grosor base en 3D (multiplicado por `thicknessMultiplier`). */
+export const LineUnitThickness = 0.0025;
+/** Largo fijo de la punta de flecha; la base mide `arrowMultiplier` anchos de linea. */
+export const ArrowHeadLength = 0.015;
+/** Hueco fijo entre guiones; el guion mide `2 × dashSize` huecos (como minimo uno). */
+export const DashGap = 0.0075;
+/** Largo de cada chevron de las flechas dinamicas por medio ancho de linea. */
+const ChevronLength = 0.025;
+/** Corrimiento de la sombra en pixeles. */
+const ShadowOffsetPixels = 3;
+/** Unidad del anclaje a lo ancho (la referencia: 0,01 por unidad de ancho). */
+const LineAnchorUnit = 0.01;
+
+/**
+ * Base de todo lo que se dibuja como linea: la linea (con su ancho, grosor,
+ * guiones, bordes difuminados), la punta de flecha, una sombra y, si es
+ * cerrada, el relleno. Los puntos son relativos a la posicion del renderer.
+ * Las transiciones 'curveIn' y 'curveOut' la dibujan o borran de a poco.
+ */
+export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLikeOptions> extends BaseObjectRenderer<TOptions> {
+  protected readonly lineMaterial = new RibbonLineMaterial();
+  protected readonly shadowMaterial = new RibbonLineMaterial({ color: 0x000000 });
+  protected readonly fillMaterial = new FillMaterial({ sweepSpeed: 0.75 });
+  readonly lineMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.lineMaterial);
+  readonly shadowMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.shadowMaterial);
+  readonly fillMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.fillMaterial);
+  private _geometryKey = '';
+  private _path: Vec3[] = [];
+
+  constructor(context: RenderingContext, rendererId: string, options: TOptions, type: VideoComponentType, renderingType = RenderingType.Annotation) {
+    super(context, rendererId, options, type, renderingType);
+    this.shadowMesh.renderOrder = -1;
+    this.fillMesh.renderOrder = -2;
+    this.addMesh(this.fillMesh, 'fill-mesh', true, false, this.rootGroupObject);
+    this.addMesh(this.shadowMesh, 'shadow-mesh', false, false, this.rootGroupObject);
+    this.addMesh(this.lineMesh, 'line-mesh', true, false, this.rootGroupObject);
+    this.updateMaterial();
+    this.refreshGeometry(true);
+  }
+
+  /** Recorrido completo de la linea (antes de recortarla por progreso). */
+  get path(): readonly Vec3[] {
+    return this._path;
+  }
+
+  /** Ancho de la linea en unidades del lienzo. */
+  get lineWidth(): number {
+    return LineUnitWidth * this.options.widthMultiplier.value;
+  }
+
+  // -- Para las subclases --------------------------------------------------------
+
+  /** Puntos que unir (relativos a la posicion). */
+  protected getPoints(): Vec3[] {
+    return this._pointsOverride ?? this.options.points.map((p): Vec3 => [p.x.value, p.y.value, 0]);
+  }
+
+  private _pointsOverride: Vec3[] | null = null;
+  private _colorOverride: string | null = null;
+
+  /** Puntos que pone el padre en cada cuadro (ej. el largo del equipo); `null` vuelve a los propios. */
+  setPointsOverride(points: Vec3[] | null): void {
+    this._pointsOverride = points;
+    this.refreshGeometry();
+  }
+
+  /** Color que pone el padre (ej. fuera de juego automatico); `null` vuelve al propio. */
+  setColorOverride(color: string | null): void {
+    if (color === this._colorOverride) return;
+    this._colorOverride = color;
+    this.updateMaterial();
+  }
+
+  /**
+   * Como la referencia: lo que cuelga de la linea va en el punto del largo
+   * que pide el anclaje X (0 = inicio, 0,5 = medio), corrido a un costado
+   * segun el anclaje Y (en anchos de linea) y girado con la linea.
+   */
+  protected override updateAnchorPoint(x: number, y: number, z: number): void {
+    const points = this.getPoints();
+    const group = this.groupObject;
+    if (points.length < 2) {
+      group.position.set(points[0]?.[0] ?? 0, points[0]?.[1] ?? 0, z);
+      group.rotation.z = 0;
+      return;
+    }
+    const [a, b] = points;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const length = Math.hypot(dx, dy) || 0.0001;
+    const side = 2 * LineAnchorUnit * this.options.widthMultiplier.value * y;
+    group.position.set(a[0] + dx * x + (dy / length) * side, a[1] + dy * x - (dx / length) * side, z);
+    group.rotation.z = Math.atan2(dy, dx);
+  }
+
+  /** Recorrido a dibujar a partir de los puntos. */
+  protected buildPath(points: Vec3[]): Vec3[] {
+    return buildPolylineCurve(points, this.segmentSettings, this.isClosed);
+  }
+
+  protected get segmentSettings(): SegmentSettings {
+    return { curvature: this.options.curvature?.value ?? 0, height: this.options.height?.value ?? 0, heightCenter: this.options.heightCenter?.value ?? 0, is3d: this.is3d };
+  }
+
+  protected get isClosed(): boolean {
+    return !!this.options.closed?.checked;
+  }
+
+  protected get hasArrow(): boolean {
+    return this.options.hasArrow ? this.options.hasArrow.checked : this.options.arrowMultiplier.value >= 1;
+  }
+
+  protected get arrowType(): string {
+    return this.options.arrowType?.selected ?? (this.options.isDashed?.checked ? 'dashed' : 'static');
+  }
+
+  protected get hasShadow(): boolean {
+    return true;
+  }
+
+  /** Como se pinta la linea (la mano alzada tiene su propio brillo). */
+  protected get materialStyle(): LineMaterialStyle {
+    return 'line';
+  }
+
+  /** Sin flecha, la linea tambien se desvanece al final. */
+  private get _hasTail(): boolean {
+    return this.options.arrowMultiplier.value <= 1;
+  }
+
+  /** Largo de guion como la referencia (0 = continua). */
+  private get _dashLength(): number {
+    return this.arrowType === 'dashed' ? Math.max(DashGap, DashGap * 2 * this.options.dashSize.value) : 0;
+  }
+
+  // -- Cambios ---------------------------------------------------------------
+
+  setEdgeOpacity(edgeOpacity: number): void {
+    this.lineMaterial.update({ edgeOpacity });
+    this.shadowMaterial.update({ edgeOpacity });
+    this.markRenderAsDirty();
+  }
+
+  /** Recalcula la geometria si cambio algo que la afecta (o siempre con `force`). */
+  refreshGeometry(force = false): void {
+    const key = JSON.stringify([
+      this.getPoints(),
+      this.segmentSettings,
+      this.isClosed,
+      this.hasArrow,
+      this.arrowType,
+      this.options.widthMultiplier.value,
+      this.options.thicknessMultiplier.value,
+      this.options.arrowMultiplier.value,
+      this.options.dashSize.value,
+      this.options.isPlanar.checked,
+      this.options.tMax?.value ?? 1,
+      this.options.fixedArrow?.checked ?? true,
+      this.animationDatas['curveIn']?.progress,
+      this.animationDatas['curveOut']?.progress,
+      this.renderEngine.getWidth(),
+    ]);
+    if (!force && key === this._geometryKey) {
+      return;
+    }
+    this._geometryKey = key;
+    this._rebuild();
+    this.markRenderAsDirty();
+  }
+
+  /** Aplica color, transparencia, guiones y relleno de las opciones actuales. */
+  override updateMaterial(): void {
+    const opacity = this.opacity;
+    const color = this._colorOverride ?? this.options.color.color;
+    const dash = { dashSize: this._dashLength, dashGap: DashGap, tail: this._hasTail, edgeOpacity: this.options.edgeOpacity.value };
+    this.lineMaterial.update({
+      ...dash,
+      style: this.materialStyle,
+      color: cssToThreeColor(color),
+      opacity: cssAlpha(color) * opacity,
+      fadeStart: this.options.tOpacity?.value ?? 0,
+    });
+    this.shadowMaterial.update({ ...dash, style: 'shadow', opacity: cssAlpha(color) * opacity });
+    const fillColor = this.options.fillColor?.color ?? 'rgba(255, 255, 255, 0.5)';
+    this.fillMaterial.update({
+      color: cssToThreeColor(fillColor),
+      opacity: cssAlpha(fillColor) * opacity,
+      type: (this.options.fillType?.selected ?? 'solid') as FillType,
+      size: this.options.fillSize?.value ?? 1,
+      rotation: this.options.fillRotation?.value ?? 0,
+    });
+    this.markRenderAsDirty();
+  }
+
+  protected override onUpdate(timeCode: ReadonlyTimeCode | null): void {
+    this.refreshGeometry();
+    // El brillo que recorre la linea sigue el tiempo del video (en segundos).
+    if (timeCode) {
+      this.setSweepTime(timeCode.timeCount / 1000);
+    }
+  }
+
+  /** Reloj del brillo en segundos. */
+  setSweepTime(seconds: number): void {
+    this.lineMaterial.update({ time: seconds });
+    this.fillMaterial.update({ time: seconds });
+    this.markRenderAsDirty();
+  }
+
+  protected override onOpacity(): void {
+    this.updateMaterial();
+  }
+
+  protected override onResize(): void {
+    this.refreshGeometry();
+  }
+
+  protected override on3dPerspective(): void {
+    this.refreshGeometry(true);
+  }
+
+  protected override onDestroy(): void {
+    for (const mesh of [this.lineMesh, this.shadowMesh, this.fillMesh]) {
+      mesh.geometry.dispose();
+    }
+    this.lineMaterial.dispose();
+    this.shadowMaterial.dispose();
+    this.fillMaterial.dispose();
+  }
+
+  // -- Armado ----------------------------------------------------------------
+
+  /** Cuanto se ve: hasta `tMax` y segun las transiciones de dibujar/borrar. */
+  private _visibleRange(): [number, number] {
+    const tMax = this.options.tMax?.value ?? 1;
+    const inProgress = this.animationDatas['curveIn']?.progress;
+    const outProgress = this.animationDatas['curveOut']?.progress;
+    const to = tMax * (inProgress !== undefined ? Math.min(1, Math.max(0, inProgress)) : 1);
+    const from = outProgress !== undefined ? Math.min(1, Math.max(0, outProgress)) : 0;
+    return [from, to];
+  }
+
+  private _rebuild(): void {
+    const points = this.getPoints();
+    this._path = this.buildPath(points);
+    const [from, to] = this._visibleRange();
+    const closed = this.isClosed && from <= 0 && to >= 1;
+    const visible = slicePath(this._path, from, to);
+    const thickness = this.is3d && !this.options.isPlanar.checked ? LineUnitThickness * this.options.thicknessMultiplier.value : 0;
+    const line = this._buildLine(visible, thickness, closed, to);
+    toBufferGeometry(line.data, this.lineMesh.geometry);
+    this.lineMaterial.update({ lineLength: Math.max(line.data.length, 1e-6), dashEnd: line.dashEnd });
+    this.lineMesh.visible = line.data.positions.length > 0;
+
+    if (this.hasShadow && points.length >= 2) {
+      // Sombra: la misma forma, plana y corrida unos pixeles (sobre el suelo si tiene altura).
+      const offset = (ShadowOffsetPixels / Math.max(1, this.renderEngine.getWidth())) * this.renderEngine.getAspectRatio();
+      const shadowPath = slicePath(buildShadowPath(points, this.segmentSettings, offset, this.isClosed), from, to);
+      const shadow = this._buildLine(shadowPath, 0, closed, to);
+      toBufferGeometry(shadow.data, this.shadowMesh.geometry);
+      this.shadowMaterial.update({ lineLength: Math.max(shadow.data.length, 1e-6), dashEnd: shadow.dashEnd });
+      this.shadowMesh.visible = shadow.data.positions.length > 0;
+    } else {
+      this.shadowMesh.visible = false;
+    }
+    this._rebuildFill(points);
+    const anchor = this.options.anchorPointVisualization;
+    this.updateAnchorPoint(anchor.x.value, anchor.y.value, anchor.z.value);
+  }
+
+  /**
+   * Forma de la linea como la referencia: una cinta de `widthMultiplier`
+   * y, con flecha, una punta de largo fijo que se afina hasta el final; las
+   * flechas dinamicas son chevrones seguidos. `dashEnd` es donde empieza la punta.
+   */
+  private _buildLine(visible: Vec3[], thickness: number, closed: boolean, to: number): { data: RibbonData; dashEnd: number } {
+    const width = this.lineWidth;
+    const lengths = visible.length >= 2 ? cumulativeLengths(visible) : [0];
+    const total = lengths[lengths.length - 1];
+    if (this.arrowType === 'dynamic' && !closed) {
+      let count = total / ChevronLength / (this.options.widthMultiplier.value * 0.5);
+      const height = this.options.height?.value ?? 0;
+      if (this.is3d && height > 0) count *= 1 + height * 5;
+      return { data: buildChevrons(visible, Math.max(1, Math.round(count)), width, thickness), dashEnd: 1 };
+    }
+    const fixedArrow = this.options.fixedArrow?.checked ?? true;
+    const showArrow = this.hasArrow && !closed && total > 0 && (fixedArrow || to >= 1);
+    if (!showArrow) {
+      return { data: buildRibbon(visible, { width, thickness, closed }), dashEnd: 1 };
+    }
+    // Si queda muy poca linea antes de la punta, solo la punta.
+    const step = (DashGap * 0.5) / Math.max(0.5, this.options.widthMultiplier.value);
+    let head = Math.min(ArrowHeadLength, total);
+    if (total - head <= 2 * step) head = total;
+    const split = (total - head) / total;
+    const parts: RibbonData[] = [];
+    if (split > 0) {
+      parts.push(buildRibbon(slicePath(visible, 0, split), { width, thickness, uTo: split }));
+    }
+    const arrowWidth = width * Math.max(1, this.options.arrowMultiplier.value);
+    const headPath = slicePath(visible, split, 1);
+    const base = headPath[0];
+    const tip = visible[visible.length - 1];
+    if (fixedArrow) {
+      // Punta recta: de donde termina la linea hacia el final.
+      const length = Math.hypot(tip[0] - base[0], tip[1] - base[1]);
+      const behind: Vec3 = [2 * base[0] - tip[0], 2 * base[1] - tip[1], base[2]];
+      parts.push(buildArrowHead([behind, base], arrowWidth, length, thickness, Math.max(split, 1e-4)));
+    } else {
+      // Punta que sigue la curva, afinandose hasta cero.
+      const n = headPath.length;
+      const widths = headPath.map((_, i) => arrowWidth * (1 - i / Math.max(1, n - 1)));
+      parts.push(buildRibbon(headPath, { width: arrowWidth, widths, thickness, uFrom: split, uTo: 1 }));
+    }
+    const data = mergeRibbons(parts);
+    data.length = total;
+    return { data, dashEnd: split };
+  }
+
+  /** Relleno de una linea cerrada (con 3 puntos o mas). */
+  private _rebuildFill(points: Vec3[]): void {
+    if (!this.isClosed || points.length < 3) {
+      this.fillMesh.visible = false;
+      return;
+    }
+    const shape = new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
+    const geometry = new THREE.ShapeGeometry(shape);
+    this.fillMesh.geometry.dispose();
+    this.fillMesh.geometry = geometry;
+    geometry.computeBoundingBox();
+    this.fillMesh.visible = true;
+  }
+}

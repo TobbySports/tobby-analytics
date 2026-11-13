@@ -1,0 +1,335 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { createField3dOptions, createFieldRadarOptions, defaultFieldSettings } from '../../../factories/rendering/field-options.factory';
+import type { FieldType } from '../../../models/generated/FieldType';
+import { Visibility3dAnnotationsType } from '../../../models/rendering/field-radar-options.model';
+import { cssAlpha, cssToThreeColor, getContrastColor, parseCssColor } from '../../../utils/color.utils';
+import { TimeCode } from '../../../classes/time-code.class';
+import { createBaseRendererOptions } from '../../../factories/rendering/base-renderer-options.factory';
+import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
+import { BaseObjectRenderer, RendererState, RenderingContext } from '../base-object.renderer';
+import { GpuRenderer, RenderEngine } from '../render-engine';
+import { RenderingCanvasType, SceneUserData } from '../rendering.model';
+import { arcSweep, drawFieldOnCanvas2d, FieldCanvas2d, FieldPath, samplePath } from './field-geometry';
+import { getFieldModel } from './field-models';
+import { FieldLabels, FieldSizes } from './field-sizes';
+import { Field3dRenderer } from './field-3d.renderer';
+import { FieldRadarRenderer, RadarTrackSource } from './field-radar.renderer';
+import { TextMeshLike } from '../text/text-mesh';
+
+const AllTypes = Object.keys(FieldSizes) as FieldType[];
+
+function createEngine() {
+  let target: THREE.WebGLRenderTarget | null = null;
+  const gpu: GpuRenderer = {
+    autoClear: true,
+    outputColorSpace: '',
+    setPixelRatio: () => {},
+    setSize: () => {},
+    setViewport: () => {},
+    getRenderTarget: () => target,
+    setRenderTarget: (t) => (target = t),
+    setClearAlpha: () => {},
+    clear: () => {},
+    clearDepth: () => {},
+    render: () => {},
+    dispose: () => {},
+  };
+  const engine = new RenderEngine({ gpuRendererFactory: () => gpu });
+  engine.setup({ width: 1600, height: 900 } as unknown as HTMLCanvasElement);
+  return engine;
+}
+
+
+/** Texto simulado (troika usa workers y WebGL, que el entorno de tests no tiene). */
+function createFakeText(): TextMeshLike {
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()) as unknown as TextMeshLike & { disposed: boolean };
+  Object.assign(mesh, { text: '', fontSize: 0.05, disposed: false });
+  mesh.sync = (callback?: () => void) => callback?.();
+  mesh.dispose = () => ((mesh as { disposed: boolean }).disposed = true);
+  return mesh;
+}
+
+function createContext(engine: RenderEngine, frame = 0): RenderingContext {
+  return { renderEngine: engine, canvasType: RenderingCanvasType.Annotation, allowEdition: false, timeCode: new TimeCode({ timeCode: frame, frameRate: 25 }), getMedia: () => null, createTextMesh: createFakeText };
+}
+
+function ready<T extends BaseObjectRenderer<any>>(renderer: T): T {
+  renderer.create();
+  renderer.markAsReady();
+  return renderer;
+}
+
+describe('modelos de cancha', () => {
+  it('estan todos los deportes con nombre en espanol', () => {
+    expect(AllTypes).toHaveLength(21);
+    expect(FieldLabels.map((v) => v.type).sort()).toEqual([...AllTypes].sort());
+  });
+
+  it.each(AllTypes)('%s: lineas validas dentro de la cancha', (type) => {
+    const model = getFieldModel(type);
+    const drawing = model.getDrawing();
+    expect(drawing.paths.length).toBeGreaterThan(0);
+    expect(model.fieldAspectRatio).toBeCloseTo(model.fieldLength / model.fieldWidth);
+    const margin = 0.2;
+    for (const { path } of drawing.paths) {
+      for (const polyline of samplePath(path)) {
+        for (const [x, y] of polyline) {
+          expect(Number.isFinite(x) && Number.isFinite(y)).toBe(true);
+          expect(x).toBeGreaterThanOrEqual(-margin);
+          expect(x).toBeLessThanOrEqual(drawing.length + margin);
+          expect(y).toBeGreaterThanOrEqual(-margin);
+          expect(y).toBeLessThanOrEqual(drawing.width + margin);
+        }
+      }
+    }
+    for (const point of model.keypointsArray) {
+      expect(Number.isFinite(point.x) && Number.isFinite(point.y)).toBe(true);
+    }
+  });
+
+  it('futbol: circulo central de 9,15 m y puntos de penal a 11 m', () => {
+    const model = getFieldModel('football');
+    const drawing = model.getDrawing();
+    const circle = drawing.paths.find((v) => v.name === 'center-circle')!.path.commands[0];
+    expect(circle.kind).toBe('arc');
+    expect((circle as any).radius).toBeCloseTo(9.15 / 105);
+    expect(drawing.points.map((p) => p.x)).toEqual([11 / 105, 1 - 11 / 105].map((v) => expect.closeTo(v, 10)));
+    expect(model.keypointsMap['cornerC'][0]).toBe(1);
+    expect(model.keypointsMap['cornerC'][1]).toBeCloseTo(68 / 105);
+  });
+
+  it('cambiar las medidas recalcula el dibujo', () => {
+    const model = getFieldModel('football');
+    const before = model.getDrawing();
+    expect(model.getDrawing()).toBe(before);
+    model.setSize(100, 50);
+    const after = model.getDrawing();
+    expect(after).not.toBe(before);
+    expect(after.width).toBeCloseTo(0.5);
+    expect(model.minFieldLength).toBe(90);
+  });
+
+  it('la grilla personalizada tiene filas + 1 y columnas + 1 lineas', () => {
+    const model = getFieldModel('custom-grid', 10, 10, 2, 4);
+    const drawing = model.getDrawing();
+    expect(drawing.paths.filter((v) => v.name.startsWith('vertical'))).toHaveLength(5);
+    expect(drawing.paths.filter((v) => v.name.startsWith('horizontal'))).toHaveLength(3);
+    expect(model.keypointsArray).toHaveLength(15);
+  });
+
+  it('futbol americano: numeros de yardas que suben hasta 50 y bajan', () => {
+    for (const type of ['american-football-nfl', 'american-football-ncaa'] as FieldType[]) {
+      const labels = getFieldModel(type).getDrawing().labels;
+      expect(labels).toHaveLength(18);
+      expect(labels.slice(0, 9).map((v) => v.text)).toEqual(['10', '20', '30', '40', '50', '40', '30', '20', '10']);
+      expect(labels.slice(0, 9).every((v) => v.upsideDown)).toBe(true);
+      expect(labels.slice(9).every((v) => !v.upsideDown)).toBe(true);
+    }
+  });
+
+  it('balonmano tiene la linea de 9 m punteada', () => {
+    const paths = getFieldModel('handball').getDrawing().paths;
+    expect(paths.some((v) => v.name.startsWith('line-9m') && v.style === 'dashed')).toBe(true);
+  });
+});
+
+describe('geometria de trazos', () => {
+  it('los arcos giran como en canvas y three.js', () => {
+    expect(arcSweep({ startAngle: 0, endAngle: Math.PI, clockwise: false })).toBeCloseTo(Math.PI);
+    expect(arcSweep({ startAngle: 0, endAngle: Math.PI, clockwise: true })).toBeCloseTo(-Math.PI);
+    expect(arcSweep({ startAngle: 0, endAngle: 2 * Math.PI, clockwise: false })).toBeCloseTo(2 * Math.PI);
+    expect(arcSweep({ startAngle: 1, endAngle: 1, clockwise: false })).toBe(0);
+    expect(arcSweep({ startAngle: Math.PI, endAngle: 0, clockwise: false })).toBeCloseTo(Math.PI);
+  });
+
+  it('cada moveTo empieza otra polilinea y un circulo cierra', () => {
+    const path = new FieldPath().moveTo(0, 0).lineTo(1, 0).moveTo(0, 1).lineTo(1, 1);
+    expect(samplePath(path)).toEqual([
+      [
+        [0, 0],
+        [1, 0],
+      ],
+      [
+        [0, 1],
+        [1, 1],
+      ],
+    ]);
+    const circle = samplePath(new FieldPath().arc(0, 0, 1, 0, 2 * Math.PI), 8)[0];
+    expect(circle).toHaveLength(9);
+    expect(circle[8][0]).toBeCloseTo(circle[0][0]);
+    expect(circle[8][1]).toBeCloseTo(circle[0][1]);
+  });
+
+  it('dibuja en un canvas 2D: un trazo por linea y punteado donde corresponde', () => {
+    const calls: string[] = [];
+    const ctx: FieldCanvas2d = {
+      lineWidth: 0.01,
+      beginPath: () => calls.push('begin'),
+      moveTo: () => {},
+      lineTo: () => {},
+      arc: () => {},
+      setLineDash: (d) => calls.push(d.length ? 'dash' : 'solid'),
+      stroke: () => calls.push('stroke'),
+      fillRect: () => calls.push('point'),
+      fillText: (t) => calls.push(`text:${t}`),
+      save: () => {},
+      restore: () => {},
+      translate: () => {},
+      rotate: () => {},
+    };
+    const drawing = getFieldModel('basketball-nba').getDrawing();
+    drawFieldOnCanvas2d(ctx, drawing);
+    expect(calls.filter((c) => c === 'stroke')).toHaveLength(drawing.paths.length);
+    expect(calls.filter((c) => c === 'dash')).toHaveLength(drawing.paths.filter((p) => p.style === 'dashed').length);
+    calls.length = 0;
+    drawFieldOnCanvas2d(ctx, getFieldModel('football').getDrawing());
+    expect(calls.filter((c) => c === 'point')).toHaveLength(2);
+  });
+});
+
+describe('colores', () => {
+  it('lee hex y rgba, alfa y contraste', () => {
+    expect(parseCssColor('#f00')).toEqual({ r: 255, g: 0, b: 0, a: 1 });
+    expect(parseCssColor('#00ff0080')!.a).toBeCloseTo(128 / 255);
+    expect(parseCssColor('rgba(10, 20, 30, 0.5)')).toEqual({ r: 10, g: 20, b: 30, a: 0.5 });
+    expect(parseCssColor('verde')).toBeNull();
+    expect(cssAlpha('#ffffff')).toBe(1);
+    expect(cssToThreeColor('#ffffff').getHexString()).toBe('ffffff');
+    expect(getContrastColor('#ffff00')).toBe('#1f1f1f');
+    expect(getContrastColor('#000080')).toBe('#f1f1f1');
+  });
+});
+
+describe('Field3dRenderer', () => {
+  it('arma lineas de grosor fijo y las rehace al cambiar de deporte', () => {
+    const engine = createEngine();
+    const field = ready(new Field3dRenderer(createContext(engine), 'f', createField3dOptions({}, null, defaultFieldSettings('football'), 'f', 'db')));
+    const lines = field.fieldObjects.filter((v) => v instanceof Line2);
+    expect(lines.length).toBeGreaterThan(5);
+    expect(field.isEdition).toBe(true);
+    expect(field.setField(defaultFieldSettings('football'))).toBe(false);
+    expect(field.setField(defaultFieldSettings('tennis'))).toBe(true);
+    expect(field.fieldModel.fieldType).toBe('tennis');
+    expect(lines.every((v) => v.parent === null)).toBe(true);
+    field.setOpacity(0.5);
+    const material = (field.fieldObjects.find((v) => v instanceof Line2) as Line2).material;
+    expect(material.opacity).toBe(0.5);
+    engine.setSize(800, 400);
+    engine.render();
+    expect(material.resolution.x).toBe(800);
+    field.destroy();
+    expect(field.state).toBe(RendererState.Destroyed);
+    expect(field.fieldObjects).toHaveLength(0);
+  });
+});
+
+describe('numeros de la cancha con texto SDF', () => {
+  it('las yardas son textos del color de las lineas, los de arriba girados', () => {
+    const engine = createEngine();
+    const field = ready(new Field3dRenderer(createContext(engine), 'f', createField3dOptions({ lineColor: { color: '#00ff00' } }, null, defaultFieldSettings('american-football-nfl'), 'f', 'db')));
+    expect(field.labels).toHaveLength(18);
+    expect(field.labels.map((v) => v.text).slice(0, 5)).toEqual(['10', '20', '30', '40', '50']);
+    expect(new THREE.Color(field.labels[0].color).getHexString()).toBe('00ff00');
+    expect(field.labels[0].rotation.z).toBeCloseTo(Math.PI);
+    expect(field.labels[10].rotation.z).toBe(0);
+    expect(field.labels.every((v) => v.scale.y === -1)).toBe(true);
+    field.setLineColor('#ff0000');
+    expect(new THREE.Color(field.labels[3].color).getHexString()).toBe('ff0000');
+    field.setOpacity(0.4);
+    expect(field.labels[0].fillOpacity).toBeCloseTo(0.4);
+    const old = [...field.labels] as (TextMeshLike & { disposed: boolean })[];
+    field.setField(defaultFieldSettings('football'));
+    expect(field.labels).toHaveLength(0);
+    expect(old.every((v) => v.disposed)).toBe(true);
+  });
+});
+
+describe('FieldRadarRenderer', () => {
+  const source: RadarTrackSource = {
+    tracks: () => [
+      { trackId: 'a7', teamIndex: 0, number: 7, order: 0 },
+      { trackId: 'b9', teamIndex: 1, number: 9, order: 1 },
+    ],
+    position: (trackId, frame) => (trackId === 'a7' ? [0.1 * frame, 0.2] : frame > 5 ? null : [0.5, 0.3]),
+    ball: (frame) => (frame % 2 === 0 ? [0.4, 0.25] : null),
+  };
+
+  function createRadar(frame = 1, payload = {}) {
+    const engine = createEngine();
+    const context = createContext(engine, frame);
+    const radar = ready(new FieldRadarRenderer(context, 'r', createFieldRadarOptions(payload, null, defaultFieldSettings('football'), 'r', 'db')));
+    return { engine, radar, context };
+  }
+
+  it('vive en su propia escena, con fondo y la cancha a lo alto del lienzo', () => {
+    const { engine, radar } = createRadar();
+    expect(engine.scenes.includes(radar.scene)).toBe(true);
+    expect((radar.scene.userData as SceneUserData).isExternal).toBe(true);
+    expect(radar.rootGroupObject.parent).toBe(radar.scene);
+    expect(radar.backgroundMesh.parent).toBe(radar.groupObject);
+    expect(radar.groupObject.scale.x).toBeCloseTo(105 / 68);
+    radar.destroy();
+    expect(engine.scenes.includes(radar.scene)).toBe(false);
+  });
+
+  it('jugadores y balon salen de la fuente y se mueven con el frame', () => {
+    const { radar } = createRadar(2);
+    radar.setTrackSource(source);
+    expect([...radar.playerMeshes.keys()]).toEqual(['a7', 'b9']);
+    radar.update(new TimeCode({ timeCode: 2, frameRate: 25 }) as any);
+    const a7 = radar.playerMeshes.get('a7')!;
+    expect(a7.visible).toBe(true);
+    expect(a7.position.x).toBeCloseTo(0.2);
+    expect(radar.ballMesh!.visible).toBe(true);
+    radar.update(new TimeCode({ timeCode: 7, frameRate: 25 }) as any);
+    expect(radar.playerMeshes.get('b9')!.visible).toBe(false);
+    expect(radar.ballMesh!.visible).toBe(false);
+
+    radar.setTeamColor(0, '#ffff00');
+    expect((a7.material as THREE.MeshPhongMaterial).color.getHexString()).toBe('ffff00');
+    // Dorsales con texto SDF y color de contraste con el equipo.
+    const numbers: TextMeshLike[] = [];
+    a7.traverse((child) => {
+      if ((child as TextMeshLike).text === '7') numbers.push(child as TextMeshLike);
+    });
+    expect(numbers).toHaveLength(1);
+    expect(new THREE.Color(numbers[0].color).getHexString()).toBe('1f1f1f');
+    radar.setTeamColor(0, '#000080');
+    expect(new THREE.Color(numbers[0].color).getHexString()).toBe('f1f1f1');
+    radar.setShowPlayers(false);
+    expect(radar.playerMeshes.size).toBe(0);
+    radar.setShowBall(false);
+    expect(radar.ballMesh).toBeNull();
+    radar.setTrackSource(null);
+  });
+
+  it('las anotaciones 3D hermanas se pueden ver solo en el radar', () => {
+    const { engine, radar, context } = createRadar(1, { is3d: { checked: true } });
+    class Box3d extends BaseObjectRenderer {
+      constructor() {
+        super(context, 'box', createBaseRendererOptions({ is3d: { checked: true } }, 'box', 'db'), VideoComponentType.Shape3d);
+      }
+    }
+    const box = ready(new Box3d());
+    const originalScene = box.rootGroupObject.parent;
+    radar.setVisibility3dAnnotations(Visibility3dAnnotationsType.RadarOnly);
+    expect(box.rootGroupObject.parent).toBe(radar.groupObject);
+    radar.setVisibility3dAnnotations(Visibility3dAnnotationsType.VideoOnly);
+    expect(box.rootGroupObject.parent).toBe(originalScene);
+    expect(engine.scenes.includes(originalScene as THREE.Scene)).toBe(true);
+  });
+
+  it('en 3D usa su camara virtual o la del lienzo', () => {
+    const { engine, radar } = createRadar(1, { is3d: { checked: true } });
+    radar.setUseCamera3d(true);
+    expect((radar.scene.userData as SceneUserData).camera).toBe(radar.camera3d);
+    radar.setUseCamera3d(false);
+    expect((radar.scene.userData as SceneUserData).camera).toBe(engine.getCamera3d());
+    const positions: number[] = [];
+    radar.camera3dUpdated$.subscribe(() => positions.push(radar.camera3d.position.z));
+    radar.setCamera3d({ ...createFieldRadarOptions().camera3d, position: { x: { value: 0.5 }, y: { value: 1 }, z: { value: 2 } } });
+    expect(positions).toEqual([2]);
+  });
+});

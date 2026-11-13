@@ -1,0 +1,659 @@
+import { createTextAnnotationOptions } from '../../factories/rendering/text-options.factory';
+import { createAnnotationBaseRendererOptions } from '../../factories/rendering/annotation-base-options.factory';
+import { createGroupVideoAnnotationOptions } from '../../factories/rendering/group-options.factory';
+import { createFreehandOptions } from '../../factories/rendering/line-options.factory';
+import { Injectable, Injector, inject, signal } from '@angular/core';
+import { createCircleOptions, createHaloOptions, createPolygonOptions, createRadarOptions, createRingAnnotationOptions, createShape3dOptions, createShapePlanarAnnotationOptions } from '../../factories/rendering/shape-options.factory';
+import { createDraggerOptions, createMagnifierOptions } from '../../factories/rendering/tracking-options.factory';
+import { createLineOptions } from '../../factories/rendering/line-options.factory';
+import { DatabaseType } from '../../models/database/database-type.model';
+import { DatabaseIndexName } from '../../models/database/database-index.model';
+import { VideoComponentType } from '../../models/rendering/video-component-type.model';
+import { AnnotationDatabase, AnnotationDocument } from '../database/annotation-database';
+import { DatabaseService } from '../database/database-service/database.service';
+import { DocumentChange } from '../database/workspace-databases';
+import { WorkspaceTimeline } from '../organizer/organizer-bridges';
+import { UndoRedoService } from '../undo-redo.service';
+import { AnnotationType } from '../../models/rendering/annotation-type.model';
+import { TimelineService } from '../organizer/timeline.service';
+import { getUndoRedoId } from '../../utils/undo-redo.utils';
+import { DefaultPauseMs, normalizePauses, pauseAt, type SequencePause } from '../playback/pauses';
+import { commonOptionFields, drawingOptionFields, drawingOptionValue, setDrawingOption, type DrawingOptionValue } from './drawing-option-fields';
+import { setTransitionState, type TransitionKind, type TransitionState } from './drawing-transitions';
+
+/** Herramientas de dibujo y efectos que se crean desde el lienzo. */
+export type DrawingTool =
+  | 'circle' | 'rectangle' | 'arrow' | 'line' | 'polygon' | 'freehand' | 'text' | 'image'
+  | 'ring' | 'halo' | 'radar' | 'shape3d' | 'magnifier' | 'dragger';
+
+/** Nombre visible de cada herramienta (tambien el nombre inicial del dibujo). */
+export const DrawingToolNames: Readonly<Record<DrawingTool, string>> = {
+  circle: 'Círculo', rectangle: 'Rectángulo', arrow: 'Flecha', line: 'Línea', polygon: 'Polígono', freehand: 'Mano alzada',
+  text: 'Texto', image: 'Imagen', ring: 'Anillo', halo: 'Halo', radar: 'Radar', shape3d: 'Forma 3D', magnifier: 'Lupa', dragger: 'Arrastrador',
+};
+
+/** Tipo de renderer de cada herramienta. */
+export const DrawingToolTypes: Readonly<Record<DrawingTool, VideoComponentType>> = {
+  circle: VideoComponentType.Circle, rectangle: VideoComponentType.ShapePlanar, arrow: VideoComponentType.Line, line: VideoComponentType.Line,
+  polygon: VideoComponentType.Polygon, freehand: VideoComponentType.Freehand, text: VideoComponentType.Text, image: VideoComponentType.Sprite,
+  ring: VideoComponentType.Ring, halo: VideoComponentType.Halo, radar: VideoComponentType.Radar, shape3d: VideoComponentType.Shape3d,
+  magnifier: VideoComponentType.Magnifier, dragger: VideoComponentType.Dragger,
+};
+
+export interface DrawingProperties {
+  text?: string;
+  fontSize?: number;
+  name: string;
+  color: string;
+  borderColor: string;
+  opacity: number;
+  borderOpacity: number;
+  x: number;
+  y: number;
+  thickness: number;
+  scaleX: number;
+  scaleY: number;
+  rotation: number;
+  start: number;
+  end: number;
+}
+
+/** Que opcion guarda el color, el color de borde y el grosor en cada tipo (si lo tiene). */
+export interface DrawingStyleFields {
+  color?: string;
+  border?: string;
+  thickness?: string;
+}
+
+const StyleFields: Readonly<Partial<Record<VideoComponentType, DrawingStyleFields>>> = {
+  [VideoComponentType.Circle]: { color: 'fillColor', border: 'borderColor', thickness: 'borderWidth' },
+  [VideoComponentType.ShapePlanar]: { color: 'color', border: 'strokeColor', thickness: 'strokeWidth' },
+  [VideoComponentType.Line]: { color: 'color', thickness: 'widthMultiplier' },
+  [VideoComponentType.Polygon]: { color: 'color', border: 'fillColor', thickness: 'widthMultiplier' },
+  [VideoComponentType.Freehand]: { color: 'color', thickness: 'widthMultiplier' },
+  [VideoComponentType.Text]: { color: 'color', border: 'outlineColor' },
+  [VideoComponentType.Sprite]: { color: 'color' },
+  [VideoComponentType.Ring]: { color: 'color', thickness: 'width' },
+  [VideoComponentType.Halo]: { color: 'haloColor', border: 'ringColor' },
+  [VideoComponentType.Radar]: { color: 'color' },
+  [VideoComponentType.Shape3d]: { color: 'color' },
+  [VideoComponentType.Magnifier]: { color: 'color', border: 'shadowColor' },
+  [VideoComponentType.Dragger]: {},
+  // El grupo no tiene color propio: se edita su transformación y, aparte, cada componente.
+  [VideoComponentType.Group]: {},
+};
+
+export function drawingStyleFields(type: VideoComponentType): DrawingStyleFields {
+  return StyleFields[type] ?? {};
+}
+
+/** Un componente de un grupo y qué tan adentro está (1 = hijo directo). */
+export interface DrawingComponent {
+  item: AnnotationDocument;
+  depth: number;
+}
+
+/**
+ * Los componentes de un dibujo agrupado, recorridos en profundidad y en el
+ * orden en que se dibujan (como la lista de Dibujos), sin el propio grupo.
+ */
+export function drawingComponents(items: readonly AnnotationDocument[], id: string): DrawingComponent[] {
+  const byParent = new Map<string, AnnotationDocument[]>();
+  for (const item of items) {
+    if (!item.parentId) continue;
+    const siblings = byParent.get(item.parentId) ?? [];
+    siblings.push(item);
+    byParent.set(item.parentId, siblings);
+  }
+  const result: DrawingComponent[] = [];
+  const visit = (parentId: string, depth: number) => {
+    for (const child of [...(byParent.get(parentId) ?? [])].sort((a, b) => b.order - a.order)) {
+      result.push({ item: child, depth });
+      visit(child._id, depth + 1);
+    }
+  };
+  visit(id, 1);
+  return result;
+}
+
+/** Los colores pueden venir como 'rgba(...)': el selector necesita '#rrggbb'. */
+function toHexColor(color: string | undefined): string {
+  if (!color) return '#ffffff';
+  if (/^#[0-9a-f]{6}$/i.test(color)) return color.toLowerCase();
+  const rgb = color.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (!rgb) return '#ffffff';
+  const values = rgb.slice(1, 4).map(Number);
+  // Hay colores guardados en 0..1 (ej. 'rgba(1.0, 1.0, 1.0, 0.5)').
+  const scale = values.every((v) => v <= 1) ? 255 : 1;
+  return `#${values.map((v) => Math.round(Math.min(255, v * scale)).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function colorOpacity(color: string | undefined): number {
+  const value = color?.match(/rgba\([^)]*,\s*([\d.]+)\s*\)/i)?.[1];
+  return value === undefined ? 100 : Math.round(Number(value) * 100);
+}
+
+export function isEditableDrawing(item: AnnotationDocument): boolean {
+  return !!item.options && item.innerType in StyleFields;
+}
+
+export function drawingProperties(item: AnnotationDocument): DrawingProperties {
+  const options = item.options!;
+  const fields = drawingStyleFields(item.innerType);
+  return {
+    name: item.name,
+    text: options['text']?.text,
+    fontSize: options['fontSize']?.value,
+    color: toHexColor(fields.color ? options[fields.color]?.color : undefined),
+    borderColor: toHexColor(fields.border ? options[fields.border]?.color : fields.color ? options[fields.color]?.color : undefined),
+    opacity: colorOpacity(fields.color ? options[fields.color]?.color : undefined),
+    borderOpacity: colorOpacity(fields.border ? options[fields.border]?.color : fields.color ? options[fields.color]?.color : undefined),
+    x: options['position'].x.value,
+    y: options['position'].y.value,
+    thickness: (fields.thickness ? options[fields.thickness]?.value : undefined) ?? 1,
+    scaleX: options['scale'].x.value * 100,
+    scaleY: options['scale'].y.value * 100,
+    rotation: (options['is3d']?.checked ? options['rotation3d'] : options['rotation2d']).z.value * 180 / Math.PI,
+    start: item.startTime / 1000,
+    end: item.endTime / 1000,
+  };
+}
+
+/** Ediciones persistentes; los movimientos intermedios pertenecen al lienzo. */
+@Injectable({ providedIn: 'root' })
+export class AnnotationEditorService {
+  private readonly databases = inject(DatabaseService);
+  private readonly history = inject(UndoRedoService);
+  // Se pide recién al usar pausas (no hace falta para dibujar).
+  private readonly injector = inject(Injector);
+  readonly revision = signal(0);
+  /** Cuantos dibujos hay copiados (para habilitar "Pegar"). */
+  readonly clipboardSize = signal(0);
+  private _clipboard: AnnotationDocument[] = [];
+
+  /** Los dibujos de la secuencia (sin las pausas, que no se dibujan). */
+  items(target: WorkspaceTimeline): AnnotationDocument[] {
+    return this._all(target).filter((item) => item.type !== AnnotationType.Pause);
+  }
+
+  /** Las pausas de la secuencia (anotaciones de tipo pausa, como en Metrica). */
+  pauses(target: WorkspaceTimeline): AnnotationDocument[] {
+    return this._all(target).filter((item) => item.type === AnnotationType.Pause).sort((a, b) => a.startTime - b.startTime);
+  }
+
+  /** Las pausas como tramos de la secuencia (para la reproducción y el export). */
+  sequencePauses(target: WorkspaceTimeline): SequencePause[] {
+    return normalizePauses(this.pauses(target).map((p) => ({ start: p.startTime, end: p.endTime })));
+  }
+
+  private _all(target: WorkspaceTimeline): AnnotationDocument[] {
+    this.revision();
+    return this.databases.get(target.workspace.id)?.getByIndex(DatabaseType.Annotation, DatabaseIndexName.TimelineId, target.timeline._id) ?? [];
+  }
+
+  /**
+   * Pausa en `time` (como Metrica): el video queda quieto `duration` ms, lo
+   * que empieza después se corre y lo que la contiene se alarga, y la secuencia
+   * dura eso más. Un solo paso de deshacer. Devuelve el id de la pausa.
+   */
+  addPause(target: WorkspaceTimeline, time: number, duration = DefaultPauseMs): string {
+    const timeline = this._timeline(target);
+    const start = Math.round(time);
+    const length = Math.round(duration);
+    if (!Number.isFinite(start) || start < timeline.start || start > timeline.end) throw new Error('La pausa tiene que estar dentro de la secuencia');
+    if (!Number.isFinite(length) || length < 100 || length > 600_000) throw new Error('La pausa tiene que durar entre 0,1 s y 10 min');
+    if (pauseAt(start, this.sequencePauses(target))) throw new Error('Ya hay una pausa en ese momento');
+    const id = `pause|${crypto.randomUUID()}`;
+    const pause = AnnotationDatabase.GetDefaultDocument(id, target.workspace.id);
+    Object.assign(pause, {
+      name: 'Pausa', label: 'Pausa', timelineId: target.timeline._id, mediaId: target.timeline.medias[0]?.id ?? null,
+      type: AnnotationType.Pause, innerType: 'pause' as VideoComponentType, startTime: start, endTime: start + length,
+      order: Number.MIN_SAFE_INTEGER, options: { startTime: start, endTime: start + length },
+    });
+    const shifted = this._all(target).flatMap((item) => {
+      if (item.startTime > start) return [this._withTimes(item, item.startTime + length, item.endTime + length)];
+      if (item.startTime <= start && start <= item.endTime) return [this._withTimes(item, item.startTime, item.endTime + length)];
+      return [];
+    });
+    const groupId = getUndoRedoId('add-pause');
+    this.save(target, [pause, ...shifted], [], groupId);
+    this._timelines().updateItems([timeline], [{ end: timeline.end + length, length: timeline.length + length }], true, groupId);
+    return id;
+  }
+
+  /** Quita la pausa y deshace lo que corrió (un solo paso de deshacer). */
+  removePause(target: WorkspaceTimeline, id: string): void {
+    const pause = this.pauses(target).find((p) => p._id === id);
+    if (!pause) throw new Error('La pausa ya no existe');
+    const timeline = this._timeline(target);
+    const { startTime: start, endTime: end } = pause;
+    const length = end - start;
+    const shifted = this._all(target).flatMap((item) => {
+      if (item._id === id) return [];
+      if (item.startTime >= end) return [this._withTimes(item, item.startTime - length, item.endTime - length)];
+      if (item.endTime <= start) return [];
+      // Se superpone con la pausa: se le saca lo que duraba la pausa.
+      const nextStart = Math.min(item.startTime, start);
+      const nextEnd = item.endTime >= end ? item.endTime - length : start;
+      return [this._withTimes(item, nextStart, Math.max(nextStart + 1, nextEnd))];
+    });
+    const groupId = getUndoRedoId('remove-pause');
+    this.save(target, shifted, [pause], groupId);
+    this._timelines().updateItems([timeline], [{ end: Math.max(timeline.start + 1, timeline.end - length), length: Math.max(1, timeline.length - length) }], true, groupId);
+  }
+
+  private _withTimes(item: AnnotationDocument, startTime: number, endTime: number): AnnotationDocument {
+    const next = structuredClone(item);
+    next.startTime = startTime;
+    next.endTime = endTime;
+    if (next.options) {
+      if ('startTime' in next.options) next.options['startTime'] = startTime;
+      if ('endTime' in next.options) next.options['endTime'] = endTime;
+    }
+    next.dateUpdate = Date.now();
+    return next;
+  }
+
+  private _timelines(): TimelineService {
+    return this.injector.get(TimelineService);
+  }
+
+  /** La secuencia tal como está guardada ahora (la de `target` puede ser vieja). */
+  private _timeline(target: WorkspaceTimeline) {
+    const timeline = this.databases.get(target.workspace.id)?.getById(DatabaseType.Timeline, target.timeline._id) ?? target.timeline;
+    if (!timeline) throw new Error('La secuencia ya no existe');
+    return timeline as WorkspaceTimeline['timeline'];
+  }
+
+  /** Dibujo nuevo en el centro del lienzo, desde `time` y por 5 s; `extra` pisa opciones (ej. la imagen). */
+  create(target: WorkspaceTimeline, tool: DrawingTool, time: number, aspect: number, persist = true, extra: Record<string, unknown> = {}): AnnotationDocument {
+    if (!Number.isFinite(time) || !Number.isFinite(aspect) || aspect <= 0) throw new Error('Coordenadas o tiempo inválidos');
+    const id = `annotation|${crypto.randomUUID()}`;
+    const document = AnnotationDatabase.GetDefaultDocument(id, target.workspace.id);
+    const media = target.timeline.medias[0];
+    const descriptor = { id: media?.id ?? '', workspaceId: target.workspace.id, timelineId: target.timeline._id, width: aspect, height: 1 };
+    const position = { x: { value: aspect / 2 }, y: { value: 0.5 }, z: { value: 0 } };
+    const payload = { position, startTime: Math.max(0, time), endTime: Math.max(0, time) + 5000 };
+    const args = [descriptor, id, 'db', null] as const;
+    document.timelineId = target.timeline._id;
+    document.mediaId = media?.id ?? null;
+    document.startTime = payload.startTime;
+    document.endTime = payload.endTime;
+    document.name = DrawingToolNames[tool];
+    document.order = this.items(target).reduce((max, item) => Math.max(max, item.order + 1), 0);
+    document.innerType = DrawingToolTypes[tool];
+    const at = (x: number, y: number) => ({ x: { value: x }, y: { value: y }, z: { value: 0 } });
+    const p = { ...payload, ...extra };
+    switch (tool) {
+      case 'circle':
+        document.options = createCircleOptions({ radius: { x: { value: 0.08 }, y: { value: 0.08 } }, ...p }, ...args);
+        break;
+      case 'rectangle':
+        document.options = createShapePlanarAnnotationOptions({ size: { x: { value: 0.25 }, y: { value: 0.15 } }, centeredShape: { checked: true }, ...p }, ...args);
+        break;
+      case 'text':
+        document.options = createTextAnnotationOptions({ text: { text: 'Texto' }, maxWidth: { value: 1 }, ...p }, ...args);
+        break;
+      case 'image':
+        document.options = { ...createAnnotationBaseRendererOptions(payload, ...args), sprite: { path: '' }, color: { color: '#ffffff' }, sizeAll: { value: 0.2 }, orientation: { selected: 'front' }, ...extra };
+        break;
+      case 'freehand':
+        // Como en Metrica: flecha al final, en la dirección del trazo.
+        document.options = createFreehandOptions({ hasArrow: { checked: true }, points: [], ...p }, ...args);
+        break;
+      case 'polygon':
+        document.options = { fillColor: { color: 'rgba(255, 255, 255, 0.5)' }, ...createPolygonOptions({ closed: { checked: true }, finished: { checked: true }, points: [], ...p }, ...args) };
+        break;
+      case 'ring':
+        document.options = createRingAnnotationOptions(p, ...args);
+        break;
+      case 'halo':
+        document.options = createHaloOptions(p, ...args);
+        break;
+      case 'radar':
+        document.options = createRadarOptions(p, ...args);
+        break;
+      case 'shape3d':
+        document.options = createShape3dOptions(p, descriptor, id, 'db');
+        break;
+      case 'magnifier':
+        document.options = createMagnifierOptions(p, ...args);
+        break;
+      case 'dragger':
+        document.options = createDraggerOptions({ startPoint: at(aspect / 2, 0.5), endPoint: at(aspect / 2 + 0.15, 0.5), ...p } as never, ...args);
+        break;
+      case 'line':
+        document.options = createLineOptions({ finished: { checked: true }, arrowMultiplier: { value: 0 }, points: [{ x: { value: -0.12 }, y: { value: 0 } }, { x: { value: 0.12 }, y: { value: 0 } }], ...p }, ...args);
+        break;
+      default:
+        document.options = createLineOptions({ finished: { checked: true }, points: [{ x: { value: -0.12 }, y: { value: 0 } }, { x: { value: 0.12 }, y: { value: 0 } }], ...p }, ...args);
+    }
+    document.options['order'] = document.order;
+    if (persist) this.save(target, [document]);
+    return document;
+  }
+
+  /** Guarda las propiedades (un paso de deshacer). */
+  updateProperties(target: WorkspaceTimeline, id: string, value: DrawingProperties): void {
+    const next = this.buildProperties(target, id, value);
+    if (next) this.save(target, [next]);
+  }
+
+  /** Cambia una opción propia del tipo de dibujo; la previsualización no persiste. */
+  buildSpecificOption(target: WorkspaceTimeline, id: string, key: string, value: DrawingOptionValue): AnnotationDocument | null {
+    const item = this.items(target).find(document => document._id === id);
+    if (!item || !isEditableDrawing(item) || item.options?.['isLocked']?.checked) throw new Error('Selecciona un dibujo editable y desbloqueado');
+    const field = [...drawingOptionFields(item.innerType), ...commonOptionFields(item.options)].find(option => option.key === key);
+    if (!field) throw new Error('Esta opción no corresponde al dibujo');
+    if (drawingOptionValue(item.options!, field) === value) return null;
+    const next = structuredClone(item);
+    setDrawingOption(next.options!, field, value);
+    next.dateUpdate = Date.now();
+    return next;
+  }
+
+  updateSpecificOption(target: WorkspaceTimeline, id: string, key: string, value: DrawingOptionValue): void {
+    const next = this.buildSpecificOption(target, id, key, value);
+    if (next) this.save(target, [next]);
+  }
+
+  /** Transiciones de entrada, salida o bucle (un paso de deshacer). */
+  updateTransitions(target: WorkspaceTimeline, id: string, kind: TransitionKind, state: TransitionState): void {
+    const item = this.items(target).find(document => document._id === id);
+    if (!item || !isEditableDrawing(item) || item.options?.['isLocked']?.checked) throw new Error('Selecciona un dibujo editable y desbloqueado');
+    this._change(target, id, (next) => setTransitionState(next.options!, kind, state));
+  }
+
+  /** Cambia solo el intervalo, sin alterar otras propiedades del dibujo. */
+  updateInterval(target: WorkspaceTimeline, id: string, startTime: number, endTime: number): void {
+    this.updateIntervals(target, [{ id, startTime, endTime }]);
+  }
+
+  /**
+   * Lleva el inicio y/o el fin de varios dibujos a un tiempo (ajustar a la aguja,
+   * alinear con el primero). Un solo paso de deshacer; si alguno quedaría al revés, no cambia nada.
+   */
+  setEdges(target: WorkspaceTimeline, ids: readonly string[], startTime: number | null, endTime: number | null): void {
+    const items = this.items(target);
+    const changes = ids.map((id) => {
+      const item = items.find((document) => document._id === id);
+      if (!item) throw new Error('El dibujo ya no existe');
+      const next = { id, startTime: Math.round(startTime ?? item.startTime), endTime: Math.round(endTime ?? item.endTime) };
+      if (next.startTime < 0 || next.endTime <= next.startTime)
+        throw new Error(`«${item.name || 'Dibujo'}» quedaría con el inicio después del fin`);
+      return next;
+    });
+    this.updateIntervals(target, changes, true);
+  }
+
+  /** Varios intervalos a la vez (mover una selección): un solo paso de deshacer. */
+  updateIntervals(target: WorkspaceTimeline, changes: readonly { id: string; startTime: number; endTime: number }[], anyDrawing = false): void {
+    const items = this.items(target);
+    const next: AnnotationDocument[] = [];
+    for (const { id, startTime, endTime } of changes) {
+      const item = items.find((document) => document._id === id);
+      // Desde la línea de tiempo también se mueven grupos y visualizaciones (lo que no tiene inspector).
+      if (!item || !(anyDrawing ? !!item.options : isEditableDrawing(item))) throw new Error('Selecciona un dibujo editable');
+      if (!Number.isInteger(startTime) || !Number.isInteger(endTime) || startTime < 0 || endTime <= startTime) {
+        throw new Error('El intervalo del dibujo no es válido');
+      }
+      if (item.startTime === startTime && item.endTime === endTime) continue;
+      const copy = structuredClone(item);
+      copy.startTime = startTime;
+      copy.endTime = endTime;
+      if (copy.options) {
+        copy.options['startTime'] = startTime;
+        copy.options['endTime'] = endTime;
+      }
+      next.push(copy);
+    }
+    if (next.length) this.save(target, next);
+  }
+
+  /**
+   * El dibujo con esas propiedades, sin guardarlo (para la vista previa).
+   * `null` si no cambia nada; error si algún valor no sirve.
+   */
+  buildProperties(target: WorkspaceTimeline, id: string, value: DrawingProperties): AnnotationDocument | null {
+    const item = this.items(target).find(document => document._id === id);
+    if (!item || !isEditableDrawing(item)) throw new Error('Selecciona un dibujo editable de esta secuencia');
+    if (![value.start, value.end, value.thickness, value.scaleX, value.scaleY, value.rotation, value.opacity, value.borderOpacity, value.x, value.y].every(Number.isFinite)
+      || value.start < 0 || value.end <= value.start || value.thickness < 0 || value.thickness > 20
+      || value.scaleX < 1 || value.scaleX > 1000 || value.scaleY < 1 || value.scaleY > 1000
+      || value.rotation < -360 || value.rotation > 360
+      || value.opacity < 0 || value.opacity > 100 || value.borderOpacity < 0 || value.borderOpacity > 100) {
+      throw new Error('Revisa el intervalo, grosor, posición, escalas y opacidad (0–100 %)');
+    }
+    if (![value.color, value.borderColor].every(color => /^#[0-9a-f]{6}$/i.test(color))) throw new Error('Usa colores hexadecimales de seis dígitos');
+    const next = structuredClone(item);
+    const options = next.options!;
+    next.name = value.name.trim();
+    next.startTime = Math.round(value.start * 1000);
+    next.endTime = Math.round(value.end * 1000);
+    if (next.endTime <= next.startTime) throw new Error('La duración mínima es un milisegundo');
+    options['startTime'] = next.startTime;
+    options['endTime'] = next.endTime;
+    options['scale'].x.value = value.scaleX / 100;
+    options['scale'].y.value = value.scaleY / 100;
+    const rotation = (options['is3d']?.checked ? options['rotation3d'] : options['rotation2d']).z;
+    const radians = value.rotation * Math.PI / 180;
+    if (Math.abs(rotation.value - radians) > 1e-9) rotation.value = radians;
+    options['position'].x.value = value.x;
+    options['position'].y.value = value.y;
+    const fields = drawingStyleFields(item.innerType);
+    const withAlpha = (key: string, hex: string, opacity: number) => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+      options[key] = { ...(options[key] ?? {}), color: opacity < 100 ? `rgba(${r}, ${g}, ${b}, ${opacity / 100})` : hex };
+    };
+    if (fields.color && (toHexColor(options[fields.color]?.color) !== value.color.toLowerCase() || colorOpacity(options[fields.color]?.color) !== value.opacity)) withAlpha(fields.color, value.color, value.opacity);
+    if (fields.border && (toHexColor(options[fields.border]?.color) !== value.borderColor.toLowerCase() || colorOpacity(options[fields.border]?.color) !== value.borderOpacity)) withAlpha(fields.border, value.borderColor, value.borderOpacity);
+    if (fields.thickness && options[fields.thickness]) options[fields.thickness].value = value.thickness;
+    if (options['text']) {
+      if (!Number.isFinite(value.fontSize) || value.fontSize! < 0.01 || value.fontSize! > 4) throw new Error('Tamaño de texto entre 0,01 y 4');
+      options['text'].text = value.text ?? '';
+      options['fontSize'].value = value.fontSize;
+    }
+    if (JSON.stringify(next) === JSON.stringify(item)) return null;
+    next.dateUpdate = Date.now();
+    return next;
+  }
+
+  selectedTree(target: WorkspaceTimeline, ids: readonly string[]): AnnotationDocument[] {
+    const all = this.items(target);
+    const selected = new Set(ids);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const item of all) if (item.parentId && selected.has(item.parentId) && !selected.has(item._id)) { selected.add(item._id); changed = true; }
+    }
+    return all.filter(item => selected.has(item._id));
+  }
+
+  group(target: WorkspaceTimeline, ids: readonly string[]): string {
+    const items = this.items(target).filter(item => ids.includes(item._id) && !item.parentId && item.options);
+    if (items.length < 2) throw new Error('Selecciona al menos dos dibujos sin agrupar');
+    const group = AnnotationDatabase.GetDefaultDocument(`annotation|${crypto.randomUUID()}`, target.workspace.id);
+    group.timelineId = target.timeline._id;
+    group.innerType = VideoComponentType.Group;
+    group.name = 'Grupo';
+    group.startTime = Math.min(...items.map(item => item.startTime));
+    group.endTime = Math.max(...items.map(item => item.endTime));
+    // El grupo ocupa el lugar del más alto de sus dibujos (en la lista y al dibujar).
+    group.order = Math.max(...items.map(item => item.order));
+    group.mediaId = items[0].mediaId;
+    group.options = createGroupVideoAnnotationOptions({ position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } }, startTime: group.startTime, endTime: group.endTime }, null, group._id, 'db', null);
+    group.options['order'] = group.order;
+    const children = items.map(item => ({ ...structuredClone(item), parentId: group._id, options: { ...structuredClone(item.options), parentDataId: group._id, parentAnnotationId: group._id } }));
+    this.save(target, [group, ...children]);
+    return group._id;
+  }
+
+  ungroup(target: WorkspaceTimeline, id: string): string[] {
+    const group = this.items(target).find(item => item._id === id && item.innerType === VideoComponentType.Group);
+    if (!group) return [];
+    const children = this.items(target).filter(item => item.parentId === id).map(item => {
+      const next = structuredClone(item);
+      next.parentId = group.parentId;
+      next.options!['parentDataId'] = group.parentId;
+      next.options!['parentAnnotationId'] = group.parentId;
+      for (const axis of ['x', 'y', 'z']) next.options!['position'][axis].value += group.options!['position'][axis].value;
+      return next;
+    });
+    this.save(target, children, [group]);
+    return children.map(item => item._id);
+  }
+
+  editPoint(target: WorkspaceTimeline, id: string, index: number, action: 'insert' | 'remove'): void {
+    const item = this.items(target).find(item => item._id === id);
+    if (!item || ![VideoComponentType.Line, VideoComponentType.Polygon, VideoComponentType.Freehand].includes(item.innerType)) throw new Error('Selecciona una línea o un polígono');
+    const next = structuredClone(item);
+    const points = next.options!['points'];
+    if (!Number.isInteger(index) || index < 0 || index >= points.length) throw new Error('Punto inválido');
+    if (action === 'remove') {
+      const minimum = item.innerType === VideoComponentType.Polygon ? 3 : 2;
+      if (points.length <= minimum) throw new Error(minimum === 3 ? 'El polígono necesita al menos tres puntos' : 'La línea necesita al menos dos puntos');
+      points.splice(index, 1);
+    } else {
+      // El último tramo de un polígono vuelve al inicio. Una línea abierta termina allí.
+      const openEnd = index === points.length - 1 && item.innerType !== VideoComponentType.Polygon;
+      const from = openEnd ? index - 1 : index;
+      const a = points[from], b = points[(from + 1) % points.length];
+      points.splice(from + 1, 0, { x: { value: (a.x.value + b.x.value) / 2 }, y: { value: (a.y.value + b.y.value) / 2 } });
+    }
+    this.save(target, [next]);
+  }
+
+  /** Elimina los dibujos y todo lo que tengan adentro (un paso de deshacer). */
+  remove(target: WorkspaceTimeline, ids: readonly string[]): void {
+    this.save(target, [], this.selectedTree(target, ids));
+  }
+
+  rename(target: WorkspaceTimeline, id: string, name: string): void {
+    this._change(target, id, (next) => (next.name = name.trim() || next.name));
+  }
+
+  setVisible(target: WorkspaceTimeline, id: string, visible: boolean): void {
+    this._change(target, id, (next) => (next.options!['isVisible'] = { ...(next.options!['isVisible'] ?? {}), checked: visible }));
+  }
+
+  /** Bloqueado: no se mueve ni se edita con el ratón. */
+  setLocked(target: WorkspaceTimeline, id: string, locked: boolean): void {
+    this._change(target, id, (next) => (next.options!['isLocked'] = { ...(next.options!['isLocked'] ?? {}), checked: locked }));
+  }
+
+  /** Con chroma key el dibujo queda por debajo de los jugadores (pinta el césped). */
+  setChromaKey(target: WorkspaceTimeline, id: string, enabled: boolean): void {
+    this._change(target, id, (next) => (next.options!['isChromaKey'] = { ...(next.options!['isChromaKey'] ?? {}), checked: enabled }));
+  }
+
+  /** Imagen de un dibujo de imagen (ruta de un archivo local). */
+  setImagePath(target: WorkspaceTimeline, id: string, path: string): void {
+    this._change(target, id, (next) => {
+      if (next.innerType !== VideoComponentType.Sprite) throw new Error('Selecciona un dibujo de imagen');
+      next.options!['sprite'] = { ...(next.options!['sprite'] ?? {}), path };
+    });
+  }
+
+  /** Sube o baja un dibujo entre sus hermanos (lo de más arriba se dibuja encima). */
+  moveOrder(target: WorkspaceTimeline, id: string, direction: 'up' | 'down'): void {
+    const all = this.items(target);
+    const item = all.find((v) => v._id === id);
+    if (!item) return;
+    const siblings = all.filter((v) => (v.parentId ?? null) === (item.parentId ?? null)).sort((a, b) => a.order - b.order);
+    const index = siblings.findIndex((v) => v._id === id);
+    const other = siblings[direction === 'up' ? index + 1 : index - 1];
+    if (!other) return;
+    const a = structuredClone(item);
+    const b = structuredClone(other);
+    [a.order, b.order] = [other.order === item.order ? other.order + (direction === 'up' ? 1 : -1) : other.order, item.order];
+    a.options!['order'] = a.order;
+    b.options!['order'] = b.order;
+    this.save(target, [a, b]);
+  }
+
+  /** Copia en memoria (con los hijos) para pegar en esta u otra secuencia. */
+  copy(target: WorkspaceTimeline, ids: readonly string[]): number {
+    const tree = this.selectedTree(target, ids);
+    this._clipboard = tree.length ? structuredClone(tree) : this._clipboard;
+    this.clipboardSize.set(this._clipboard.length);
+    return tree.length;
+  }
+
+  /** Pega lo copiado empezando en `time`; devuelve los ids de arriba (para seleccionarlos). */
+  paste(target: WorkspaceTimeline, time: number): string[] {
+    if (!this._clipboard.length) return [];
+    const start = Math.min(...this._clipboard.map((item) => item.startTime));
+    const copies = this._cloneTree(target, this._clipboard, Math.max(0, time) - start, 0, 0);
+    this.save(target, copies);
+    return copies.filter((item) => !item.parentId || !copies.some((v) => v._id === item.parentId)).map((item) => item._id);
+  }
+
+  /** Duplica en el mismo momento, un poco corrido para que se vea. */
+  duplicate(target: WorkspaceTimeline, ids: readonly string[]): string[] {
+    const tree = this.selectedTree(target, ids);
+    if (!tree.length) return [];
+    const copies = this._cloneTree(target, tree, 0, 0.02, 0.02);
+    this.save(target, copies);
+    return copies.filter((item) => !item.parentId || !copies.some((v) => v._id === item.parentId)).map((item) => item._id);
+  }
+
+  save(target: WorkspaceTimeline, documents: AnnotationDocument[], removed: AnnotationDocument[] = [], groupId: string | null = null, recordHistory = true): void {
+    if ([...documents, ...removed].some(item => item.workspaceId !== target.workspace.id || item.timelineId !== target.timeline._id)) throw new Error('El dibujo pertenece a otra secuencia');
+    const db = this.databases.get(target.workspace.id);
+    if (!db) throw new Error('Proyecto cerrado');
+    const after: DocumentChange[] = [...documents.map(document => ({ dbType: DatabaseType.Annotation, id: document._id, document: structuredClone(document) })), ...removed.map(document => ({ dbType: DatabaseType.Annotation, id: document._id, document: null }))];
+    if (!after.length) return;
+    const before = after.map(change => ({ ...change, document: db.getById(DatabaseType.Annotation, change.id) }));
+    const apply = (changes: DocumentChange[]) => {
+      const current = this.databases.get(target.workspace.id);
+      if (!current) throw new Error('Proyecto cerrado');
+      current.applyChanges(changes);
+      this.revision.update(value => value + 1);
+    };
+    apply(after);
+    if (recordHistory) this.history.add({ groupId, undo: () => apply(before), redo: () => apply(after) });
+  }
+
+  private _change(target: WorkspaceTimeline, id: string, change: (next: AnnotationDocument) => void): void {
+    const item = this.items(target).find((v) => v._id === id);
+    if (!item || !item.options) throw new Error('El dibujo ya no existe');
+    const next = structuredClone(item);
+    change(next);
+    if (JSON.stringify(next) === JSON.stringify(item)) return;
+    next.dateUpdate = Date.now();
+    this.save(target, [next]);
+  }
+
+  /** Copias con ids nuevos, en esta secuencia, corridas en tiempo y posición (solo las de arriba). */
+  private _cloneTree(target: WorkspaceTimeline, items: readonly AnnotationDocument[], timeShift: number, dx: number, dy: number): AnnotationDocument[] {
+    const ids = new Map(items.map((item) => [item._id, `annotation|${crypto.randomUUID()}`]));
+    const order = this.items(target).reduce((max, item) => Math.max(max, item.order + 1), 0);
+    const media = target.timeline.medias[0];
+    return items.map((item, i) => {
+      const next = structuredClone(item);
+      const id = ids.get(item._id)!;
+      const parentId = item.parentId ? (ids.get(item.parentId) ?? null) : null;
+      next._id = id;
+      next.workspaceId = target.workspace.id;
+      next.timelineId = target.timeline._id;
+      next.mediaId = media?.id ?? null;
+      next.parentId = parentId;
+      next.startTime = item.startTime + timeShift;
+      next.endTime = item.endTime + timeShift;
+      next.order = order + i;
+      next.dateCreation = Date.now();
+      next.dateUpdate = next.dateCreation;
+      const options = next.options;
+      if (options) {
+        Object.assign(options, { dataId: id, parentDataId: parentId, parentAnnotationId: parentId, timelineId: target.timeline._id, workspaceId: target.workspace.id, mediaId: media?.id ?? null, startTime: next.startTime, endTime: next.endTime, order: next.order });
+        if (!parentId && (dx || dy)) {
+          for (const key of ['position', ...(item.innerType === VideoComponentType.Dragger ? ['startPoint', 'endPoint'] : [])]) {
+            const p = options[key];
+            if (p) options[key] = { ...p, x: { value: p.x.value + dx }, y: { value: p.y.value + dy } };
+          }
+        }
+      }
+      return next;
+    });
+  }
+}

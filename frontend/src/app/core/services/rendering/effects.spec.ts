@@ -1,0 +1,514 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { TimeCode } from '../../classes/time-code.class';
+import { createTraceOptions, createFutureTrailOptions } from '../../factories/rendering/line-options.factory';
+import { createHaloOptions, createRadarOptions, createRingAnnotationOptions, createShape3dOptions } from '../../factories/rendering/shape-options.factory';
+import { createDraggerOptions, createMagnifierOptions, createOffsideOptions, createTeamSizeOptions } from '../../factories/rendering/tracking-options.factory';
+import { VideoComponentType } from '../../models/rendering/video-component-type.model';
+import { RendererAnimationEngine } from './animations/renderer-animation-engine';
+import { BaseObjectRenderer, RenderingContext } from './base-object.renderer';
+import { createDefaultRenderingController } from './controllers/default-controllers';
+import { ChromaKeyRenderer, MaxChromaKeyColors } from './effects/chroma-key.renderer';
+import { HaloRenderer, RadarRenderer, ringArcs, RingRenderer, Shape3dRenderer } from './effects/marker.renderers';
+import {
+  computeOffside,
+  OffsideColors,
+  OffsideRenderer,
+  sampleAt,
+  simplifyPolyline,
+  TeamBounds,
+  TeamSizeRenderer,
+  TrackingOverlaySource,
+  TrailRenderer,
+  TrailSample,
+  trailWindow,
+} from './effects/tracking-overlays.renderers';
+import { dominantColor, DraggerRenderer, MagnifierRenderer, magnifierSpan, videoUvTransform, VideoImageSource } from './effects/video-effects.renderers';
+import { Vec3 } from './geometry/curve.utils';
+import { RibbonLineMaterial } from './geometry/line-material';
+import { GpuRenderer, RenderEngine } from './render-engine';
+import { RenderingCanvasType } from './rendering.model';
+import { TextMeshLike } from './text/text-mesh';
+import { TextRenderer } from './text/text.renderer';
+import { LineRenderer } from './lines/line.renderers';
+import { builtinItemOptions } from '../visualization.service';
+import { toBuiltinVisualization } from '../visualization-catalog';
+import { BuiltinPresetsData } from '../visualization-catalog.data';
+
+function createEngine() {
+  let target: THREE.WebGLRenderTarget | null = null;
+  const gpu: GpuRenderer = {
+    autoClear: true,
+    outputColorSpace: '',
+    setPixelRatio: () => {},
+    setSize: () => {},
+    setViewport: () => {},
+    getRenderTarget: () => target,
+    setRenderTarget: (t) => (target = t),
+    setClearAlpha: () => {},
+    clear: () => {},
+    clearDepth: () => {},
+    render: () => {},
+    dispose: () => {},
+  };
+  const engine = new RenderEngine({ gpuRendererFactory: () => gpu });
+  engine.setup({ width: 1600, height: 900 } as unknown as HTMLCanvasElement);
+  return engine;
+}
+
+/** Texto simulado (troika usa workers y WebGL, que el entorno de tests no tiene). */
+function createFakeText(): TextMeshLike {
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()) as unknown as TextMeshLike;
+  Object.assign(mesh, { text: '', fontSize: 0.05 });
+  mesh.sync = (callback?: () => void) => callback?.();
+  mesh.dispose = () => {};
+  return mesh;
+}
+
+/** Video simulado: ocupa todo el lienzo 16:9 y su imagen es cesped verde con un jugador blanco. */
+function createFakeVideo(): VideoImageSource & { reads: number } {
+  const texture = new THREE.Texture();
+  texture.image = { width: 1280, height: 720 };
+  const rect = { x: 0, y: 0, width: 16 / 9, height: 1 };
+  const fake = {
+    reads: 0,
+    getTexture: () => texture,
+    getVideoRect: () => rect,
+    canvasToUv: (x: number, y: number): [number, number] => [(x - rect.x) / rect.width, (y - rect.y) / rect.height],
+    readRegion: () => {
+      fake.reads++;
+      const data = new Uint8ClampedArray(10 * 10 * 4);
+      for (let i = 0; i < 100; i++) {
+        const player = i % 10 > 6;
+        data.set(player ? [250, 250, 250, 255] : [30, 140, 40, 255], i * 4);
+      }
+      return { data, width: 10, height: 10 };
+    },
+  };
+  return fake;
+}
+
+const at = (ms: number) => new TimeCode({ timeCode: new Date(ms), frameRate: 25 });
+
+function setup(extra: Partial<RenderingContext> = {}) {
+  const engine = createEngine();
+  const animations = new RendererAnimationEngine();
+  let timeCode: TimeCode | null = null;
+  const context: RenderingContext = {
+    renderEngine: engine,
+    animationEngine: animations,
+    canvasType: RenderingCanvasType.Annotation,
+    allowEdition: false,
+    get timeCode() {
+      return timeCode;
+    },
+    getMedia: () => null,
+    createTextMesh: createFakeText,
+    ...extra,
+  };
+  const rendering = createDefaultRenderingController();
+  rendering.setup(context);
+  const add = <T>(id: string, type: VideoComponentType, options: any): T => {
+    rendering.addRenderer(id, type, options);
+    rendering.markAsReady(id, type);
+    return rendering.getRenderer(id, type) as T;
+  };
+  /** Mueve el tiempo y actualiza un renderer como lo haria el lienzo. */
+  const tick = (renderer: { update(t: TimeCode | null): void }, ms: number) => {
+    timeCode = at(ms);
+    renderer.update(timeCode);
+  };
+  return { engine, animations, context, rendering, add, tick };
+}
+
+const bbox = (mesh: THREE.Mesh) => {
+  mesh.geometry.computeBoundingBox();
+  return mesh.geometry.boundingBox!.clone();
+};
+
+describe('registro de efectos', () => {
+  it('todos los efectos de la 5c-4 tienen renderer', () => {
+    const { add } = setup();
+    expect(add('r', VideoComponentType.Ring, createRingAnnotationOptions({}, null, 'r', null, null))).toBeInstanceOf(RingRenderer);
+    expect(add('h', VideoComponentType.Halo, createHaloOptions({}, null, 'h', null, null))).toBeInstanceOf(HaloRenderer);
+    expect(add('ra', VideoComponentType.Radar, createRadarOptions({}, null, 'ra', null, null))).toBeInstanceOf(RadarRenderer);
+    expect(add('s', VideoComponentType.Shape3d, createShape3dOptions({}, null, 's', null))).toBeInstanceOf(Shape3dRenderer);
+    expect(add('m', VideoComponentType.Magnifier, createMagnifierOptions({}, null, 'm', null, null))).toBeInstanceOf(MagnifierRenderer);
+    expect(add('d', VideoComponentType.Dragger, createDraggerOptions({}, null, 'd', null, null))).toBeInstanceOf(DraggerRenderer);
+    expect(add('t', VideoComponentType.Trace, createTraceOptions({}, null, 't', null, null))).toBeInstanceOf(TrailRenderer);
+    expect(add('f', VideoComponentType.FutureTrail, createFutureTrailOptions({}, null, 'f', null, null))).toBeInstanceOf(TrailRenderer);
+    expect(add('o', VideoComponentType.Offside, createOffsideOptions({}, null, 'o', null, null))).toBeInstanceOf(OffsideRenderer);
+    expect(add('ts', VideoComponentType.TeamSize, createTeamSizeOptions({}, null, 'ts', null, null))).toBeInstanceOf(TeamSizeRenderer);
+    expect(add('ck', VideoComponentType.ChromaKey, createMagnifierOptions({}, null, 'ck', null, null))).toBeInstanceOf(ChromaKeyRenderer);
+  });
+});
+
+describe('marcadores', () => {
+  it('el anillo es un aro cerrado o arcos con huecos', () => {
+    expect(ringArcs(0, 0.5)).toHaveLength(1);
+    const arcs = ringArcs(4, 0.5);
+    expect(arcs).toHaveLength(4);
+    // Como la referencia: cada arco cubre 31/32 de 1/(1 + gap) de su cuarto de vuelta, en sentido horario.
+    const last = arcs[0][arcs[0].length - 1];
+    expect(Math.atan2(last[1], last[0])).toBeCloseTo((-31 / 32) * (Math.PI / 3));
+  });
+
+  it('cambiar el radio y el color del anillo llega al dibujo', () => {
+    const { add, rendering } = setup();
+    const options = createRingAnnotationOptions({}, null, 'r', null, null) as any;
+    const ring = add<RingRenderer>('r', VideoComponentType.Ring, options);
+    const next = structuredClone(options);
+    next.radius.value = 0.3;
+    next.color.color = '#ff0000';
+    rendering.updateRenderer('r', VideoComponentType.Ring, options, next);
+    expect(ring.ringMesh.scale.x).toBeCloseTo(0.3);
+    expect(((ring.ringMesh.material as THREE.ShaderMaterial).uniforms['color'].value as THREE.Color).getHexString()).toBe('ff0000');
+  });
+});
+
+describe('lupa y arrastrador', () => {
+  it('la lupa amplia la zona del video donde esta', () => {
+    const video = createFakeVideo();
+    const { add, engine, rendering } = setup();
+    engine.getImageMediaRenderer = (() => video) as any;
+    const options = createMagnifierOptions({ position: { x: { value: 16 / 9 / 2 }, y: { value: 0.25 }, z: { value: 0 } } }, null, 'm', null, null) as any;
+    const lens = add<MagnifierRenderer>('m', VideoComponentType.Magnifier, options);
+    lens.update(null);
+    expect(lens.uniforms['hasFrame'].value).toBe(true);
+    const center = lens.uniforms['center'].value as THREE.Vector2;
+    expect(center.x).toBeCloseTo(0.5);
+    expect(center.y).toBeCloseTo(0.25);
+    expect(magnifierSpan(1)).toBeLessThan(magnifierSpan(0.5));
+    const next = structuredClone(options);
+    next.radius.value = 0.2;
+    rendering.updateRenderer('m', VideoComponentType.Magnifier, options, next);
+    expect(lens.lensMesh.scale.x).toBeCloseTo(0.2);
+  });
+
+  it('sin video la lupa no muestra imagen', () => {
+    const { add } = setup();
+    const lens = add<MagnifierRenderer>('m', VideoComponentType.Magnifier, createMagnifierOptions({}, null, 'm', null, null));
+    lens.update(null);
+    expect(lens.uniforms['hasFrame'].value).toBe(false);
+  });
+
+  it('el color dominante es el del cesped, no el del jugador', () => {
+    const color = dominantColor(createFakeVideo().readRegion!(0, 0, 1, 1)!.data)!;
+    expect(color[1]).toBeGreaterThan(color[0]);
+    expect(color[1]).toBeCloseTo(140 / 255, 2);
+    expect(dominantColor(new Uint8ClampedArray(8))).toBeNull();
+  });
+
+  it('el arrastrador mide el cesped una vez y se mueve del inicio al final', () => {
+    const video = createFakeVideo();
+    const { add, engine, rendering } = setup();
+    engine.getImageMediaRenderer = (() => video) as any;
+    const p = (x: number, y: number) => ({ x: { value: x }, y: { value: y }, z: { value: 0 } });
+    const options = createDraggerOptions({ position: p(0.5, 0.5), startPoint: p(0.5, 0.5), endPoint: p(1, 0.5) }, null, 'd', null, null) as any;
+    const dragger = add<DraggerRenderer>('d', VideoComponentType.Dragger, options);
+    dragger.update(null);
+    expect(dragger.chromaColor![1]).toBeCloseTo(140 / 255, 2);
+    expect(dragger.ghostMesh.position.x).toBeCloseTo(0.5);
+    expect(dragger.movedMesh.position.x).toBeCloseTo(1);
+    dragger.update(null);
+    expect(video.reads).toBe(1);
+    // Con la transicion de entrada a mitad de camino, va por la mitad.
+    (dragger.animationDatas as Record<string, { progress: number }>)['moveIn'] = { progress: 0.5 };
+    dragger.update(null);
+    expect(dragger.movedMesh.position.x).toBeCloseTo(0.75);
+    // Mover el origen obliga a volver a medir el cesped.
+    const next = structuredClone(options);
+    next.startPoint.x.value = 0.6;
+    rendering.updateRenderer('d', VideoComponentType.Dragger, options, next);
+    dragger.update(null);
+    expect(video.reads).toBe(2);
+  });
+});
+
+describe('chroma key', () => {
+  it('recorta hasta 32 colores, sigue al video y tiene vistas de edicion', () => {
+    const video = createFakeVideo();
+    const { add, engine } = setup();
+    engine.getImageMediaRenderer = (() => video) as any;
+    const chroma = add<ChromaKeyRenderer>('ck', VideoComponentType.ChromaKey, createMagnifierOptions({}, null, 'ck', null, null));
+    expect(chroma.frameMesh.visible).toBe(false);
+    chroma.setColors(Array.from({ length: 40 }, () => ({ r: 0.1, g: 0.5, b: 0.1, threshold: 0.2, smoothing: 0.05 })));
+    expect(chroma.colorCount).toBe(MaxChromaKeyColors);
+    expect(chroma.frameMesh.visible).toBe(true);
+    expect(chroma.frameMesh.scale.x).toBeCloseTo(16 / 9);
+    chroma.setMaskType('mono');
+    expect(chroma.maskType).toBe('mono');
+    chroma.setColors([]);
+    expect(chroma.frameMesh.visible).toBe(false);
+  });
+});
+
+describe('estelas', () => {
+  const samples: TrailSample[] = [0, 1, 2, 3, 4].map((i) => ({ time: 1000 + i * 1000, x: i * 0.1, y: i % 2 ? 0.05 : 0 }));
+
+  it('rastro hasta ahora y trayectoria desde ahora, con el punto interpolado', () => {
+    expect(sampleAt(samples, 1500)).toEqual([0.05, 0.025, 0]);
+    expect(sampleAt(samples, 500)).toBeNull();
+    const past = trailWindow(samples, 2500, false);
+    expect(past).toHaveLength(3);
+    expect(past[2][0]).toBeCloseTo(0.15);
+    const future = trailWindow(samples, 2500, true);
+    expect(future[0][0]).toBeCloseTo(0.15);
+    expect(future).toHaveLength(4);
+    // Antes de empezar: no hay rastro y la trayectoria es entera; despues, al reves.
+    expect(trailWindow(samples, 0, false)).toEqual([]);
+    expect(trailWindow(samples, 0, true)).toHaveLength(5);
+    expect(trailWindow(samples, 9000, false)).toHaveLength(5);
+    expect(trailWindow(samples, 9000, true)).toEqual([]);
+  });
+
+  it('simplificar quita puntos alineados y deja las esquinas', () => {
+    const line: Vec3[] = [[0, 0, 0], [0.5, 0, 0], [1, 0, 0], [1, 0.5, 0], [1, 1, 0]];
+    expect(simplifyPolyline(line, 0.001)).toEqual([[0, 0, 0], [1, 0, 0], [1, 1, 0]]);
+  });
+
+  function trailSetup(showFuture: boolean) {
+    const requests: [string, number, number][] = [];
+    const source: TrackingOverlaySource = {
+      getTrail: (id, _media, start, end) => {
+        requests.push([id, start, end]);
+        return samples;
+      },
+    };
+    const env = setup({ trackingSource: source });
+    const factory = showFuture ? createFutureTrailOptions : createTraceOptions;
+    const options = factory({ startTime: 1000, endTime: 5000 }, null, 'trail', null, null) as any;
+    const trail = env.add<TrailRenderer>('trail', showFuture ? VideoComponentType.FutureTrail : VideoComponentType.Trace, options);
+    return { ...env, trail, options, requests };
+  }
+
+  it('el rastro crece con el tiempo, sin flecha ni sombra', () => {
+    const { trail, tick, requests } = trailSetup(false);
+    tick(trail, 1500);
+    const short = bbox(trail.lineMesh).max.x;
+    tick(trail, 4000);
+    const long = bbox(trail.lineMesh).max.x;
+    expect(long).toBeGreaterThan(short);
+    expect(long).toBeLessThanOrEqual(0.3 + 0.02);
+    expect(trail.shadowMesh.visible).toBe(false);
+    expect(requests.length).toBe(1);
+    expect(requests[0]).toEqual(['trail', 1000, 5000]);
+  });
+
+  it('la trayectoria futura se achica y lleva flecha; cambiar el intervalo la vuelve a pedir', () => {
+    const { trail, tick, requests, rendering, options } = trailSetup(true);
+    tick(trail, 1000);
+    const full = bbox(trail.lineMesh);
+    tick(trail, 3500);
+    const rest = bbox(trail.lineMesh);
+    expect(rest.min.x).toBeGreaterThan(full.min.x + 0.2);
+    // La punta de flecha pasa del ultimo punto.
+    expect(rest.max.x).toBeGreaterThan(0.4);
+    const next = structuredClone(options);
+    next.endTime = 4000;
+    rendering.updateRenderer('trail', VideoComponentType.FutureTrail, options, next);
+    tick(trail, 3500);
+    expect(requests.at(-1)).toEqual(['trail', 1000, 4000]);
+  });
+
+  it('sin fuente de tracking no se dibuja nada', () => {
+    const { add, tick } = setup();
+    const trail = add<TrailRenderer>('t', VideoComponentType.Trace, createTraceOptions({ startTime: 0, endTime: 1000 }, null, 't', null, null));
+    tick(trail, 500);
+    expect(trail.lineMesh.visible).toBe(false);
+  });
+});
+
+describe('fuera de juego', () => {
+  const home: TeamBounds = { left: 0.2, right: 0.6, bottom: 0.1, top: 0.5 };
+  const away: TeamBounds = { left: 0.4, right: 0.55, bottom: 0.1, top: 0.5 };
+
+  it('el local ataca a la derecha: esta en fuera de juego si pasa al ultimo defensor', () => {
+    expect(computeOffside(home, away, true)).toEqual({ defense: 0.55, attack: 0.6, isOffside: true });
+    expect(computeOffside(home, { ...away, right: 0.7 }, true).isOffside).toBe(false);
+    // Eligiendo al visitante: defiende el borde izquierdo del local.
+    expect(computeOffside(home, away, false)).toEqual({ defense: 0.2, attack: 0.4, isOffside: false });
+  });
+
+  it('como la referencia: ubica sus piezas con los datos y el color automatico marca el fuera de juego', () => {
+    let awayNow = away;
+    const source: TrackingOverlaySource = { getTeamBounds: (_m, team) => (team === 0 ? home : awayNow), getFieldHeight: () => 0.65 };
+    const env = setup({ trackingSource: source });
+    const pieces = addBuiltin(env, 'offside');
+    const root = pieces.root as OffsideRenderer;
+    const defense = pieces.bySub('defense') as LineRenderer;
+    const attack = pieces.bySub('attack') as LineRenderer;
+    const gradient = pieces.byType(VideoComponentType.ShapePlanar)!;
+    env.tick(root, 0);
+    expect(defense.rootGroupObject.position.x).toBeCloseTo(0.55);
+    expect(attack.rootGroupObject.position.x).toBeCloseTo(0.6);
+    // Las lineas van de lado a lado de la cancha.
+    expect(defense.rootGroupObject.scale.y).toBeCloseTo(0.65);
+    const attackColor = () => ((attack.lineMesh.material as RibbonLineMaterial).uniforms['color'].value as THREE.Color).getHexString();
+    expect(attackColor()).toBe(new THREE.Color(OffsideColors.offside).getHexString());
+    // En fuera de juego no se ve el degradado.
+    expect(gradient.rootGroupObject.visible).toBe(false);
+    awayNow = { ...away, right: 0.7 };
+    env.tick(root, 40);
+    expect(attackColor()).toBe(new THREE.Color(OffsideColors.onside).getHexString());
+    // Sin fuera de juego, el degradado va de la defensa hasta el arco.
+    expect(gradient.rootGroupObject.visible).toBe(true);
+    expect(gradient.rootGroupObject.scale.x).toBeCloseTo(0.3);
+    expect(gradient.rootGroupObject.position.x).toBeCloseTo(0.7 + 0.15);
+  });
+
+  it('sin datos de los dos equipos sus piezas no se ven', () => {
+    const env = setup({ trackingSource: { getTeamBounds: (_m, team) => (team === 0 ? home : null) } });
+    const pieces = addBuiltin(env, 'offside');
+    env.tick(pieces.root, 0);
+    expect(pieces.children.every((piece) => !piece.rootGroupObject.visible)).toBe(true);
+  });
+});
+
+describe('tamano de equipo', () => {
+  const home: TeamBounds = { left: 0.1, right: 0.5, bottom: 0.1, top: 0.4 };
+  const away: TeamBounds = { left: 0.3, right: 0.5, bottom: 0.2, top: 0.3 };
+  const source: TrackingOverlaySource = { getTeamBounds: (_m, team) => (team === 0 ? home : away), getFieldLength: () => 100 };
+
+  it('como la referencia: cada equipo va a su rectangulo, con las lineas por los lados y las medidas', () => {
+    const env = setup({ trackingSource: source });
+    const pieces = addBuiltin(env, 'team-size-lines');
+    env.tick(pieces.root, 0);
+    const homeGroup = pieces.byTeam('home');
+    expect(homeGroup.rootGroupObject.visible).toBe(true);
+    expect(homeGroup.rootGroupObject.position.x).toBeCloseTo(0.3);
+    expect(homeGroup.rootGroupObject.position.y).toBeCloseTo(0.25);
+    const length = pieces.inTeam('home', 'length', VideoComponentType.Line) as LineRenderer;
+    // La linea del largo mide lo que el equipo y va por un costado (el local, del lado de abajo).
+    expect(length.path[length.path.length - 1][0]).toBeCloseTo(0.4);
+    expect(length.rootGroupObject.position.x).toBeCloseTo(-0.2);
+    expect(length.rootGroupObject.position.y).toBeCloseTo(-0.15);
+    const text = pieces.inTeam('home', 'length', VideoComponentType.Text) as TextRenderer;
+    env.tick(text, 0);
+    expect(text.textMesh.text).toBe('40 m');
+  });
+
+  it('el area toma el tamaño del equipo y eligiendo al visitante los textos cambian de equipo', () => {
+    const env = setup({ trackingSource: source });
+    const pieces = addBuiltin(env, 'team-size-area', { team: { selected: 'away' } });
+    env.tick(pieces.root, 0);
+    const shape = pieces.inTeam('home', undefined, VideoComponentType.ShapePlanar)!;
+    // El grupo "local" muestra al equipo elegido primero (el visitante).
+    expect(shape.rootGroupObject.scale.x).toBeCloseTo(0.2);
+    expect(shape.rootGroupObject.scale.y).toBeCloseTo(0.1);
+    const text = pieces.inTeam('home', 'width', VideoComponentType.Text) as TextRenderer;
+    env.tick(text, 0);
+    expect(text.textMesh.text).toBe('10 m');
+  });
+
+  it('sin datos no se ve', () => {
+    const env = setup();
+    const pieces = addBuiltin(env, 'team-size-lines');
+    env.tick(pieces.root, 0);
+    expect(pieces.groups.every((group) => !group.rootGroupObject.visible)).toBe(true);
+  });
+});
+
+/** Arma una visualización incluida como en la miniatura: sus piezas con su jerarquía. */
+function addBuiltin(env: ReturnType<typeof setup>, presetId: string, rootExtra: Record<string, unknown> = {}) {
+  const preset = BuiltinPresetsData.map(toBuiltinVisualization).find((p) => p.id === `builtin|${presetId}`)!;
+  const ids = new Map(preset.items.map((item, i) => [item.key, `${presetId}|${i}`]));
+  const renderers = new Map<string, BaseObjectRenderer<any>>();
+  for (const item of preset.items) {
+    const parent = item.parentKey ? preset.items.find((p) => p.key === item.parentKey) : undefined;
+    const options = builtinItemOptions(item, parent, false, { x: 0, y: 0 }, true)!;
+    Object.assign(options, { startTime: 0, endTime: 5000 }, item.parentKey ? {} : rootExtra);
+    renderers.set(item.key, env.add<BaseObjectRenderer<any>>(ids.get(item.key)!, item.innerType, options));
+  }
+  for (const item of preset.items) {
+    const parent = item.parentKey ? preset.items.find((p) => p.key === item.parentKey) : undefined;
+    if (parent) {
+      env.rendering.setParentId(ids.get(item.key)!, item.innerType, ids.get(parent.key)!, parent.innerType);
+      env.rendering.updateHierarchy(ids.get(item.key)!, item.innerType);
+    }
+  }
+  const meta = (key: string) => (preset.items.find((i) => i.key === key)!.options['metadata'] ?? {}) as { teamType?: string; subType?: string };
+  const entries = preset.items.map((item) => ({ item, renderer: renderers.get(item.key)! }));
+  const root = entries.find((e) => !e.item.parentKey)!.renderer;
+  const groups = entries.filter((e) => e.item.innerType === VideoComponentType.Group).map((e) => e.renderer);
+  return {
+    root,
+    groups,
+    children: entries.filter((e) => e.item.parentKey).map((e) => e.renderer),
+    bySub: (sub: string) => entries.find((e) => meta(e.item.key).subType === sub)!.renderer,
+    byType: (type: VideoComponentType) => entries.find((e) => e.item.innerType === type)?.renderer,
+    byTeam: (team: string) => entries.find((e) => e.item.innerType === VideoComponentType.Group && meta(e.item.key).teamType === team)!.renderer,
+    inTeam: (team: string, sub: string | undefined, type: VideoComponentType) => {
+      const group = entries.find((e) => e.item.innerType === VideoComponentType.Group && meta(e.item.key).teamType === team)!;
+      return entries.find((e) => e.item.parentKey === group.item.key && e.item.innerType === type && meta(e.item.key).subType === sub)?.renderer;
+    },
+  };
+}
+
+
+describe('regresiones de la revisión de efectos', () => {
+  it('los puntos del arrastrador se editan de forma independiente', () => {
+    const options = createDraggerOptions();
+    options.startPoint.x.value = 0.8;
+    expect(options.endPoint.x.value).toBe(0);
+    expect(options.position.x.value).toBe(0);
+  });
+
+  it('el arrastrador toma la imagen del origen y la actualiza al moverlo', () => {
+    const video = createFakeVideo();
+    const { add, engine, rendering } = setup();
+    engine.getImageMediaRenderer = (() => video) as any;
+    const options = createDraggerOptions();
+    options.startPoint.x.value = 0.5;
+    options.startPoint.y.value = 0.25;
+    const dragger = add<DraggerRenderer>('d', VideoComponentType.Dragger, options);
+    const center = () => (dragger.movedMesh.material as THREE.ShaderMaterial).uniforms['regionCenter'].value as THREE.Vector2;
+    expect(center().x).toBeCloseTo(0.5 / (16 / 9));
+    expect(center().y).toBeCloseTo(0.25);
+    const next = structuredClone(options);
+    next.startPoint.x.value = 0.8;
+    rendering.updateRenderer('d', VideoComponentType.Dragger, options, next);
+    dragger.update(null);
+    expect(center().x).toBeCloseTo(0.8 / (16 / 9));
+    expect(video.reads).toBe(2);
+    (dragger.animationDatas as Record<string, { progress: number }>)['moveOut'] = { progress: 1 };
+    dragger.update(null);
+    expect(dragger.movedMesh.position.x).toBeCloseTo(0.8);
+    dragger.updateMedia();
+    dragger.update(null);
+    expect(video.reads).toBe(3);
+  });
+
+  it('el chroma limpia los colores cuando el nuevo media no tiene ajustes', () => {
+    let media: any = { chromaKey: { colors: { values: [{ r: 0, g: 0.5, b: 0, smoothing: 0.05 }] }, blurRadius: { value: 2 } } };
+    const { add, engine } = setup({ getMedia: () => media });
+    engine.getImageMediaRenderer = (() => createFakeVideo()) as any;
+    const chroma = add<ChromaKeyRenderer>('ck', VideoComponentType.ChromaKey, createMagnifierOptions({ mediaId: 'm' }, null, 'ck', null, null));
+    expect(chroma.colorCount).toBe(1);
+    media = null;
+    chroma.updateMedia();
+    expect(chroma.colorCount).toBe(0);
+    expect(chroma.frameMesh.visible).toBe(false);
+  });
+
+  it('el chroma respeta la opacidad heredada y evita umbrales sin suavizado válido', () => {
+    const { add } = setup();
+    const chroma = add<ChromaKeyRenderer>('ck', VideoComponentType.ChromaKey, createMagnifierOptions({}, null, 'ck', null, null));
+    chroma.setColors([{ r: 0, g: 0.5, b: 0, smoothing: 0 }]);
+    const u = chroma.frameMesh.material.uniforms;
+    expect(u['chromaParams'].value[0].y).toBeGreaterThan(0);
+    chroma.setOpacity(0.4);
+    expect(u['opacity'].value).toBeCloseTo(0.4);
+  });
+});
+
+
+it('los efectos conservan la orientacion del video girado', () => {
+  const source = createFakeVideo();
+  source.canvasToUv = (x, y) => [y, 1 - x / (16 / 9)];
+  const transform = videoUvTransform(source, source.getVideoRect()!);
+  const topLeft = new THREE.Vector3(0, 0, 1).applyMatrix3(transform);
+  const bottomRight = new THREE.Vector3(1, 1, 1).applyMatrix3(transform);
+  expect(topLeft.toArray()).toEqual([0, 1, 1]);
+  expect(bottomRight.toArray()).toEqual([1, 0, 1]);
+});

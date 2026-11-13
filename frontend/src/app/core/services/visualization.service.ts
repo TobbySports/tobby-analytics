@@ -1,0 +1,543 @@
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { of, switchMap } from 'rxjs';
+import { VisualizationGroupType } from '../../features/visualizations/models/visualization-group.model';
+import type { AnnotationDocument } from './database/annotation-database';
+import { LocalStorageService } from './local-storage/local-storage.service';
+import type { VisualizationGroupMetadata, VisualizationsSettings } from './local-storage/settings-local-storages';
+import type { WorkspaceTimeline } from './organizer/organizer-bridges';
+import { AnnotationEditorService, DrawingTool, DrawingToolNames } from './rendering/annotation-editor.service';
+import { BuiltinInsertDurationMs, BuiltinPresetItem, BuiltinVisualization, loadBuiltinVisualizations } from './visualization-catalog';
+import { createGroupVideoAnnotationOptions } from '../factories/rendering/group-options.factory';
+import { createCircleOptions, createHaloOptions, createPolygonOptions, createRadarOptions, createRingAnnotationOptions, createShape3dOptions, createShapePlanarAnnotationOptions, createSurfaceOptions } from '../factories/rendering/shape-options.factory';
+import { createFreehandOptions, createFutureTrailOptions, createLineOptions, createTraceOptions } from '../factories/rendering/line-options.factory';
+import { createTextAnnotationOptions } from '../factories/rendering/text-options.factory';
+import { createDraggerOptions, createMagnifierOptions, createOffsideOptions, createTeamSizeOptions } from '../factories/rendering/tracking-options.factory';
+import { createFieldRadarOptions } from '../factories/rendering/field-options.factory';
+import { convertFileSrc } from '@tauri-apps/api/core';
+import { FileDialogService } from './file-dialog.service';
+import { VideoComponentType } from '../models/rendering/video-component-type.model';
+
+/** Un grupo de herramientas del catálogo. */
+export interface VisualizationToolGroup {
+  id: VisualizationGroupType;
+  name: string;
+  tools: readonly DrawingTool[];
+}
+
+/** Herramientas incluidas, agrupadas como en el panel. */
+export const VisualizationToolGroups: readonly VisualizationToolGroup[] = [
+  { id: VisualizationGroupType.DrawingVizs, name: 'Dibujo', tools: ['arrow', 'line', 'circle', 'rectangle', 'polygon', 'freehand'] },
+  { id: VisualizationGroupType.TextVizs, name: 'Texto e imagen', tools: ['text', 'image'] },
+  { id: VisualizationGroupType.RingVizs, name: 'Marcadores', tools: ['ring', 'halo', 'radar', 'shape3d'] },
+  { id: VisualizationGroupType.SpotlightVizs, name: 'Vídeo', tools: ['magnifier', 'dragger'] },
+];
+
+export function toolName(tool: DrawingTool): string {
+  return DrawingToolNames[tool];
+}
+
+/** Un dibujo dentro de un preset (sin ids ni tiempos absolutos). */
+export interface VisualizationPresetItem {
+  key: string;
+  parentKey: string | null;
+  innerType: AnnotationDocument['innerType'];
+  name: string;
+  /** Inicio relativo al primer dibujo y duración, en ms. */
+  offset: number;
+  duration: number;
+  order: number;
+  options: Record<string, any>;
+}
+
+export interface VisualizationPreset {
+  id: string;
+  name: string;
+  groupId: string | null;
+  createdAt: number;
+  items: VisualizationPresetItem[];
+}
+
+export interface VisualizationCustomGroup {
+  id: string;
+  name: string;
+}
+
+/** Arma las opciones completas de cada tipo a partir de las de un preset (los valores del preset pisan los por defecto). */
+type OptionsFactory = (payload: Record<string, any>) => Record<string, any>;
+const BuiltinFactories: Partial<Record<string, OptionsFactory>> = {
+  [VideoComponentType.Group]: (p) => createGroupVideoAnnotationOptions(p),
+  [VideoComponentType.Ring]: (p) => createRingAnnotationOptions(p, null, null, null, null),
+  [VideoComponentType.Halo]: (p) => createHaloOptions(p, null, null, null, null),
+  [VideoComponentType.Radar]: (p) => createRadarOptions(p, null, null, null, null),
+  [VideoComponentType.Circle]: (p) => createCircleOptions(p),
+  [VideoComponentType.Polygon]: (p) => createPolygonOptions(p, null, null, null, null),
+  [VideoComponentType.ShapePlanar]: (p) => createShapePlanarAnnotationOptions(p, null, null, null, null),
+  [VideoComponentType.Shape3d]: (p) => createShape3dOptions(p),
+  [VideoComponentType.Line]: (p) => createLineOptions(p, null, null, null, null),
+  [VideoComponentType.Freehand]: (p) => createFreehandOptions(p, null, null, null, null),
+  [VideoComponentType.Text]: (p) => createTextAnnotationOptions(p, null, null, null, null),
+  [VideoComponentType.Magnifier]: (p) => createMagnifierOptions(p, null, null, null, null),
+  [VideoComponentType.Dragger]: (p) => createDraggerOptions(p),
+  [VideoComponentType.Trace]: (p) => createTraceOptions(p),
+  [VideoComponentType.FutureTrail]: (p) => createFutureTrailOptions(p),
+  [VideoComponentType.Offside]: (p) => createOffsideOptions(p, null, null, null, null),
+  [VideoComponentType.TeamSize]: (p) => createTeamSizeOptions(p, null, null, null, null),
+  [VideoComponentType.Surface]: (p) => createSurfaceOptions(p, null, null, null, null),
+  [VideoComponentType.FieldRadar]: (p) => createFieldRadarOptions(p),
+};
+
+/** Por qué no se puede usar una visualización incluida (null = se puede). */
+export function builtinUnavailableReason(preset: Pick<BuiltinVisualization, 'requiresTracking' | 'requires3d'>, context: { hasCalibration: boolean; hasTracking: boolean }): string | null {
+  if (preset.requiresTracking && !(context.hasTracking && context.hasCalibration)) return 'Necesita datos de seguimiento automático y la cancha calibrada';
+  if (preset.requires3d && !context.hasCalibration) return 'Necesita la cancha calibrada';
+  return null;
+}
+
+/**
+ * Opciones completas de una pieza de una visualización incluida, como la
+ * referencia (getPresetFactory): sin calibración lo 3D pasa a 2D y lo que sólo
+ * puede ser 3D devuelve null (no se agrega; en miniaturas se dibuja en 2D);
+ * la raíz y lo que cuelga de agrupaciones simples van a `center`, salvo lo fijo
+ * en la cancha; se quitan los jugadores asignados.
+ */
+export function builtinItemOptions(item: BuiltinPresetItem, parent: BuiltinPresetItem | undefined, hasCalibration: boolean, center: { x: number; y: number }, forThumbnail = false): Record<string, any> | null {
+  const factory = BuiltinFactories[item.innerType];
+  if (!factory) throw new Error(`Tipo sin soporte: ${item.innerType}`);
+  const options = factory(structuredClone(item.options));
+  if (options['is3d']?.checked && options['is3dLocked']?.checked && !hasCalibration && !forThumbnail) return null;
+  if (!options['is3dLocked']?.checked && item.options['is3d'] === undefined) options['is3d'] = { checked: hasCalibration };
+  if (options['is3d']?.checked && !hasCalibration) options['is3d'] = { checked: false };
+  if (!options['detachTrackPosition']?.checked && (!parent || parent.itemType === 'group')) {
+    const p = options['position'] ?? { z: { value: 0 } };
+    options['position'] = { ...p, x: { value: center.x }, y: { value: center.y }, z: p.z ?? { value: 0 } };
+  }
+  if (options['trackIds']) options['trackIds'] = { values: [] };
+  return options;
+}
+
+/** Imagen elegida para una visualización que la pide al insertarse («Nueva Imagen...»). */
+export interface ChosenImage {
+  path: string;
+  width: number;
+  height: number;
+}
+
+/** Marca de la referencia para «hay que elegir la imagen al insertar». */
+const ImageRequired = '*image required*';
+
+/** Pone la imagen elegida y adapta el alto (o el ancho) a su proporción, como la referencia. */
+function applyChosenImage(options: Record<string, any>, image: ChosenImage): void {
+  options['image'] = { ...(options['image'] ?? {}), path: image.path };
+  options['imageSize'] = { x: { value: image.width || 1 }, y: { value: image.height || 1 } };
+  const aspect = (image.width || 1) / (image.height || 1);
+  const width = options['size']?.x?.value || 1;
+  const height = options['size']?.y?.value || 1;
+  options['size'] = aspect >= 1
+    ? { x: { value: width }, y: { value: width / aspect } }
+    : { x: { value: height * aspect }, y: { value: height } };
+}
+
+/** Opciones con ids de la secuencia de origen: se rehacen al insertar. */
+const IdOptionKeys = ['dataId', 'parentDataId', 'parentAnnotationId', 'timelineId', 'workspaceId', 'mediaId', 'startTime', 'endTime'] as const;
+
+/**
+ * Catálogo de visualizaciones: las herramientas incluidas y los presets
+ * propios (uno o varios dibujos guardados para reutilizarlos en cualquier
+ * secuencia). Los presets se guardan en las preferencias del perfil, con
+ * favoritos, marca para el modo presentación y grupos propios.
+ */
+@Injectable({ providedIn: 'root' })
+export class VisualizationService {
+  private readonly _storage = inject(LocalStorageService);
+  private readonly _editor = inject(AnnotationEditorService);
+  private readonly _dialogs = inject(FileDialogService);
+  private readonly _data = toSignal(this._storage.ready$.pipe(switchMap((ready) => (ready ? this._storage.visualizations.data$ : of(null)))), { initialValue: null });
+
+  readonly presets = computed<readonly VisualizationPreset[]>(() => (this._data()?.customPresets ?? []) as VisualizationPreset[]);
+  private readonly _builtins = signal<readonly BuiltinVisualization[]>([]);
+  /** Las incluidas (mismo catálogo que la referencia). Se cargan en diferido. */
+  readonly builtins = this._builtins.asReadonly();
+  /** Se resuelve cuando el catálogo incluido ya está cargado. */
+  readonly builtinsReady = loadBuiltinVisualizations().then((list) => {
+    this._builtins.set(list);
+    return list;
+  });
+
+  /** Un preset propio o incluido. */
+  find(id: string): VisualizationPreset | BuiltinVisualization | null {
+    return this.presets().find((p) => p.id === id) ?? this._builtins().find((p) => p.id === id) ?? null;
+  }
+
+  /**
+   * Calibración de cancha y datos de seguimiento de la secuencia. Todavía no
+   * existen en Tobby (llegan con el tracking): hasta entonces, como en la
+   * referencia sin calibración, lo que necesita la cancha queda deshabilitado
+   * y lo demás se inserta en 2D.
+   */
+  sceneContext(_target: WorkspaceTimeline | null): { hasCalibration: boolean; hasTracking: boolean } {
+    return { hasCalibration: false, hasTracking: false };
+  }
+
+  /** Por qué no se puede usar (null = se puede). Los presets propios siempre se pueden. */
+  unavailableReason(presetId: string, target: WorkspaceTimeline | null): string | null {
+    const preset = this.find(presetId);
+    return preset && 'builtin' in preset ? builtinUnavailableReason(preset, this.sceneContext(target)) : null;
+  }
+  readonly groups = computed<readonly VisualizationCustomGroup[]>(() => (this._data()?.customGroups ?? []) as VisualizationCustomGroup[]);
+  readonly favoriteIds = computed(() => new Set(this._groupIds(VisualizationGroupType.Favorites)));
+  readonly showcaseIds = computed(() => new Set(this._groupIds(VisualizationGroupType.Showcase)));
+
+  /** Guarda los dibujos (con sus hijos) como preset; devuelve su id. */
+  savePreset(name: string, documents: readonly AnnotationDocument[], groupId: string | null = null): string {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('Ponle un nombre al preset');
+    const items = documents.filter((item) => item.options);
+    if (!items.length) throw new Error('Selecciona al menos un dibujo');
+    const start = Math.min(...items.map((item) => item.startTime));
+    const keys = new Map(items.map((item, i) => [item._id, `item-${i}`]));
+    const preset: VisualizationPreset = {
+      id: `preset|${crypto.randomUUID()}`,
+      name: trimmed,
+      groupId,
+      createdAt: Date.now(),
+      items: items.map((item) => {
+        const options = structuredClone(item.options!) as Record<string, any>;
+        for (const key of IdOptionKeys) delete options[key];
+        return {
+          key: keys.get(item._id)!,
+          parentKey: item.parentId ? (keys.get(item.parentId) ?? null) : null,
+          innerType: item.innerType,
+          name: item.name,
+          offset: item.startTime - start,
+          duration: Math.max(1, item.endTime - item.startTime),
+          order: item.order,
+          options,
+        };
+      }),
+    };
+    this._update({ customPresets: [...this.presets(), preset] });
+    return preset.id;
+  }
+
+  renamePreset(id: string, name: string): void {
+    if (!name.trim()) throw new Error('El nombre no puede quedar vacío');
+    this._update({ customPresets: this.presets().map((p) => (p.id === id ? { ...p, name: name.trim() } : p)) });
+  }
+
+  setPresetGroup(id: string, groupId: string | null): void {
+    this._update({ customPresets: this.presets().map((p) => (p.id === id ? { ...p, groupId } : p)) });
+  }
+
+  removePreset(id: string): void {
+    const metadata = this._metadata();
+    for (const [group, list] of metadata) metadata.set(group, list.filter((v) => v.id !== id));
+    this._update({ customPresets: this.presets().filter((p) => p.id !== id), groupIdToMetadata: metadata });
+  }
+
+  toggleFavorite(id: string): void {
+    this._toggleIn(VisualizationGroupType.Favorites, id);
+  }
+
+  /** Marca el preset para que aparezca en el modo presentación. */
+  toggleShowcase(id: string): void {
+    this._toggleIn(VisualizationGroupType.Showcase, id);
+  }
+
+  addGroup(name: string): string {
+    if (!name.trim()) throw new Error('Ponle un nombre al grupo');
+    const group = { id: `group|${crypto.randomUUID()}`, name: name.trim() };
+    this._update({ customGroups: [...this.groups(), group] });
+    return group.id;
+  }
+
+  renameGroup(id: string, name: string): void {
+    if (!name.trim()) throw new Error('El nombre no puede quedar vacío');
+    this._update({ customGroups: this.groups().map((g) => (g.id === id ? { ...g, name: name.trim() } : g)) });
+  }
+
+  /** Quita el grupo; sus presets quedan sin grupo. */
+  removeGroup(id: string): void {
+    this._update({
+      customGroups: this.groups().filter((g) => g.id !== id),
+      customPresets: this.presets().map((p) => (p.groupId === id ? { ...p, groupId: null } : p)),
+    });
+  }
+
+  /**
+   * Arma los dibujos del preset para una secuencia: ids nuevos, empezando en
+   * `time` y en el centro del lienzo de `aspect` (no los guarda).
+   */
+  buildPreset(presetId: string, target: WorkspaceTimeline, time: number, aspect: number, at: { x: number; y: number } | null = null, image: ChosenImage | null = null): AnnotationDocument[] {
+    const preset = this.find(presetId);
+    if (!preset) throw new Error('El preset ya no existe');
+    if ('builtin' in preset) return this._buildBuiltin(preset, target, time, aspect, at, image);
+    // Los incluidos están armados alrededor de (0, 0). Los propios conservan
+    // posiciones absolutas; al soltarlos se traslada el conjunto completo.
+    const builtin = 'builtin' in preset;
+    const byKey = new Map(preset.items.map((item) => [item.key, item]));
+    const positions = preset.items.filter((item) => item.innerType !== VideoComponentType.Group).map((item) => {
+      let x = 0, y = 0;
+      let current: VisualizationPresetItem | undefined = item;
+      let depth = 0;
+      while (current && depth++ < preset.items.length) {
+        x += current.options['position']?.x?.value ?? 0;
+        y += current.options['position']?.y?.value ?? 0;
+        current = current.parentKey ? byKey.get(current.parentKey) : undefined;
+      }
+      return { x, y };
+    });
+    const xs = positions.map((point) => point.x).filter(Number.isFinite);
+    const ys = positions.map((point) => point.y).filter(Number.isFinite);
+    const origin = builtin || !xs.length || !ys.length ? { x: 0, y: 0 } : {
+      x: (Math.min(...xs) + Math.max(...xs)) / 2,
+      y: (Math.min(...ys) + Math.max(...ys)) / 2,
+    };
+    const destination = at ?? { x: aspect / 2, y: 0.5 };
+    const shift = { x: destination.x - origin.x, y: destination.y - origin.y };
+    const ids = new Map(preset.items.map((item) => [item.key, `annotation|${crypto.randomUUID()}`]));
+    const order = this._editor.items(target).reduce((max, item) => Math.max(max, item.order + 1), 0);
+    return preset.items.map((item, i) => {
+      // Documento nuevo de esta secuencia (proyecto, media y fechas).
+      const base = this._editor.create(target, 'circle', time, aspect, false);
+      const id = ids.get(item.key)!;
+      const parentId = item.parentKey ? (ids.get(item.parentKey) ?? null) : null;
+      const startTime = Math.max(0, time) + item.offset;
+      const options = structuredClone(item.options);
+      if (!item.parentKey) {
+        for (const key of ['position', ...(item.innerType === VideoComponentType.Dragger ? ['startPoint', 'endPoint'] : [])]) {
+          const p = options[key] ?? { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } };
+          options[key] = { ...p, x: { value: p.x.value + shift.x }, y: { value: p.y.value + shift.y }, z: p.z ?? { value: 0 } };
+        }
+      }
+      return {
+        ...base,
+        _id: id,
+        name: item.name,
+        innerType: item.innerType,
+        parentId,
+        startTime,
+        endTime: startTime + item.duration,
+        order: order + i,
+        // Las opciones guardadas ya estan completas; solo se rehacen ids y tiempos.
+        options: {
+          ...options,
+          dataId: id,
+          parentDataId: parentId,
+          parentAnnotationId: parentId,
+          timelineId: base.options!['timelineId'],
+          workspaceId: base.options!['workspaceId'],
+          mediaId: base.options!['mediaId'],
+          startTime,
+          endTime: startTime + item.duration,
+        },
+      } as AnnotationDocument;
+    });
+  }
+
+  /**
+   * Una visualización incluida, como la referencia (getPresetFactory y
+   * applyUpdateAnnotationsForPreset): empieza en `time` y dura 1 s; la raíz
+   * (y lo que cuelga de agrupaciones simples) va al centro del lienzo salvo
+   * que esté fija en la cancha; sin calibración, lo 3D pasa a 2D y lo que
+   * sólo puede ser 3D no se inserta; se quitan los jugadores asignados y los
+   * dibujos heredan de su raíz 3D, chroma key y tracking.
+   */
+  private _buildBuiltin(preset: BuiltinVisualization, target: WorkspaceTimeline, time: number, aspect: number, at: { x: number; y: number } | null, image: ChosenImage | null): AnnotationDocument[] {
+    const { hasCalibration } = this.sceneContext(target);
+    const byKey = new Map(preset.items.map((item) => [item.key, item]));
+    const skipped = new Set<string>();
+    const startTime = Math.max(0, time);
+    const endTime = startTime + BuiltinInsertDurationMs;
+    const ids = new Map(preset.items.map((item) => [item.key, `annotation|${crypto.randomUUID()}`]));
+    const order = this._editor.items(target).reduce((max, item) => Math.max(max, item.order + 1), 0);
+    const center = at ?? { x: 0.5 * aspect, y: 0.5 };
+    const built = new Map<string, Record<string, any>>();
+    const documents: AnnotationDocument[] = [];
+    for (const item of preset.items) {
+      if (item.parentKey && skipped.has(item.parentKey)) {
+        skipped.add(item.key);
+        continue;
+      }
+      const parent = item.parentKey ? byKey.get(item.parentKey) : undefined;
+      const options = builtinItemOptions(item, parent, hasCalibration, center);
+      if (!options) {
+        // Sólo puede ser 3D y no hay cancha calibrada: no se agrega (con lo que cuelga de ella).
+        skipped.add(item.key);
+        continue;
+      }
+      if (options['image']?.path === ImageRequired) {
+        if (!image) throw new Error('Elige una imagen para esta visualización');
+        applyChosenImage(options, image);
+      }
+      built.set(item.key, options);
+      const base = this._editor.create(target, 'circle', startTime, aspect, false);
+      const id = ids.get(item.key)!;
+      const parentId = item.parentKey ? (ids.get(item.parentKey) ?? null) : null;
+      documents.push({
+        ...base,
+        _id: id,
+        name: item.name,
+        innerType: item.innerType,
+        parentId,
+        startTime,
+        endTime,
+        order: order + item.order,
+        options: {
+          ...options,
+          dataId: id,
+          parentDataId: parentId,
+          parentAnnotationId: parentId,
+          timelineId: base.options!['timelineId'],
+          workspaceId: base.options!['workspaceId'],
+          mediaId: base.options!['mediaId'],
+          startTime,
+          endTime,
+        },
+      } as AnnotationDocument);
+    }
+    // Cada dibujo hereda de su raíz (subiendo por padres de tipo dibujo) el 3D, el chroma key y el tracking.
+    const docByKey = new Map(preset.items.filter((item) => built.has(item.key)).map((item, i) => [item.key, documents[i]]));
+    for (const item of preset.items) {
+      const doc = docByKey.get(item.key);
+      if (!doc || item.itemType !== 'video') continue;
+      let root: BuiltinPresetItem = item;
+      while (root.parentKey) {
+        const next = byKey.get(root.parentKey);
+        if (!next || next.itemType !== 'video' || !docByKey.has(next.key)) break;
+        root = next;
+      }
+      const rootOptions = docByKey.get(root.key)!.options!;
+      for (const key of ['is3d', 'isChromaKey', 'isTracking']) doc.options![key] = { ...(doc.options![key] ?? {}), checked: !!rootOptions[key]?.checked };
+    }
+    return documents;
+  }
+
+  /**
+   * Herramienta con la que se dibuja una visualización de una sola pieza de
+   * dibujo que viene sin forma (flechas, polígono, mano alzada): en la
+   * referencia se agrega vacía y se dibuja con el ratón.
+   */
+  drawingToolFor(presetId: string): DrawingTool | null {
+    const preset = this.find(presetId);
+    if (!preset || !('builtin' in preset)) return null;
+    const drawable = this._drawablePiece(preset);
+    return drawable ? drawable.tool : null;
+  }
+
+  /**
+   * La pieza que se dibuja con el ratón: una línea, polígono o mano alzada sin
+   * forma, y todo lo demás de la visualización colgado de ella (como el texto
+   * de la distancia, que va con su línea).
+   */
+  private _drawablePiece(preset: BuiltinVisualization): { key: string; tool: DrawingTool } | null {
+    const pieces = preset.items.filter((item) => item.innerType !== VideoComponentType.Group);
+    const toolOf = (item: BuiltinPresetItem): DrawingTool | null => {
+      const points = (item.options['points'] ?? []) as { x: { value: number }; y: { value: number } }[];
+      switch (item.innerType) {
+        case VideoComponentType.Line:
+          return points.length === 2 && points[0].x.value === points[1].x.value && points[0].y.value === points[1].y.value ? 'arrow' : null;
+        case VideoComponentType.Polygon:
+          return points.length < 3 ? 'polygon' : null;
+        case VideoComponentType.Freehand:
+          return points.length < 2 ? 'freehand' : null;
+        default:
+          return null;
+      }
+    };
+    const drawable = pieces.filter((item) => toolOf(item));
+    if (drawable.length !== 1) return null;
+    const root = drawable[0];
+    const byKey = new Map(preset.items.map((item) => [item.key, item]));
+    const hangsFromRoot = (item: BuiltinPresetItem): boolean => {
+      for (let current = item.parentKey ? byKey.get(item.parentKey) : undefined; current; current = current.parentKey ? byKey.get(current.parentKey) : undefined) {
+        if (current.key === root.key) return true;
+      }
+      return false;
+    };
+    if (!pieces.every((item) => item === root || hangsFromRoot(item))) return null;
+    return { key: root.key, tool: toolOf(root)! };
+  }
+
+  /** Lo que acompaña a la pieza que se está dibujando (se agrega cuando se termina de dibujar). */
+  private _companions: { drawnId: string; documents: AnnotationDocument[] } | null = null;
+
+  /** La pieza de dibujo de una visualización, lista para que el gesto le dé forma. */
+  drawingSource(presetId: string, target: WorkspaceTimeline, time: number, aspect: number): AnnotationDocument | null {
+    const preset = this.find(presetId);
+    const docs = this.buildPreset(presetId, target, time, aspect);
+    const drawable = preset && 'builtin' in preset ? this._drawablePiece(preset) : null;
+    const index = drawable ? preset!.items.findIndex((item) => item.key === drawable.key) : -1;
+    const source = (index >= 0 ? docs[index] : docs.find((doc) => doc.innerType !== VideoComponentType.Group)) ?? null;
+    // Lo que cuelga de la pieza dibujada (ej. el texto de la distancia) se guarda junto con ella.
+    this._companions = source ? { drawnId: source._id, documents: docs.filter((doc) => doc !== source && doc.innerType !== VideoComponentType.Group) } : null;
+    return source;
+  }
+
+  /** Las piezas que acompañan a la recién dibujada (una sola vez). */
+  takeDrawingCompanions(drawnId: string): AnnotationDocument[] {
+    if (!this._companions || this._companions.drawnId !== drawnId) return [];
+    const documents = this._companions.documents;
+    this._companions = null;
+    return documents;
+  }
+
+  /** La visualización pide elegir una imagen al insertarse. */
+  needsImage(presetId: string): boolean {
+    const preset = this.find(presetId);
+    return !!preset && 'builtin' in preset && preset.items.some((item) => item.options['image']?.path === ImageRequired);
+  }
+
+  /**
+   * Inserta como desde el panel: si la visualización pide una imagen, primero
+   * se elige (si se cancela no se agrega nada, como en la referencia).
+   */
+  async insertPresetInteractive(presetId: string, target: WorkspaceTimeline, time: number, aspect: number, at: { x: number; y: number } | null = null): Promise<string[]> {
+    let image: ChosenImage | null = null;
+    if (this.needsImage(presetId)) {
+      const path = await this._dialogs.showOpenDialog('Elegir imagen', [{ name: 'Imágenes', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'apng', 'bmp', 'svg'] }]);
+      if (!path) return [];
+      image = { path, ...(await imageDimensions(path)) };
+    }
+    return this.insertPreset(presetId, target, time, aspect, at, image);
+  }
+
+  /** Inserta el preset en la secuencia (un solo paso de deshacer); devuelve los ids de arriba. */
+  insertPreset(presetId: string, target: WorkspaceTimeline, time: number, aspect: number, at: { x: number; y: number } | null = null, image: ChosenImage | null = null): string[] {
+    const reason = this.unavailableReason(presetId, target);
+    if (reason) throw new Error(`${reason}: todavía no se puede insertar`);
+    const documents = this.buildPreset(presetId, target, time, aspect, at, image);
+    this._editor.save(target, documents);
+    return documents.filter((item) => !item.parentId).map((item) => item._id);
+  }
+
+  private _groupIds(group: VisualizationGroupType): string[] {
+    return (this._data()?.groupIdToMetadata.get(group) ?? []).map((v) => v.id);
+  }
+
+  private _metadata(): Map<string, VisualizationGroupMetadata[]> {
+    return new Map(this._data()?.groupIdToMetadata ?? []);
+  }
+
+  private _toggleIn(group: VisualizationGroupType, id: string): void {
+    const metadata = this._metadata();
+    const list = metadata.get(group) ?? [];
+    metadata.set(group, list.some((v) => v.id === id) ? list.filter((v) => v.id !== id) : [...list, { id, order: list.length }]);
+    this._update({ groupIdToMetadata: metadata });
+  }
+
+  private _update(data: Partial<VisualizationsSettings>): void {
+    const storage = this._data() ? this._storage.visualizations : null;
+    if (!storage || !storage.update(data)) throw new Error('No se pudieron guardar las preferencias');
+  }
+}
+
+/** Ancho y alto de una imagen del disco (1 × 1 si no se puede leer). */
+function imageDimensions(path: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth || 1, height: img.naturalHeight || 1 });
+    img.onerror = () => resolve({ width: 1, height: 1 });
+    img.src = convertFileSrc(path);
+  });
+}
