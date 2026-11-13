@@ -439,7 +439,8 @@ export interface VisualizationsSettings {
   /** Orden de los presets dentro de cada grupo (favoritos, showcase, todos y los propios). */
   groupIdToMetadata: Map<string, VisualizationGroupMetadata[]>;
   thumbnails: VisualizationThumbnail[];
-  presetsFavoriteOptionIds: Map<string, string[]>;
+  /** Como la referencia: ajustes ★ de cada visualización, por pieza (presetAnnotationId). */
+  presetsFavoriteOptionIds: Map<string, Map<string, string[]>>;
 }
 
 export class VisualizationsLocalStorage extends ReactiveLocalStorage<VisualizationsSettings> {

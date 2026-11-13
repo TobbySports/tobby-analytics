@@ -140,9 +140,31 @@ export interface TrailOptions extends LineLikeOptions {
 const TrailSimplifyTolerance = 0.001;
 
 /**
- * Estela de un jugador o del balon. El rastro (`showFuture` falso) muestra
- * por donde paso hasta ahora; la trayectoria futura, por donde va a pasar,
- * con flecha. 'curveIn' la dibuja de a poco y 'curveOut' la borra.
+ * Lugar del momento `time` a lo largo del recorrido, como fraccion de su
+ * largo (0 al inicio, 1 al final); `null` si no hay recorrido.
+ */
+export function trailProgress(samples: readonly TrailSample[], time: number): number | null {
+  if (samples.length < 2) return null;
+  let total = 0;
+  let done = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1];
+    const b = samples[i];
+    const length = Math.hypot(b.x - a.x, b.y - a.y, (b.z ?? 0) - (a.z ?? 0));
+    total += length;
+    if (time >= b.time) done += length;
+    else if (time > a.time) done += length * ((time - a.time) / (b.time - a.time || 1));
+  }
+  return total > 0 ? done / total : null;
+}
+
+/**
+ * Estela de un jugador o del balon, como la referencia: se dibuja todo el
+ * recorrido del tiempo de la estela y se esconde lo que no corresponde según
+ * dónde está ahora el jugador (`tOpacity`). El rastro (`showFuture` falso)
+ * muestra por dónde pasó (el recorrido va al revés, desde el final); la
+ * trayectoria futura, por dónde va a pasar, con flecha. Se pinta como la mano
+ * alzada (brillo que la recorre y borde de aparición `edgeOpacity`).
  */
 export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   private _samples: readonly TrailSample[] = [];
@@ -165,7 +187,29 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   }
 
   protected override get hasArrow(): boolean {
-    return this.options.showFuture && this.options.arrowMultiplier.value > 0;
+    return this.options.showFuture && this.options.arrowMultiplier.value >= 1;
+  }
+
+  protected override get materialStyle(): 'freehand' {
+    return 'freehand';
+  }
+
+  /** La estela es una sola curva (como la referencia). */
+  protected override get drawsBySegment(): boolean {
+    return false;
+  }
+
+  /** Desde dónde se ve el recorrido (fracción de su largo) en el momento actual. */
+  get visibleFrom(): number {
+    if (this._time === null) return 0;
+    const progress = trailProgress(this._samples, this._time);
+    if (progress === null) return 0;
+    return this.options.showFuture ? progress : 1 - progress;
+  }
+
+  override updateMaterial(): void {
+    super.updateMaterial();
+    if (this._samples) this.lineMaterial.update({ fadeStart: this.visibleFrom });
   }
 
   protected override get hasShadow(): boolean {
@@ -178,7 +222,9 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
       return [];
     }
     this._loadSamples();
-    const points = trailWindow(this._samples, this._time, this.options.showFuture);
+    const points = this._samples.map((s): Vec3 => [s.x, s.y, s.z ?? 0]);
+    // El rastro va al revés: empieza donde termina y llega a donde empezó.
+    if (!this.options.showFuture) points.reverse();
     return simplifyPolyline(points, TrailSimplifyTolerance);
   }
 
@@ -189,6 +235,8 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   protected override onUpdate(timeCode: ReadonlyTimeCode | null): void {
     this._time = timeCode ? timeCode.timeCount : null;
     super.onUpdate(timeCode);
+    this.lineMaterial.update({ fadeStart: this.visibleFrom });
+    this.markRenderAsDirty();
   }
 
   protected override onMedia(): void {

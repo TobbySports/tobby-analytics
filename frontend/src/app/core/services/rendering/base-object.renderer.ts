@@ -30,6 +30,8 @@ export interface RenderingContext {
   loadImageFrames?(path: string): Promise<THREE.Texture[] | null>;
   /** Datos del timeline para las variables de texto (%title%, %notes%, %tags%). */
   getTimelineInfo?(): { name: string; notes: string; tags: readonly string[] } | null;
+  /** Unidades elegidas en los ajustes (los textos con `default-` las usan, como la referencia). */
+  getUnits?(): { speedUnit: import('../../models/units.model').SpeedType; distanceUnit: import('../../models/units.model').DistanceType };
   /** Transiciones de este lienzo (sin motor, los objetos no se animan). */
   readonly animationEngine?: RendererAnimationEngine;
   /**
@@ -272,6 +274,18 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     return this._animationDatas;
   }
 
+  /**
+   * Como la referencia: lo que suma una transición de un valor (ancho de
+   * anillo, fundido de halo, contorno de forma) es su progreso por el valor
+   * elegido en su editor (`data.value`, 1 si no tiene).
+   */
+  animatedValue(container: string): number {
+    const animation = this._animationDatas[container];
+    if (!animation?.progress) return 0;
+    const value = (animation.data as { value?: number } | undefined)?.value;
+    return animation.progress * (typeof value === 'number' ? value : 1);
+  }
+
   /** Transiciones configuradas de un tipo (si estan activadas). */
   getAnimations(type: AnimationType): RendererAnimation[] {
     const o = this.options;
@@ -371,7 +385,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     }
     for (const type of [AnimationType.In, AnimationType.Out, AnimationType.Loop]) {
       for (const animation of this.getAnimations(type)) {
-        engine.add(this, { ...animation, type });
+        engine.add(this, { ...animation, type, direction: loopDirection(animation, type) });
       }
     }
   }
@@ -562,6 +576,11 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     this.markRenderAsDirty();
   }
 
+  /** Vuelve a aplicar la opacidad actual (ej. cambió un factor propio del renderer). */
+  protected refreshOpacity(): void {
+    this.setOpacity(this._localOpacity, true);
+  }
+
   /** Lo llama el padre cuando cambia su opacidad. */
   updateAncestorsOpacity(opacity: number): void {
     this._ancestorsOpacity = opacity;
@@ -743,4 +762,18 @@ export function updateMeshGeometry(mesh: THREE.Mesh, geometry: { positions?: num
   if (!mesh.geometry.attributes['normal']) {
     mesh.geometry.computeVertexNormals();
   }
+}
+
+/**
+ * Como la referencia: un giro en bucle con vueltas no enteras va y vuelve
+ * ('alternate') para no saltar al empezar de nuevo.
+ */
+export function loopDirection(animation: RendererAnimation, type: AnimationType): RendererAnimation['direction'] {
+  if (type !== AnimationType.Loop) return animation.direction;
+  for (const target of animation.targetParams) {
+    if (target.container !== 'rotation') continue;
+    const data = target.data as Record<string, { value?: number } | undefined> | undefined;
+    if (['x', 'y', 'z'].some((axis) => (data?.[axis]?.value ?? 0) % 1 !== 0)) return 'alternate';
+  }
+  return animation.direction;
 }

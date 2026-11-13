@@ -20,6 +20,8 @@ import { getUndoRedoId } from '../../utils/undo-redo.utils';
 import { DefaultPauseMs, normalizePauses, pauseAt, type SequencePause } from '../playback/pauses';
 import { commonOptionFields, drawingOptionFields, drawingOptionValue, setDrawingOption, type DrawingOptionValue } from './drawing-option-fields';
 import { setTransitionState, type TransitionKind, type TransitionState } from './drawing-transitions';
+import { getAt, setAt } from './element-settings/element-settings.model';
+import { fontTypefaceOptions } from './text/system-fonts';
 
 /** Herramientas de dibujo y efectos que se crean desde el lienzo. */
 export type DrawingTool =
@@ -329,6 +331,8 @@ export class AnnotationEditorService {
         document.options = createLineOptions({ finished: { checked: true }, points: [{ x: { value: -0.12 }, y: { value: 0 } }, { x: { value: 0.12 }, y: { value: 0 } }], ...p }, ...args);
     }
     document.options['order'] = document.order;
+    // Como la referencia: los valores con que se creó, para «Restablecer» desde el panel.
+    document.originalOptions = structuredClone(document.options);
     if (persist) this.save(target, [document]);
     return document;
   }
@@ -456,6 +460,144 @@ export class AnnotationEditorService {
     if (JSON.stringify(next) === JSON.stringify(item)) return null;
     next.dateUpdate = Date.now();
     return next;
+  }
+
+  /**
+   * Como la referencia (updateAnnotationOptionsByAction): cambia ajustes del
+   * panel por su ruta en las opciones. El 3D y el chroma key pasan también a
+   * lo que cuelga del dibujo; la escala «Todo» cambia X e Y; al cambiar la
+   * familia de fuente se busca un estilo que tenga; un destello nuevo dura lo
+   * que su animación. Devuelve los dibujos cambiados (sin guardarlos).
+   */
+  buildOptions(target: WorkspaceTimeline, id: string, changes: readonly { path: string; value: unknown }[]): AnnotationDocument[] {
+    const all = this.items(target);
+    const item = all.find((v) => v._id === id);
+    if (!item?.options) throw new Error('El dibujo ya no existe');
+    const affected = new Map<string, AnnotationDocument>();
+    const touch = (doc: AnnotationDocument) => {
+      let next = affected.get(doc._id);
+      if (!next) {
+        next = structuredClone(doc);
+        affected.set(doc._id, next);
+      }
+      return next;
+    };
+    const root = touch(item);
+    for (const { path, value } of changes) {
+      const before = getAt(root.options, path);
+      setAt(root.options!, path, structuredClone(value));
+      if (path === 'is3d' || path === 'isChromaKey') {
+        for (const child of descendantsOf(all, id)) {
+          if (!child.options) continue;
+          const next = touch(child);
+          next.options![path] = { ...(next.options![path] ?? {}), ...(value as object) };
+        }
+      }
+      if (path === 'scaleAll') {
+        const scale = (value as { value: number }).value;
+        root.options!['scale'] = { ...root.options!['scale'], x: { value: scale }, y: { value: scale } };
+      }
+      if (path === 'fontFamily') {
+        const faces = fontTypefaceOptions(String((value as { selected?: string }).selected ?? 'default'));
+        const current = root.options!['fontTypeface']?.selected;
+        if (!faces.some((face) => face.id === current)) root.options!['fontTypeface'] = { ...(root.options!['fontTypeface'] ?? {}), selected: faces.find((face) => face.id === 'regular')?.id ?? faces[0].id };
+      }
+      if (/^transitions(In|Out|Loop)$/.test(path)) {
+        // Un destello recién agregado dura lo que dura su animación.
+        const previous = ((before as { values?: { id: string }[] } | undefined)?.values ?? []).map((v) => v.id);
+        for (const animation of (value as { values?: { id: string; duration?: number; targetParams?: { data?: any }[] }[] }).values ?? []) {
+          if (animation.id === 'sprite' && !previous.includes('sprite')) {
+            const duration = animation.targetParams?.[0]?.data?.options?.duration?.value;
+            if (typeof duration === 'number') {
+              const list = getAt(root.options, path).values as { id: string; duration?: number }[];
+              list.find((v) => v.id === 'sprite')!.duration = duration;
+            }
+          }
+        }
+      }
+    }
+    const now = Date.now();
+    return [...affected.values()].filter((next) => {
+      const original = all.find((v) => v._id === next._id)!;
+      if (JSON.stringify(next) === JSON.stringify(original)) return false;
+      next.dateUpdate = now;
+      return true;
+    });
+  }
+
+  /** Guarda cambios del panel (un paso de deshacer). */
+  updateOptions(target: WorkspaceTimeline, id: string, changes: readonly { path: string; value: unknown }[]): void {
+    const next = this.buildOptions(target, id, changes);
+    if (next.length) this.save(target, next);
+  }
+
+  /** Ajustes favoritos (★) de un dibujo. */
+  setFavorites(target: WorkspaceTimeline, id: string, favoriteOptionIds: readonly string[]): void {
+    this._change(target, id, (next) => (next.favoriteOptionIds = [...new Set(favoriteOptionIds)]));
+  }
+
+  /**
+   * Como la referencia (convertGroup): un grupo enlazado (mueve a sus
+   * componentes) pasa a estándar (cada uno con su posición) o al revés. El
+   * grupo nuevo reemplaza al anterior; un solo paso de deshacer. Devuelve su id.
+   */
+  convertGroup(target: WorkspaceTimeline, id: string, to: AnnotationType.Group | AnnotationType.Video): string {
+    const all = this.items(target);
+    const root = all.find((v) => v._id === id);
+    if (!root?.options || root.innerType !== VideoComponentType.Group) throw new Error('Selecciona un grupo');
+    if (root.type === to) return id;
+    const children = all.filter((v) => v.parentId === id);
+    let reference = children.find((v) => v.type === AnnotationType.Video && !v.options?.['detachTrackPosition']?.checked);
+    const zero = { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } };
+    const group = AnnotationDatabase.GetDefaultDocument(`annotation|${crypto.randomUUID()}`, target.workspace.id);
+    group.timelineId = root.timelineId;
+    group.mediaId = root.mediaId;
+    group.innerType = VideoComponentType.Group;
+    group.type = to;
+    group.name = to === AnnotationType.Group ? 'Grupo Estándar' : 'Grupo Enlazado';
+    group.startTime = root.startTime;
+    group.endTime = root.endTime;
+    group.order = root.order;
+    group.parentId = root.parentId;
+    group.storageType = root.storageType;
+    group.favoriteOptionIds = [...(root.favoriteOptionIds ?? [])];
+    group.options = createGroupVideoAnnotationOptions({ position: zero, startTime: group.startTime, endTime: group.endTime }, null, group._id, 'db', null);
+    group.options['order'] = group.order;
+    group.options['parentDataId'] = group.parentId;
+    group.options['parentAnnotationId'] = group.parentId;
+    group.options['isTracking'] = { ...(group.options['isTracking'] ?? {}), checked: !!root.options['isTracking']?.checked };
+    if (to === AnnotationType.Video) {
+      if (reference) {
+        group.options['is3d'] = { ...(group.options['is3d'] ?? {}), checked: !!reference.options!['is3d']?.checked };
+        group.options['isChromaKey'] = { ...(group.options['isChromaKey'] ?? {}), checked: !!reference.options!['isChromaKey']?.checked };
+        group.options['position'] = structuredClone(reference.options!['position'] ?? zero);
+      } else {
+        reference = children.find((v) => v.type === AnnotationType.Video);
+      }
+    }
+    group.originalOptions = structuredClone(group.options);
+    const rootPosition = root.options['position'] ?? zero;
+    const nextChildren = children.map((child) => {
+      const next = structuredClone(child);
+      next.parentId = group._id;
+      if (next.options) {
+        next.options['parentDataId'] = group._id;
+        next.options['parentAnnotationId'] = group._id;
+        if (to === AnnotationType.Video && reference?.options) {
+          next.options['is3d'] = { ...(next.options['is3d'] ?? {}), checked: !!reference.options['is3d']?.checked };
+          next.options['isChromaKey'] = { ...(next.options['isChromaKey'] ?? {}), checked: !!reference.options['isChromaKey']?.checked };
+        }
+        if (child.type === AnnotationType.Video && !child.options?.['detachTrackPosition']?.checked && next.options['position']) {
+          const sign = to === AnnotationType.Group ? 1 : -1;
+          const base = to === AnnotationType.Group ? rootPosition : group.options!['position'];
+          const p = next.options['position'];
+          next.options['position'] = { x: { value: p.x.value + sign * base.x.value }, y: { value: p.y.value + sign * base.y.value }, z: { value: (p.z?.value ?? 0) + sign * (base.z?.value ?? 0) } };
+        }
+      }
+      return next;
+    });
+    this.save(target, [group, ...nextChildren], [root]);
+    return group._id;
   }
 
   selectedTree(target: WorkspaceTimeline, ids: readonly string[]): AnnotationDocument[] {
@@ -588,6 +730,19 @@ export class AnnotationEditorService {
     return copies.filter((item) => !item.parentId || !copies.some((v) => v._id === item.parentId)).map((item) => item._id);
   }
 
+  /**
+   * Como la referencia (Alt + arrastrar): copia los dibujos (con lo que cuelga
+   * de ellos) corridos `dx`, `dy` en el espacio de su grupo. Un paso de deshacer.
+   */
+  duplicateAt(target: WorkspaceTimeline, ids: readonly string[], dx: number, dy: number): string[] {
+    const tree = this.selectedTree(target, ids);
+    if (!tree.length) return [];
+    const copies = this._cloneTree(target, tree, 0, dx, dy);
+    this.save(target, copies);
+    const copied = new Set(copies.map((item) => item._id));
+    return copies.filter((item) => !item.parentId || !copied.has(item.parentId)).map((item) => item._id);
+  }
+
   /** Duplica en el mismo momento, un poco corrido para que se vea. */
   duplicate(target: WorkspaceTimeline, ids: readonly string[]): string[] {
     const tree = this.selectedTree(target, ids);
@@ -627,12 +782,16 @@ export class AnnotationEditorService {
   /** Copias con ids nuevos, en esta secuencia, corridas en tiempo y posición (solo las de arriba). */
   private _cloneTree(target: WorkspaceTimeline, items: readonly AnnotationDocument[], timeShift: number, dx: number, dy: number): AnnotationDocument[] {
     const ids = new Map(items.map((item) => [item._id, `annotation|${crypto.randomUUID()}`]));
-    const order = this.items(target).reduce((max, item) => Math.max(max, item.order + 1), 0);
+    const existing = this.items(target);
+    const order = existing.reduce((max, item) => Math.max(max, item.order + 1), 0);
+    // Como la referencia: lo copiado de adentro de un grupo queda en ese mismo grupo (si está en esta secuencia).
+    const keptParent = (id: string | null) => (id && existing.some((item) => item._id === id) ? id : null);
     const media = target.timeline.medias[0];
     return items.map((item, i) => {
       const next = structuredClone(item);
       const id = ids.get(item._id)!;
-      const parentId = item.parentId ? (ids.get(item.parentId) ?? null) : null;
+      const isTop = !item.parentId || !ids.has(item.parentId);
+      const parentId = item.parentId ? (ids.get(item.parentId) ?? keptParent(item.parentId)) : null;
       next._id = id;
       next.workspaceId = target.workspace.id;
       next.timelineId = target.timeline._id;
@@ -646,7 +805,7 @@ export class AnnotationEditorService {
       const options = next.options;
       if (options) {
         Object.assign(options, { dataId: id, parentDataId: parentId, parentAnnotationId: parentId, timelineId: target.timeline._id, workspaceId: target.workspace.id, mediaId: media?.id ?? null, startTime: next.startTime, endTime: next.endTime, order: next.order });
-        if (!parentId && (dx || dy)) {
+        if (isTop && (dx || dy)) {
           for (const key of ['position', ...(item.innerType === VideoComponentType.Dragger ? ['startPoint', 'endPoint'] : [])]) {
             const p = options[key];
             if (p) options[key] = { ...p, x: { value: p.x.value + dx }, y: { value: p.y.value + dy } };
@@ -656,4 +815,19 @@ export class AnnotationEditorService {
       return next;
     });
   }
+}
+
+/** Lo que cuelga de un dibujo (a cualquier profundidad). */
+function descendantsOf(items: readonly AnnotationDocument[], id: string): AnnotationDocument[] {
+  const result: AnnotationDocument[] = [];
+  const visit = (parentId: string) => {
+    for (const item of items) {
+      if (item.parentId === parentId && !result.includes(item)) {
+        result.push(item);
+        visit(item._id);
+      }
+    }
+  };
+  visit(id);
+  return result;
 }

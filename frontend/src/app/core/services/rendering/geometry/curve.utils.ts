@@ -85,6 +85,25 @@ export function smoothThroughPoints(points: readonly Vec3[], tolerance = Default
 }
 
 /**
+ * Trazo a mano alzada como la referencia: tramos cuadraticos entre los puntos
+ * medios, pero con el punto de control en el medio de la curva
+ * (¼ inicio + ½ punto + ¼ fin), que la deja mas suave que `smoothThroughPoints`.
+ */
+export function smoothFreehand(points: readonly Vec3[], tolerance = DefaultCurveTolerance): Vec3[] {
+  if (points.length < 3) {
+    return points.map((p) => [...p] as Vec3);
+  }
+  const result: Vec3[] = [[...points[0]] as Vec3];
+  for (let i = 1; i < points.length - 1; i++) {
+    const start = i === 1 ? points[0] : mid(points[i - 1], points[i]);
+    const end = i === points.length - 2 ? points[points.length - 1] : mid(points[i], points[i + 1]);
+    const control: Vec3 = [0, 1, 2].map((k) => 0.25 * start[k] + 0.5 * points[i][k] + 0.25 * end[k]) as Vec3;
+    subdivideQuadratic(start, control, end, tolerance, result);
+  }
+  return result;
+}
+
+/**
  * Linea de `a` a `b` curvada hacia un costado: `curvature` es cuanto se
  * aleja el centro, como fraccion del largo (negativo = al otro lado). Los
  * puntos salen con densidad adaptativa segun `tolerance`.

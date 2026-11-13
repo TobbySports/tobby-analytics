@@ -1,6 +1,6 @@
 import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import type { RenderingContext } from '../base-object.renderer';
-import { smoothThroughPoints, Vec3 } from '../geometry/curve.utils';
+import { smoothFreehand, Vec3 } from '../geometry/curve.utils';
 import { RenderingType } from '../rendering.model';
 import { BaseLineRenderer, LineLikeOptions } from './base-line.renderer';
 
@@ -37,8 +37,14 @@ export class FreehandRenderer extends BaseLineRenderer {
     return 'freehand';
   }
 
+  /** La mano alzada es una sola curva (como la referencia). */
+  protected override get drawsBySegment(): boolean {
+    return false;
+  }
+
   protected override buildPath(points: Vec3[]): Vec3[] {
-    return smoothThroughPoints(points);
+    // Como la referencia: curva mas suave que pasa entre los puntos.
+    return smoothFreehand(points);
   }
 
   protected override get hasShadow(): boolean {

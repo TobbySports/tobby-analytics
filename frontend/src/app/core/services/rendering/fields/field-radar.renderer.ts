@@ -211,7 +211,9 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
     this._camera3d.far = camera.far.value;
     this._camera3d.updateProjectionMatrix();
     // Sin actualizacion automatica: se compone la matriz a mano.
-    this._camera3d.position.set(camera.position.x.value, camera.position.y.value, camera.position.z.value);
+    const offset = this._cameraOffset();
+    this._cameraKey = JSON.stringify(offset);
+    this._camera3d.position.set(camera.position.x.value + offset[0], camera.position.y.value + offset[1], camera.position.z.value + offset[2]);
     this._camera3d.updateMatrix();
     this._camera3d.matrixWorld.copy(this._camera3d.matrix);
     this._camera3d.lookAt(camera.lookAt.x.value, camera.lookAt.y.value, camera.lookAt.z.value);
@@ -249,6 +251,18 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
 
   protected override onUpdate(timeCode: ReadonlyTimeCode | null): void {
     this._updatePositions(timeCode?.frameCount ?? 0);
+    // Transición 'cameraPosition' (como la referencia): la cámara se corre progreso × desplazamiento.
+    if (JSON.stringify(this._cameraOffset()) !== this._cameraKey) this.setCamera3d(this.options.camera3d);
+  }
+
+  private _cameraKey = '[0,0,0]';
+
+  /** Lo que la transición de cámara suma a la posición de la cámara virtual. */
+  private _cameraOffset(): [number, number, number] {
+    const animation = this.animationDatas['cameraPosition'];
+    const data = animation?.data as { x?: { value: number }; y?: { value: number }; z?: { value: number } } | undefined;
+    const t = animation?.progress ?? 0;
+    return [t * (data?.x?.value ?? 0), t * (data?.y?.value ?? 0), t * (data?.z?.value ?? 0)];
   }
 
   protected override onFieldChanged(): void {

@@ -9,7 +9,7 @@ import { PlaybackKind, type WorkspaceTimeline } from '../organizer/organizer-bri
 import { Playback } from '../playback/playback.class';
 import { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.class';
 import type { ChromaKeyColor } from '../rendering/effects/chroma-key.renderer';
-import { PlaybackCanvasController } from '../rendering/playback-canvas.controller';
+import { PlaybackCanvasController, type PlaybackCanvasOptions } from '../rendering/playback-canvas.controller';
 import type { ClipDescriptionSettings } from '../local-storage/settings-local-storages';
 import { getAbsolutePath } from '../../utils/workspace.utils';
 import { timelineRange } from './export-video.utils';
@@ -29,6 +29,8 @@ export interface FrameRenderOptions {
   onFrame?(index: number, total: number): void;
   /** Pausas de la secuencia: ahí se repite el cuadro del video. */
   pauses?: readonly SequencePause[];
+  /** Unidades de velocidad y distancia de los ajustes (para los textos con `default-`). */
+  getUnits?: PlaybackCanvasOptions['getUnits'];
 }
 
 /** Espera un evento del elemento (o se rinde pasado `ms`). */
@@ -129,6 +131,7 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
     canvasType: RenderingCanvasType.Annotation,
     allowEdition: false,
     resolveFileUrl: options.resolveFileUrl,
+    getUnits: options.getUnits,
     gpuRendererFactory: (c) => {
       gl = c.getContext('webgl2', { preserveDrawingBuffer: true, antialias: true, alpha: false }) as WebGL2RenderingContext | null;
       return gl ? new THREE.WebGLRenderer({ canvas: c, context: gl, antialias: true }) : null;

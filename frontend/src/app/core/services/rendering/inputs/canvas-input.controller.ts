@@ -18,6 +18,8 @@ export interface CanvasInputEvent {
   /** Desplazamiento total desde que comenzó el gesto, en el plano 2D. */
   delta: Point2;
   additive: boolean;
+  /** Ctrl/Cmd: la pieza misma, no su grupo (como la referencia). */
+  inner?: boolean;
   originalEvent: MouseEvent | PointerEvent | KeyboardEvent | Event;
 }
 
@@ -282,7 +284,7 @@ export class CanvasInputController {
       else {
         const hit = this.pick(event.clientX, event.clientY);
         if (hit?.rendererId === gesture.hit?.rendererId) {
-          this.select(hit, event.shiftKey || event.ctrlKey || event.metaKey);
+          this.select(hit, event);
           this.emit('click', event, hit);
         }
       }
@@ -352,6 +354,12 @@ export class CanvasInputController {
     event.preventDefault();
   }
 
+  /** Cursor mientras dura el gesto (ej. «copiar» con Alt, como la referencia); `null` vuelve al normal. */
+  setGestureCursor(cursor: string | null): void {
+    if (!this.canvas || !this.gesture) return;
+    this.canvas.style.cursor = cursor ?? (this.space ? 'grab' : this.previousCursor);
+  }
+
   private keyDown(event: KeyboardEvent): void {
     if (event.code === 'Space') {
       this.space = true;
@@ -371,12 +379,24 @@ export class CanvasInputController {
     }
   }
 
-  private select(hit: CanvasHit | null, additive: boolean): void {
+  /**
+   * Qué se selecciona al tocar un renderer: lo decide quien conoce los dibujos
+   * (`inner`: la propia pieza, sin subir a su grupo). Sin esto, el de más arriba.
+   */
+  selectionTarget: ((rendererId: string, inner: boolean) => string | null) | null = null;
+
+  /**
+   * Como la referencia: Mayús agrega o quita de la selección; Ctrl/Cmd (o tocar
+   * una pieza que ya está seleccionada) elige la pieza misma en vez de su grupo.
+   */
+  private select(hit: CanvasHit | null, event: MouseEvent): void {
     if (!this.allowSelection) return;
+    const additive = event.shiftKey;
     const renderer = hit ? this.engine.getRendererObject(hit.rendererId) : null;
+    const inner = !!renderer && (event.ctrlKey || event.metaKey || this.selection.value.includes(renderer.objectId));
     const id =
       renderer && !isMediaComponent(renderer.type)
-        ? this.engine.getRootRenderer(renderer.objectId)?.objectId
+        ? (this.selectionTarget ? this.selectionTarget(renderer.objectId, inner) : this.engine.getRootRenderer(renderer.objectId)?.objectId)
         : null;
     if (!id) {
       if (!additive) this.setSelection([]);
@@ -409,7 +429,8 @@ export class CanvasInputController {
       delta: gesture
         ? { x: world.x - gesture.world.x, y: world.y - gesture.world.y }
         : { x: 0, y: 0 },
-      additive: !!(pointer.shiftKey || pointer.ctrlKey || pointer.metaKey),
+      additive: !!pointer.shiftKey,
+      inner: !!(pointer.ctrlKey || pointer.metaKey),
       originalEvent: event,
     });
   }

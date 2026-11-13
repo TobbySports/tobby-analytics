@@ -82,14 +82,18 @@ export function interpolateTarget(target: RendererAnimationTarget, progress: num
   return target.from + (to - target.from) * t;
 }
 
-/** Oscilacion de un bucle alrededor de `to` (si se definio amplitud). */
-export function loopTarget(target: RendererAnimationTarget, offsetFactor = 0, amplitudeFactor = 0): RendererAnimationTarget {
-  const to = target.to ?? target.from;
-  const center = to + (to - target.from) * offsetFactor;
-  const amplitude = (to - target.from) * amplitudeFactor;
-  const from = center - amplitude;
-  const next = center + amplitude;
-  return from !== next ? { ...target, from, to: next } : target;
+/**
+ * Oscilación de un bucle, como la referencia (el motor la recalcula en cada
+ * búsqueda): con desplazamiento o amplitud definidos, el valor va de
+ * `offsetFactor - amplitudeFactor` a `offsetFactor + amplitudeFactor` (lo que
+ * se ve lo da el dato de la transición: ángulo, desplazamiento, escala...).
+ * Los bucles propios de Tobby sin esos factores quedan como están.
+ */
+export function loopTarget(target: RendererAnimationTarget, offsetFactor?: number, amplitudeFactor?: number): RendererAnimationTarget {
+  if (offsetFactor === undefined && amplitudeFactor === undefined) return target;
+  const center = offsetFactor ?? 0;
+  const amplitude = amplitudeFactor ?? 0;
+  return { ...target, from: center - amplitude, to: center + amplitude, keyframes: undefined };
 }
 
 /**

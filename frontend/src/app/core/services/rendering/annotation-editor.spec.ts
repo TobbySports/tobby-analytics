@@ -1,7 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import { AnnotationInspectorComponent } from '../../../features/playback/annotation-inspector.component';
 import { drawingComponents, drawingProperties, isEditableDrawing } from './annotation-editor.service';
 import { drawingOptionFields, drawingOptionValue, setDrawingOption } from './drawing-option-fields';
 import { DrawingSessionService } from './drawing-session.service';
@@ -19,6 +18,7 @@ import { toBuiltinVisualization, VisualizationCategories } from '../visualizatio
 import { BuiltinPresetsData } from '../visualization-catalog.data';
 import { createDefaultRenderingController } from './controllers/default-controllers';
 import { VideoComponentType } from '../../models/rendering/video-component-type.model';
+import { AnnotationType } from '../../models/rendering/annotation-type.model';
 import { DrawingTool } from './annotation-editor.service';
 import { buildAnnotationRows } from '../../../features/playback/annotation-list.component';
 import { placeAt, polygonFromPoints, shapeFromGesture, translateAnnotation } from './drawing-gesture';
@@ -140,35 +140,6 @@ describe('propiedades e inspector', () => {
     }
   });
 
-  it('el inspector de la lupa previsualiza el aumento sin guardar y permite cancelarlo', async () => {
-    const item = editor.create(target, 'magnifier', 0, 1);
-    const session = TestBed.inject(DrawingSessionService);
-    session.target.set(target);
-    session.selection.set([item._id]);
-    const fixture = TestBed.createComponent(AnnotationInspectorComponent);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    const root: HTMLElement = fixture.nativeElement;
-    const zoom = [...root.querySelectorAll('app-number-field')]
-      .find(element => element.querySelector('.label')?.textContent?.trim() === 'Aumento')!
-      .querySelector<HTMLInputElement>('input[type=number]')!;
-    zoom.value = '1.2'; zoom.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-    expect(session.items().find(doc => doc._id === item._id)!.options!['zoom'].value).toBe(1.2);
-    expect(editor.items(target)[0].options!['zoom'].value).toBe(0.75);
-    zoom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    fixture.detectChanges();
-    expect(session.items().find(doc => doc._id === item._id)!.options!['zoom'].value).toBe(0.75);
-    zoom.value = '1.1'; zoom.dispatchEvent(new Event('input'));
-    zoom.dispatchEvent(new Event('change'));
-    fixture.detectChanges();
-    expect(editor.items(target)[0].options!['zoom'].value).toBe(1.1);
-    await TestBed.inject(UndoRedoService).undo();
-    expect(editor.items(target)[0].options!['zoom'].value).toBe(0.75);
-    fixture.destroy();
-  });
-
   it('edita los tres tipos, conserva la posición y restaura todo con un deshacer', async () => {
     for (const tool of ['circle', 'rectangle', 'arrow'] as const) {
       const original = editor.create(target, tool, 2000, 1.5);
@@ -209,63 +180,6 @@ describe('propiedades e inspector', () => {
     editor.updateProperties(target, original._id, drawingProperties(original));
     await TestBed.inject(UndoRedoService).undo();
     expect(editor.items(target)).toHaveLength(0);
-  });
-  it('el formulario previsualiza sin guardar y guarda cada gesto en un solo paso de deshacer', async () => {
-    const item = editor.create(target, 'rectangle', 50000, 1);
-    const session = TestBed.inject(DrawingSessionService);
-    const history = TestBed.inject(UndoRedoService);
-    session.target.set(target);
-    session.selection.set([item._id]);
-    const fixture = TestBed.createComponent(AnnotationInspectorComponent);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    const root: HTMLElement = fixture.nativeElement;
-    const field = (label: string) => [...root.querySelectorAll('app-number-field')].find((e) => e.querySelector('.label')?.textContent?.trim() === label)!.querySelector<HTMLInputElement>('input[type=number]')!;
-    const saved = () => editor.items(target).find((d) => d._id === item._id)!;
-    const shown = () => session.items().find((d) => d._id === item._id)!;
-    expect(field('Inicio').value).toBe('50');
-    // El nombre se guarda al salir del campo.
-    const name = root.querySelector<HTMLInputElement>('.text-field input')!;
-    name.value = 'Zona de presión';
-    name.dispatchEvent(new Event('change'));
-    expect(saved().name).toBe('Zona de presión');
-    // Mientras se escribe el fin solo cambia lo que se ve; al salir, se guarda.
-    const end = field('Fin');
-    end.value = '58';
-    end.dispatchEvent(new Event('input'));
-    end.value = '60';
-    end.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-    expect(shown().endTime).toBe(60000);
-    expect(saved().endTime).toBe(55000);
-    end.dispatchEvent(new Event('blur'));
-    fixture.detectChanges();
-    expect(saved().endTime).toBe(60000);
-    // Un deshacer vuelve el fin, no los pasos intermedios ni el nombre.
-    await history.undo();
-    expect(saved().endTime).toBe(55000);
-    expect(saved().name).toBe('Zona de presión');
-    // Escape descarta la vista previa sin guardar.
-    const scale = field('Escala horizontal');
-    scale.value = '300';
-    scale.dispatchEvent(new Event('input'));
-    expect(drawingProperties(shown()).scaleX).toBe(300);
-    scale.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    fixture.detectChanges();
-    expect(drawingProperties(shown()).scaleX).toBe(100);
-    expect(drawingProperties(saved()).scaleX).toBe(100);
-    // Un fin antes del inicio no se guarda y avisa.
-    end.value = '10';
-    end.dispatchEvent(new Event('input'));
-    end.dispatchEvent(new Event('change'));
-    fixture.detectChanges();
-    expect(saved().endTime).toBe(55000);
-    expect(root.querySelector('[role=alert]')).not.toBeNull();
-    session.selection.set([]);
-    fixture.detectChanges();
-    expect(root.querySelector('.properties')).toBeNull();
-    fixture.destroy();
   });
 });
 describe('grupos, puntos y otros dibujos', () => {
@@ -315,45 +229,6 @@ describe('grupos, puntos y otros dibujos', () => {
     expect([moved.options!['position'].x.value, moved.options!['scale'].x.value]).toEqual([0.3, 1.5]);
     await TestBed.inject(UndoRedoService).undo();
     expect(editor.items(target).find((d) => d._id === outer)!.options!['position'].x.value).toBe(0);
-  });
-
-  it('el inspector de un grupo muestra la transformación y edita cada componente sin bajar en la lista', async () => {
-    const ring = editor.create(target, 'ring', 0, 1);
-    const circle = editor.create(target, 'circle', 0, 1);
-    const groupId = editor.group(target, [ring._id, circle._id]);
-    const session = TestBed.inject(DrawingSessionService);
-    session.target.set(target);
-    session.selection.set([groupId]);
-    const fixture = TestBed.createComponent(AnnotationInspectorComponent);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    const root: HTMLElement = fixture.nativeElement;
-    const labels = (scope: Element) => [...scope.querySelectorAll(':scope > section > .properties app-number-field .label')].map((e) => e.textContent?.trim());
-    expect(root.querySelector('.section-title')?.textContent).toContain('Transformación');
-    expect(labels(root)).toEqual(expect.arrayContaining(['Escala horizontal', 'Giro']));
-    // Los tiempos del grupo se mueven en la línea de tiempo, no acá.
-    expect(labels(root)).not.toContain('Inicio');
-    expect(root.querySelector('.components > summary')?.textContent).toContain('Componentes (2)');
-    const children = [...root.querySelectorAll('app-annotation-inspector.compact')];
-    expect(children).toHaveLength(2);
-    // Cada componente muestra sólo lo suyo: sin nombre, escala ni transiciones.
-    for (const child of children) {
-      expect(child.querySelector('.text-field')).toBeNull();
-      expect(child.textContent).not.toContain('Transiciones');
-    }
-    // Cambiar el ancho del aro guarda en el anillo, no en el grupo.
-    const ringInspector = children.find((c) => c.textContent?.includes('Ancho del aro'))!;
-    const width = [...ringInspector.querySelectorAll('app-number-field')]
-      .find((e) => e.querySelector('.label')?.textContent?.trim() === 'Ancho del aro')!
-      .querySelector<HTMLInputElement>('input[type=number]')!;
-    width.value = '4'; width.dispatchEvent(new Event('input'));
-    width.dispatchEvent(new Event('change'));
-    fixture.detectChanges();
-    expect(editor.items(target).find((d) => d._id === ring._id)!.options!['width'].value).toBe(4);
-    await TestBed.inject(UndoRedoService).undo();
-    expect(editor.items(target).find((d) => d._id === ring._id)!.options!['width'].value).not.toBe(4);
-    fixture.destroy();
   });
 
   it('inserta puntos en el medio de un tramo (también desde el último) y los quita', () => {
@@ -624,6 +499,11 @@ describe('catálogo de visualizaciones incluidas', () => {
     const presets = TestBed.inject(VisualizationService);
     await presets.builtinsReady;
     expect(['arrow-1', 'arrow-4', 'polygon', 'freehand'].map((id) => presets.drawingToolFor(`builtin|${id}`))).toEqual(['arrow', 'arrow', 'polygon', 'freehand']);
+    // Como la referencia, el rectángulo, la forma 3D, el círculo y el arrastrador también se dibujan con el ratón.
+    expect(['2d-rectangle', '3d-shape', 'circle', 'dragger'].map((id) => presets.drawingToolFor(`builtin|${id}`))).toEqual(['rectangle', 'rectangle', 'circle', 'dragger']);
+    // La imagen nueva pide antes el archivo; las de tamaño propio se insertan.
+    expect(presets.drawingToolFor('builtin|image-new')).toBeNull();
+    expect(presets.drawingToolFor('builtin|circle-radar')).toBeNull();
     // Las que tienen más piezas (enlace con anillos) se insertan y su línea se dibuja arrastrando.
     expect(presets.drawingToolFor('builtin|link-ring-1')).toBeNull();
     expect(presets.drawingToolFor('builtin|ring-1')).toBeNull();
@@ -675,11 +555,14 @@ describe('catálogo de visualizaciones incluidas', () => {
         expect(doc.options!['is3d']?.checked, `${preset.id}:${doc.name}`).toBe(false);
         expect(doc.options!['trackIds']?.values ?? [], `${preset.id}:${doc.name}`).toEqual([]);
       }
-      for (const root of docs.filter((d) => !d.parentId)) {
+      // Lo de arriba va al centro; un grupo estándar no tiene posición propia (como la referencia) y van sus hijos.
+      const standard = new Set(docs.filter((d) => d.type === AnnotationType.Group).map((d) => d._id));
+      for (const root of docs.filter((d) => (!d.parentId && !standard.has(d._id)) || (d.parentId && standard.has(d.parentId)))) {
         if (root.options!['detachTrackPosition']?.checked) continue;
         expect(root.options!['position'].x.value, preset.id).toBeCloseTo(8 / 9);
         expect(root.options!['position'].y.value, preset.id).toBeCloseTo(0.5);
       }
+      for (const id of standard) expect(docs.find((d) => d._id === id)!.options!['position'].x.value, preset.id).toBe(0);
     }
     const ring = presets.insertPreset('builtin|ring-1', target, 1000, 16 / 9, { x: 0.3, y: 0.4 });
     const root = editor.items(target).find((d) => d._id === ring[0])!;

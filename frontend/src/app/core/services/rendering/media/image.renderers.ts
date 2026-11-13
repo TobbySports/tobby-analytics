@@ -427,7 +427,15 @@ export class GroupVideoRenderer extends BaseObjectRenderer<GroupVideoOptions> {
   constructor(context: RenderingContext, rendererId: string, options: GroupVideoOptions, type = VideoComponentType.Group, renderingType = RenderingType.Annotation) {
     super(context, rendererId, options, type, renderingType);
     this._groupOpacity = options.opacity?.value ?? 1;
-    this.setOpacity(this._groupOpacity);
+    this.refreshOpacity();
+  }
+
+  /**
+   * Como la referencia: la opacidad propia del grupo (opción) se multiplica por
+   * la de sus transiciones (aparecer, desaparecer), en lugar de reemplazarla.
+   */
+  override get opacity(): number {
+    return super.opacity * (this.options?.opacity?.value ?? 1);
   }
 
   /** Aplica la opacidad del grupo si cambio en las opciones. */
@@ -435,7 +443,7 @@ export class GroupVideoRenderer extends BaseObjectRenderer<GroupVideoOptions> {
     const opacity = this.options.opacity?.value ?? 1;
     if (opacity !== this._groupOpacity) {
       this._groupOpacity = opacity;
-      this.setOpacity(opacity);
+      this.refreshOpacity();
     }
   }
 }

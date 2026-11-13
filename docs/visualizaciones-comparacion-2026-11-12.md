@@ -251,3 +251,68 @@ Causa de fondo: los dibujos de Tobby eran una aproximación propia, no la geomet
   - El orden de dibujo entre los rectángulos de los equipos (la referencia sube el más chico) no se portó.
   - La miniatura «ID 03» no salió en el script de captura.
   - Con el seguimiento real, `TrackingOverlaySource` debe dar `getTeamBounds` en coordenadas de cancha, `getFieldHeight` (alto relativo) y `getFieldLength` (metros).
+
+## Verificación de funcionamiento contra la referencia: grupo A corregido (2026-11-12)
+
+- **Rastro y trayectoria futura**: se dibuja todo el recorrido del tiempo de la estela (al revés en el rastro) y `tOpacity` esconde lo que no corresponde según dónde está el jugador (`trailProgress`, `visibleFrom`). Se pinta como la mano alzada y la flecha de la trayectoria futura pide `arrowMultiplier ≥ 1`.
+- **Forma que se ajusta al texto** (`fitParentBounds`): con la opción, la forma plana de la que cuelga el texto estira su contenedor para abarcarlo, sin achicarse, con un 5 % de margen y corrida según su anclaje (`ShapePlanarRenderer.fitToContent`). Se recalcula al armar el texto y al cambiar de padre o de opción.
+- **Lupa**: el shader de la referencia. Toma ±`zoom` (el doble de área que antes), tiene un borde centrado en el radio con `pow(…, 10)` y una sombra corrida 0,01 fija (en la referencia no se puede editar).
+- **Formas planas**:
+  - Vértices de la referencia: `0,5·sen` y `0,5·cos`; el triángulo empieza en 0 y el hexágono en 90°, con las puntas a los costados.
+  - Redondeo de esquinas `min(0,5; radio × 0,5 / ancho)`.
+  - La forma se centra por su caja.
+- **Mano alzada**: tramos cuadráticos entre puntos medios con el control en el medio de la curva, como `adaptive-quadratic-curve` en la referencia (`smoothFreehand`).
+- **Radar con tamaño de equipo**: en la app funciona como la referencia (el radar toma las anotaciones 3D en «radar-only»). La miniatura, en 2D y sin cancha, muestra sólo el radar.
+- **Se dibujan con el ratón**, como en la referencia: Rectángulo 2D, Forma 3D (forma plana sin tamaño), Círculo (sin radio) y Arrastrador (sin puntos). Antes se insertaban con tamaño 0 y no se veían. Nueva imagen sigue pidiendo primero el archivo.
+- **Miniaturas**: tamaño de muestra para rectángulos y círculos; sólo se inclina como la cancha lo que es 3D y fijo en ella (la lupa vuelve a ser redonda).
+- **Verificado en la app compilada** (`main-WOMU373K.js`): las miniaturas, y el rectángulo, el círculo y la mano alzada dibujados con el ratón sobre el video. Pasan 569 pruebas.
+- **Quedan** los grupos B (ajustes editables) y C (transiciones) de la lista, y lo que espera al seguimiento.
+
+## Segunda verificación de funcionamiento: 6 diferencias corregidas (2026-11-13)
+
+1. **Líneas de varios puntos y polígono por tramos**, como la referencia: cada lado tiene su curva, su inicio oscuro, sus extremos desvanecidos, guiones (con su largo por vértice: `segmentLength`, `segmentDashEnd`), punta y sombra. La mano alzada y las estelas siguen siendo una sola curva.
+2. **Arrastrador**:
+   - La zona va alrededor de la posición de la pieza y mide `0,03 × sf` del ancho por `0,08 × sf × proporción` del alto; la copia mide `×4,2` y `×2`.
+   - El color del césped sale de 64 cajas por luminancia, tono y luminosidad, y se toma la más llena (como `colorgram` en la referencia).
+   - En el origen, el jugador se tapa con el color del césped y queda `sourceOpacity` de él.
+   - El césped se vuelve a medir si cambia la posición o la escala.
+   - No se copió el error de la referencia que usa la X del inicio como Y durante la transición.
+3. **Unidades en los textos**: los `default-` usan las unidades elegidas en los ajustes (`getUnits`), tanto en pantalla como al exportar.
+4. **Opacidad del grupo**: la opción se multiplica por la opacidad de las transiciones (`refreshOpacity`).
+5. **Línea 3D**: la altura del arco y el grosor se multiplican por la proporción de la cancha (1 sin calibración), y la sombra se corre 0,0025 en unidades de cancha.
+6. **Textos sin datos** como la referencia: «Name», «Title», «Notes», «Tags», y «0.0» en velocidad y distancia.
+
+Verificado en la app compilada (`main-TIS74XOC.js`). Pasan 572 pruebas.
+
+## Panel «Configuración de Elemento» (2026-11-13)
+
+Reemplaza al inspector anterior («Propiedades del dibujo»). Las definiciones
+se importan de la referencia con `tools/import-metrica-element-settings.cjs`
+(20 tipos, mismas pestañas, secciones, controles, rangos, unidades y
+etiquetas en español) y el comportamiento de cada control está en
+`element-settings.rules.ts` (todas las reglas de la referencia, una prueba
+verifica que no falte ninguna).
+
+- Pestañas ★ (favoritos), Todo, Editar, Componentes, Tracking, Efectos; con
+  componentes, «Componentes» muestra la sección de cada uno.
+- Secciones con color (verde sin componentes, violeta con componentes,
+  turquesa grupo enlazado/estándar), check que habilita sus controles,
+  ayuda con enlaces, botón «Ajustes...» y menú (⋮ o clic derecho):
+  Reiniciar (valores originales), Añadir/Eliminar de Favoritos y lo propio
+  (bloquear en canvas, convertir grupo, ajustar tamaño, insertar variables).
+- Unidades como la referencia: pt, %, °, s. Rotación 2D/3D según el dibujo.
+- Variables de texto: una sección por variable que reescribe el texto.
+- Efectos: catálogo de transiciones por tipo y editor de cada una
+  (duración; en bucle periodo, amplitud y desplazamiento; posición,
+  rotación, escala, halo, anillo, contorno, cámara y destello).
+- Favoritos de las visualizaciones del catálogo se copian al insertarlas;
+  los grupos simples se insertan como grupos estándar.
+- Arreglos de efectos: bucle con desplazamiento ± amplitud (los giros iban
+  ~6× más rápidos), ancho de anillo y fundido de halo con su intensidad,
+  contorno de forma y posición de cámara del radar (no existían), giro en
+  bucle con vueltas no enteras va y vuelve.
+- 9 destellos nuevos con arte propio (`tools/make-visualization-images.py`).
+- Agregar/quitar puntos pasó al menú de la lista «Dibujos» (› Puntos).
+
+Pendiente (necesita calibración o tracking): perspectiva 3D, jugadores,
+superficies, medidas de equipo y ajustes de tracking de campo.

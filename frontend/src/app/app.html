@@ -85,9 +85,9 @@
             <app-annotation-list />
           }
         </ng-template>
-        <ng-template appLayoutPanel="inspector" panelTitle="Propiedades del dibujo">
+        <ng-template appLayoutPanel="inspector" panelTitle="Configuración de Elementos">
           @defer (on immediate) {
-            <app-annotation-inspector />
+            <app-element-settings layoutPanelId="inspector" />
           }
         </ng-template>
         <ng-template appLayoutPanel="presets" panelTitle="Visualizaciones">

@@ -184,6 +184,7 @@ export function replaceTextVariables(text: string, source: TextVariableSource, v
   return output;
 }
 
+/** Sin datos se muestran los mismos textos que la referencia («Name», «Title», «Notes», «Tags»). */
 function valueOf(v: TextVariable, s: TextVariableSource): string {
   switch (v.type) {
     case TextVariableType.Timer: {
@@ -191,19 +192,20 @@ function valueOf(v: TextVariable, s: TextVariableSource): string {
       return formatTimer(Math.max(0, seconds) + v.startOffsetSeconds, v.decimals);
     }
     case TextVariableType.Title:
-      return s.title ?? 'Título';
+      return s.title ?? 'Title';
     case TextVariableType.Notes:
-      return s.notes ?? 'Notas';
+      return s.notes ?? 'Notes';
     case TextVariableType.Tags:
-      return s.tags ? s.tags.join(', ') : 'Etiquetas';
+      return s.tags ? s.tags.join(', ') : 'Tags';
     case TextVariableType.Name:
-      return s.name?.(v.trackId) ?? 'Nombre';
+      return s.name?.(v.trackId) ?? 'Name';
     case TextVariableType.Speed: {
       const unit = (v.useDefault ? (s.speedUnit ?? v.unit) : v.unit) as SpeedType;
       const label = SpeedLabels[unit];
       const ms = s.speed?.(v.trackId) ?? null;
       if (ms === null) {
-        return `${(0).toFixed(v.decimals)} ${label}`;
+        // Sin datos la referencia muestra siempre «0.0».
+        return `0.0 ${label}`;
       }
       const kmh = ms * MsToKmhFactor;
       return `${(unit === SpeedType.Kmh ? kmh : kmh * KmhToMphFactor).toFixed(v.decimals)} ${label}`;
@@ -212,7 +214,8 @@ function valueOf(v: TextVariable, s: TextVariableSource): string {
     case TextVariableType.DistanceCovered: {
       const unit = (v.useDefault ? (s.distanceUnit ?? v.unit) : v.unit) as DistanceType;
       const meters = v.type === TextVariableType.Distance ? (s.distance?.(v.trackId, v.toTrackId) ?? null) : (s.distanceCovered?.(v.trackId) ?? null);
-      return formatDistance(meters, unit, v.decimals);
+      // Sin datos la referencia muestra siempre «0.0».
+      return meters === null ? `0.0 ${DistanceLabels[unit]}` : formatDistance(meters, unit, v.decimals);
     }
     case TextVariableType.Dimension: {
       const meters = s.teamDimension?.(v.team!, v.dimension!) ?? null;

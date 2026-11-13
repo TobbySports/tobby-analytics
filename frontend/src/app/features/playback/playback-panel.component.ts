@@ -551,12 +551,18 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
           this.showcase.track(document._id);
         }
       },
+      duplicateAnnotation: (id, dx, dy) => {
+        const target = this._workspaceTimeline();
+        // Como la referencia, la selección sigue en el original.
+        if (target) this.editor.duplicateAt(target, [id], dx, dy);
+      },
       onPolygonChange: (points) => this.session.polygonPoints.set(points),
       onDrawingFinished: () => {
         this.session.tool.set(null);
         this.session.presetDrawing.set(null);
       },
       resolveFileUrl: (path) => this._sources.getFileUrl(path),
+      getUnits: () => ({ speedUnit: this._canvasOptions.speedUnit(), distanceUnit: this._canvasOptions.distanceUnit() }),
     });
     const size = stage.getBoundingClientRect();
     canvas.width = Math.max(1, Math.round(size.width));

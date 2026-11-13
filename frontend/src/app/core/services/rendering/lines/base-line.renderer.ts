@@ -52,6 +52,8 @@ export const DashGap = 0.0075;
 const ChevronLength = 0.025;
 /** Corrimiento de la sombra en pixeles. */
 const ShadowOffsetPixels = 3;
+/** Corrimiento de la sombra en 3D, en unidades de la cancha. */
+const ShadowOffset3d = 0.0025;
 /** Unidad del anclaje a lo ancho (la referencia: 0,01 por unidad de ancho). */
 const LineAnchorUnit = 0.01;
 
@@ -143,7 +145,21 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
   }
 
   protected get segmentSettings(): SegmentSettings {
-    return { curvature: this.options.curvature?.value ?? 0, height: this.options.height?.value ?? 0, heightCenter: this.options.heightCenter?.value ?? 0, is3d: this.is3d };
+    return { curvature: this.options.curvature?.value ?? 0, height: this.options.height?.value ?? 0, heightCenter: this.options.heightCenter?.value ?? 0, is3d: this.is3d, fieldAspectRatio: this.fieldAspectRatio };
+  }
+
+  /**
+   * Proporción de la cancha calibrada (largo / ancho), como la referencia: en 3D
+   * multiplica la altura del arco y el grosor. Sin cancha vale 1.
+   */
+  protected get fieldAspectRatio(): number {
+    const height = this.context.trackingSource?.getFieldHeight?.(this.mediaId) ?? null;
+    return this.is3d && height ? 1 / height : 1;
+  }
+
+  /** Corrimiento de la sombra: 3 píxeles en 2D y 0,0025 de la cancha en 3D (como la referencia). */
+  private get _shadowOffset(): number {
+    return this.is3d ? ShadowOffset3d : (ShadowOffsetPixels / Math.max(1, this.renderEngine.getWidth())) * this.renderEngine.getAspectRatio();
   }
 
   protected get isClosed(): boolean {
@@ -284,13 +300,64 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
     return [from, to];
   }
 
+  /**
+   * Como la referencia, una linea de varios puntos (y el poligono) se dibuja
+   * tramo por tramo: cada lado tiene su propio inicio oscuro, desvanecido,
+   * guiones, flecha y sombra. La mano alzada y las estelas son una sola curva.
+   */
+  protected get drawsBySegment(): boolean {
+    return true;
+  }
+
+  /** Tramos de la linea: cada par de puntos seguidos (y el cierre si es cerrada). */
+  private _segments(points: Vec3[]): [Vec3, Vec3][] {
+    const segments: [Vec3, Vec3][] = [];
+    for (let i = 0; i < points.length - 1; i++) segments.push([points[i], points[i + 1]]);
+    if (this.isClosed && points.length > 2) segments.push([points[points.length - 1], points[0]]);
+    return segments;
+  }
+
+  private _rebuildBySegment(points: Vec3[]): void {
+    const [from, to] = this._visibleRange();
+    const thickness = this.is3d && !this.options.isPlanar.checked ? LineUnitThickness * this.fieldAspectRatio * this.options.thicknessMultiplier.value : 0;
+    const offset = this._shadowOffset;
+    const lines: RibbonData[] = [];
+    const shadows: RibbonData[] = [];
+    for (const [a, b] of this._segments(points)) {
+      // Cada tramo se dibuja (y se borra) de a poco por su cuenta, como la referencia.
+      const path = slicePath(this.buildPath([a, b]), from, to);
+      lines.push(withSegmentData(this._buildLine(path, thickness, false, to)));
+      if (this.hasShadow) {
+        const shadowPath = slicePath(buildShadowPath([a, b], this.segmentSettings, offset, false), from, to);
+        shadows.push(withSegmentData(this._buildLine(shadowPath, 0, false, to)));
+      }
+    }
+    const line = mergeSegments(lines);
+    toBufferGeometry(line, this.lineMesh.geometry);
+    this.lineMesh.visible = line.positions.length > 0;
+    if (this.hasShadow) {
+      const shadow = mergeSegments(shadows);
+      toBufferGeometry(shadow, this.shadowMesh.geometry);
+      this.shadowMesh.visible = shadow.positions.length > 0;
+    } else {
+      this.shadowMesh.visible = false;
+    }
+  }
+
   private _rebuild(): void {
     const points = this.getPoints();
     this._path = this.buildPath(points);
+    if (this.drawsBySegment && (points.length > 2 || (this.isClosed && points.length > 2))) {
+      this._rebuildBySegment(points);
+      this._rebuildFill(points);
+      const anchor = this.options.anchorPointVisualization;
+      this.updateAnchorPoint(anchor.x.value, anchor.y.value, anchor.z.value);
+      return;
+    }
     const [from, to] = this._visibleRange();
     const closed = this.isClosed && from <= 0 && to >= 1;
     const visible = slicePath(this._path, from, to);
-    const thickness = this.is3d && !this.options.isPlanar.checked ? LineUnitThickness * this.options.thicknessMultiplier.value : 0;
+    const thickness = this.is3d && !this.options.isPlanar.checked ? LineUnitThickness * this.fieldAspectRatio * this.options.thicknessMultiplier.value : 0;
     const line = this._buildLine(visible, thickness, closed, to);
     toBufferGeometry(line.data, this.lineMesh.geometry);
     this.lineMaterial.update({ lineLength: Math.max(line.data.length, 1e-6), dashEnd: line.dashEnd });
@@ -298,7 +365,7 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
 
     if (this.hasShadow && points.length >= 2) {
       // Sombra: la misma forma, plana y corrida unos pixeles (sobre el suelo si tiene altura).
-      const offset = (ShadowOffsetPixels / Math.max(1, this.renderEngine.getWidth())) * this.renderEngine.getAspectRatio();
+      const offset = this._shadowOffset;
       const shadowPath = slicePath(buildShadowPath(points, this.segmentSettings, offset, this.isClosed), from, to);
       const shadow = this._buildLine(shadowPath, 0, closed, to);
       toBufferGeometry(shadow.data, this.shadowMesh.geometry);
@@ -374,4 +441,22 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
     geometry.computeBoundingBox();
     this.fillMesh.visible = true;
   }
+}
+
+/** Marca cada vertice del tramo con su largo y donde empieza su punta. */
+function withSegmentData(line: { data: RibbonData; dashEnd: number }): RibbonData {
+  const count = line.data.positions.length / 3;
+  return {
+    ...line.data,
+    segmentLengths: new Array(count).fill(Math.max(line.data.length, 1e-6)),
+    segmentDashEnds: new Array(count).fill(line.dashEnd),
+  };
+}
+
+/** Une los tramos en una geometria, con el largo de cada uno por vertice. */
+function mergeSegments(parts: readonly RibbonData[]): RibbonData {
+  const merged = mergeRibbons(parts);
+  merged.segmentLengths = parts.flatMap((p) => p.segmentLengths ?? []);
+  merged.segmentDashEnds = parts.flatMap((p) => p.segmentDashEnds ?? []);
+  return merged;
 }

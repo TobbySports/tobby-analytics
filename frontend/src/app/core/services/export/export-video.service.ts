@@ -203,6 +203,7 @@ export class ExportVideoService {
       for (const item of plan.items) {
         const workspaceTimeline = { workspace: item.workspace as WorkspaceInfo, timeline: item.timeline };
         await renderTimelineFrames({
+          getUnits: () => ({ speedUnit: this._canvas.speedUnit(), distanceUnit: this._canvas.distanceUnit() }),
           workspaceTimeline,
           annotations: this._editor.items(workspaceTimeline),
           pauses: item.pauses ?? [],

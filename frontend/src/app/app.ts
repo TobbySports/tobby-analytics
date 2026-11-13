@@ -19,7 +19,7 @@ import { GeneralShortcutAction } from './core/models/shortcuts/shortcut-actions.
 import { Scope } from './core/models/shortcuts/shortcut.model';
 import { CodingPadComponent } from './features/coding-pad/coding-pad.component';
 import { PlaybackPanelComponent } from './features/playback/playback-panel.component';
-import { AnnotationInspectorComponent } from './features/playback/annotation-inspector.component';
+import { ElementSettingsComponent } from './features/playback/element-settings/element-settings.component';
 import { AnnotationListComponent } from './features/playback/annotation-list.component';
 import { CanvasOptionsComponent } from './features/playback/canvas-options.component';
 import { VisualizationPanelComponent } from './features/visualizations/visualization-panel.component';
@@ -43,7 +43,7 @@ import { VideoExtensions } from './core/constants/app.constants';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 
-@Component({ imports: [FormsModule, PlaybackPanelComponent, CodingPadComponent, FlexibleLayoutComponent, LayoutPanelDirective, AnnotationListComponent, AnnotationInspectorComponent, VisualizationPanelComponent, CanvasOptionsComponent, ExportPanelComponent, CapturePanelComponent, CommunicationPanelComponent, BlockingPopupComponent, ContextMenuComponent, NotificationsCenterComponent, StatusBarComponent, CodingEventsTableComponent, TimelinePanelComponent, OrganizerPanelComponent], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
+@Component({ imports: [FormsModule, PlaybackPanelComponent, CodingPadComponent, FlexibleLayoutComponent, LayoutPanelDirective, AnnotationListComponent, ElementSettingsComponent, VisualizationPanelComponent, CanvasOptionsComponent, ExportPanelComponent, CapturePanelComponent, CommunicationPanelComponent, BlockingPopupComponent, ContextMenuComponent, NotificationsCenterComponent, StatusBarComponent, CodingEventsTableComponent, TimelinePanelComponent, OrganizerPanelComponent], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
 export class App implements OnInit, OnDestroy {
   protected readonly formatTime = (ms: number) => formatSequenceTime(ms, 2);
   protected readonly coding = inject(CodingService);

@@ -9,6 +9,8 @@ import type { WorkspaceTimeline } from './organizer/organizer-bridges';
 import { AnnotationEditorService, DrawingTool, DrawingToolNames } from './rendering/annotation-editor.service';
 import { BuiltinInsertDurationMs, BuiltinPresetItem, BuiltinVisualization, loadBuiltinVisualizations } from './visualization-catalog';
 import { createGroupVideoAnnotationOptions } from '../factories/rendering/group-options.factory';
+import { createAnnotationBaseRendererOptions } from '../factories/rendering/annotation-base-options.factory';
+import { AnnotationType } from '../models/rendering/annotation-type.model';
 import { createCircleOptions, createHaloOptions, createPolygonOptions, createRadarOptions, createRingAnnotationOptions, createShape3dOptions, createShapePlanarAnnotationOptions, createSurfaceOptions } from '../factories/rendering/shape-options.factory';
 import { createFreehandOptions, createFutureTrailOptions, createLineOptions, createTraceOptions } from '../factories/rendering/line-options.factory';
 import { createTextAnnotationOptions } from '../factories/rendering/text-options.factory';
@@ -48,6 +50,10 @@ export interface VisualizationPresetItem {
   duration: number;
   order: number;
   options: Record<string, any>;
+  /** Ajustes marcados con ★ (se copian al insertar, como la referencia). */
+  favoriteOptionIds?: string[];
+  /** Agrupación simple ('group') o dibujo ('video'). */
+  itemType?: 'video' | 'group';
 }
 
 export interface VisualizationPreset {
@@ -66,6 +72,7 @@ export interface VisualizationCustomGroup {
 /** Arma las opciones completas de cada tipo a partir de las de un preset (los valores del preset pisan los por defecto). */
 type OptionsFactory = (payload: Record<string, any>) => Record<string, any>;
 const BuiltinFactories: Partial<Record<string, OptionsFactory>> = {
+  [VideoComponentType.Sprite]: (p) => ({ ...createAnnotationBaseRendererOptions(), sprite: { path: '' }, color: { color: '#ffffff' }, sizeAll: { value: 0.2 }, orientation: { selected: 'front' }, ...p }),
   [VideoComponentType.Group]: (p) => createGroupVideoAnnotationOptions(p),
   [VideoComponentType.Ring]: (p) => createRingAnnotationOptions(p, null, null, null, null),
   [VideoComponentType.Halo]: (p) => createHaloOptions(p, null, null, null, null),
@@ -108,7 +115,10 @@ export function builtinItemOptions(item: BuiltinPresetItem, parent: BuiltinPrese
   if (options['is3d']?.checked && options['is3dLocked']?.checked && !hasCalibration && !forThumbnail) return null;
   if (!options['is3dLocked']?.checked && item.options['is3d'] === undefined) options['is3d'] = { checked: hasCalibration };
   if (options['is3d']?.checked && !hasCalibration) options['is3d'] = { checked: false };
-  if (!options['detachTrackPosition']?.checked && (!parent || parent.itemType === 'group')) {
+  if (item.itemType === 'group') {
+    // Grupo estándar (como la referencia): no tiene transformación propia, sus hijos se ubican solos.
+    options['position'] = { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } };
+  } else if (!options['detachTrackPosition']?.checked && (!parent || parent.itemType === 'group')) {
     const p = options['position'] ?? { z: { value: 0 } };
     options['position'] = { ...p, x: { value: center.x }, y: { value: center.y }, z: p.z ?? { value: 0 } };
   }
@@ -126,8 +136,16 @@ export interface ChosenImage {
 /** Marca de la referencia para «hay que elegir la imagen al insertar». */
 const ImageRequired = '*image required*';
 
+/**
+ * Opciones por defecto de un tipo (para «Restablecer» los dibujos guardados
+ * antes de tener sus valores originales).
+ */
+export function defaultItemOptions(innerType: VideoComponentType): Record<string, any> | null {
+  return BuiltinFactories[innerType]?.({}) ?? null;
+}
+
 /** Pone la imagen elegida y adapta el alto (o el ancho) a su proporción, como la referencia. */
-function applyChosenImage(options: Record<string, any>, image: ChosenImage): void {
+export function applyChosenImage(options: Record<string, any>, image: ChosenImage): void {
   options['image'] = { ...(options['image'] ?? {}), path: image.path };
   options['imageSize'] = { x: { value: image.width || 1 }, y: { value: image.height || 1 } };
   const aspect = (image.width || 1) / (image.height || 1);
@@ -165,6 +183,44 @@ export class VisualizationService {
   });
 
   /** Un preset propio o incluido. */
+  /**
+   * Como la referencia (getRootPresetId): la visualización de la que salió el
+   * dibujo, si lo insertado sigue teniendo las mismas piezas; si no, `null`.
+   */
+  rootPresetId(items: readonly AnnotationDocument[], id: string): string | null {
+    const byId = new Map(items.map((item) => [item._id, item]));
+    let root = byId.get(id);
+    const visited = new Set<string>();
+    while (root?.parentId && byId.has(root.parentId) && !visited.has(root._id)) {
+      visited.add(root._id);
+      root = byId.get(root.parentId);
+    }
+    if (!root?.presetId) return null;
+    const preset = this.find(root.presetId);
+    if (!preset) return null;
+    const hierarchy = [root];
+    for (let i = 0; i < hierarchy.length; i++) hierarchy.push(...items.filter((item) => item.parentId === hierarchy[i]._id));
+    const inserted = hierarchy.map((item) => item.presetAnnotationId ?? '').sort();
+    const keys = preset.items.map((item) => item.key).sort();
+    return inserted.length === keys.length && inserted.every((key, i) => key === keys[i]) ? preset.id : null;
+  }
+
+  /** Ajustes ★ de un dibujo: los de su visualización si los tiene (compartidos por todas sus copias), si no los propios. */
+  favoritesOf(items: readonly AnnotationDocument[], item: AnnotationDocument): readonly string[] {
+    const presetId = item.presetAnnotationId ? this.rootPresetId(items, item._id) : null;
+    const shared = presetId ? this._data()?.presetsFavoriteOptionIds?.get(presetId)?.get(item.presetAnnotationId!) : undefined;
+    return shared ?? item.favoriteOptionIds ?? [];
+  }
+
+  /** Guarda los ★ de una pieza de una visualización: valen para todas sus copias y las que se inserten después. */
+  updatePresetFavorites(presetId: string, presetAnnotationId: string, favoriteOptionIds: readonly string[]): void {
+    const all = new Map(this._data()?.presetsFavoriteOptionIds ?? []);
+    const pieces = new Map(all.get(presetId) ?? []);
+    pieces.set(presetAnnotationId, [...favoriteOptionIds]);
+    all.set(presetId, pieces);
+    this._update({ presetsFavoriteOptionIds: all });
+  }
+
   find(id: string): VisualizationPreset | BuiltinVisualization | null {
     return this.presets().find((p) => p.id === id) ?? this._builtins().find((p) => p.id === id) ?? null;
   }
@@ -213,6 +269,8 @@ export class VisualizationService {
           duration: Math.max(1, item.endTime - item.startTime),
           order: item.order,
           options,
+          favoriteOptionIds: [...(item.favoriteOptionIds ?? [])],
+          itemType: item.type === AnnotationType.Group ? 'group' : 'video',
         };
       }),
     };
@@ -310,12 +368,16 @@ export class VisualizationService {
           options[key] = { ...p, x: { value: p.x.value + shift.x }, y: { value: p.y.value + shift.y }, z: p.z ?? { value: 0 } };
         }
       }
-      return {
+      const document = {
         ...base,
         _id: id,
+        type: item.itemType === 'group' ? AnnotationType.Group : AnnotationType.Video,
         name: item.name,
         innerType: item.innerType,
         parentId,
+        presetId: preset.id,
+        presetAnnotationId: item.key,
+        favoriteOptionIds: [...(item.favoriteOptionIds ?? [])],
         startTime,
         endTime: startTime + item.duration,
         order: order + i,
@@ -332,6 +394,9 @@ export class VisualizationService {
           endTime: startTime + item.duration,
         },
       } as AnnotationDocument;
+      // Como la referencia: los valores con que se creó, para «Restablecer».
+      document.originalOptions = structuredClone(document.options);
+      return document;
     });
   }
 
@@ -377,9 +442,14 @@ export class VisualizationService {
       documents.push({
         ...base,
         _id: id,
+        // Como la referencia: las agrupaciones simples son grupos estándar (no mueven a sus hijos).
+        type: item.itemType === 'group' ? AnnotationType.Group : AnnotationType.Video,
         name: item.name,
         innerType: item.innerType,
         parentId,
+        presetId: preset.id,
+        presetAnnotationId: item.key,
+        favoriteOptionIds: [...item.favoriteOptionIds],
         startTime,
         endTime,
         order: order + item.order,
@@ -410,6 +480,7 @@ export class VisualizationService {
       const rootOptions = docByKey.get(root.key)!.options!;
       for (const key of ['is3d', 'isChromaKey', 'isTracking']) doc.options![key] = { ...(doc.options![key] ?? {}), checked: !!rootOptions[key]?.checked };
     }
+    for (const doc of documents) doc.originalOptions = structuredClone(doc.options);
     return documents;
   }
 
@@ -441,6 +512,17 @@ export class VisualizationService {
           return points.length < 3 ? 'polygon' : null;
         case VideoComponentType.Freehand:
           return points.length < 2 ? 'freehand' : null;
+        // Rectángulo y forma 3D sin tamaño se dibujan arrastrando (la imagen nueva pide antes el archivo).
+        case VideoComponentType.ShapePlanar:
+          return !item.options['size']?.x?.value && !item.options['size']?.y?.value && item.options['image']?.path !== ImageRequired ? 'rectangle' : null;
+        case VideoComponentType.Circle:
+          return !item.options['radius']?.x?.value && !item.options['radius']?.y?.value ? 'circle' : null;
+        // El arrastrador se dibuja desde el jugador hasta donde se lo lleva.
+        case VideoComponentType.Dragger: {
+          const a = item.options['startPoint'];
+          const b = item.options['endPoint'];
+          return a?.x?.value === b?.x?.value && a?.y?.value === b?.y?.value ? 'dragger' : null;
+        }
         default:
           return null;
       }
@@ -533,7 +615,7 @@ export class VisualizationService {
 }
 
 /** Ancho y alto de una imagen del disco (1 × 1 si no se puede leer). */
-function imageDimensions(path: string): Promise<{ width: number; height: number }> {
+export function imageDimensions(path: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => resolve({ width: img.naturalWidth || 1, height: img.naturalHeight || 1 });

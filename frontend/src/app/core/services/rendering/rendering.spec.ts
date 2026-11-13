@@ -1,7 +1,7 @@
-import { createLineOptions } from '../../factories/rendering/line-options.factory';
+import { createFreehandOptions, createLineOptions } from '../../factories/rendering/line-options.factory';
 import { shapeFromGesture } from './drawing-gesture';
 import { AnnotationDatabase } from '../database/annotation-database';
-import { createCircleOptions, createPolygonOptions, createRingAnnotationOptions } from '../../factories/rendering/shape-options.factory';
+import { createCircleOptions, createPolygonOptions, createRingAnnotationOptions, createShapePlanarAnnotationOptions } from '../../factories/rendering/shape-options.factory';
 import { createGroupVideoAnnotationOptions } from '../../factories/rendering/group-options.factory';
 import { describe, expect, it, vi } from 'vitest';
 import { BehaviorSubject } from 'rxjs';
@@ -12,6 +12,7 @@ import { createVideoOptions } from '../../factories/rendering/slide-options.fact
 import { MediaType } from '../../models/database/media.model';
 import { TimelineType } from '../../models/database/timeline.model';
 import { VideoComponentType } from '../../models/rendering/video-component-type.model';
+import { AnnotationType } from '../../models/rendering/annotation-type.model';
 import { MediaDataPlayerService } from '../media-data-player.service';
 import { PlaybackKind } from '../organizer/organizer-bridges';
 import { Playback } from '../playback/playback.class';
@@ -19,7 +20,7 @@ import { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.cla
 import { BaseObjectRenderer, RendererState, RenderingContext } from './base-object.renderer';
 import { computeCamera2dFrustum, computeCanvasZoom, fitBoxZoom, fitMediaInCanvas, screenToWorld, zoomAroundPoint } from './camera.utils';
 import { VideoRenderer } from './media/video.renderer';
-import { connectPlaybackToEngine, PlaybackCanvasController } from './playback-canvas.controller';
+import { connectPlaybackToEngine, PlaybackCanvasController, resizeByCorner } from './playback-canvas.controller';
 import { compareRenderObjects, computeRenderOrder, needsNewScene } from './render-order.utils';
 import { GpuRenderer, RenderEngine } from './render-engine';
 import { RendererUserData, RenderingCanvasType, RenderingType } from './rendering.model';
@@ -518,6 +519,49 @@ describe('conexion con el reproductor', () => {
     controller.tearDown();
   });
 
+  it('como la referencia: Ctrl/Cmd toma la pieza (y se mueve en el espacio de su grupo); un grupo estándar no se toma entero', () => {
+    const { controller, save, emit } = canvasFor();
+    const group = doc('annotation|g', VideoComponentType.Group, createGroupVideoAnnotationOptions({ position: { x: { value: 0.5 }, y: { value: 0 }, z: { value: 0 } }, scale: { x: { value: 2 }, y: { value: 2 }, z: { value: 1 } }, endTime: 5000 }, null, 'annotation|g', 'db', null));
+    const child = doc('annotation|c', VideoComponentType.Circle, createCircleOptions({ radius: { x: { value: 0.1 }, y: { value: 0.1 } } }), group._id);
+    const standard = doc('annotation|s', VideoComponentType.Group, createGroupVideoAnnotationOptions({ position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } }, endTime: 5000 }, null, 'annotation|s', 'db', null));
+    standard.type = AnnotationType.Group;
+    const piece = doc('annotation|p', VideoComponentType.Circle, createCircleOptions({ radius: { x: { value: 0.1 }, y: { value: 0.1 } } }), standard._id);
+    controller.setAnnotations([group, child, standard, piece]);
+    expect(controller.selectionTarget(child._id, false)).toBe(group._id);
+    expect(controller.selectionTarget(child._id, true)).toBe(child._id);
+    expect(controller.selectionTarget(piece._id, false)).toBe(piece._id);
+    // Con Ctrl se arrastra la pieza: el desplazamiento se lleva a la escala de su grupo (× 2 → la mitad).
+    const ctrl = (kind: string, delta: { x: number; y: number }) => (controller.input as any).events.next({ kind, hit: { rendererId: child._id }, delta, world: delta, additive: false, inner: true, originalEvent: new MouseEvent('pointermove', { ctrlKey: true }) });
+    const x0 = child.options!['position'].x.value;
+    ctrl('dragstart', { x: 0, y: 0 });
+    ctrl('drag', { x: 0.2, y: 0 });
+    ctrl('dragend', { x: 0.2, y: 0 });
+    expect(save.mock.calls[0][0]._id).toBe(child._id);
+    expect(save.mock.calls[0][0].options.position.x.value).toBeCloseTo(x0 + 0.1);
+    // La pieza de un grupo estándar se mueve sola.
+    emit('dragstart', { x: 0, y: 0 }, { rendererId: piece._id });
+    emit('dragend', { x: 0.1, y: 0 }, { rendererId: piece._id }, { x: 0.1, y: 0 });
+    expect(save.mock.calls[1][0]._id).toBe(piece._id);
+    controller.tearDown();
+  });
+
+  it('como la referencia: Alt + arrastrar deja el original quieto y copia donde se suelta', () => {
+    const duplicate = vi.fn();
+    const { controller, save } = canvasFor({ duplicateAnnotation: duplicate });
+    const item = doc('annotation|a', VideoComponentType.Circle, createCircleOptions({ radius: { x: { value: 0.1 }, y: { value: 0.1 } } }));
+    controller.setAnnotations([item]);
+    const renderer = controller.engine.getRendererObject(item._id) as BaseObjectRenderer;
+    const alt = (kind: string, delta: { x: number; y: number }) => (controller.input as any).events.next({ kind, hit: { rendererId: item._id }, delta, world: delta, additive: false, originalEvent: new MouseEvent('pointermove', { altKey: true }) });
+    const x0 = renderer.rootGroupObject.position.x;
+    alt('dragstart', { x: 0, y: 0 });
+    alt('drag', { x: 0.3, y: 0.1 });
+    expect(renderer.rootGroupObject.position.x).toBeCloseTo(x0);
+    alt('dragend', { x: 0.3, y: 0.1 });
+    expect(save).not.toHaveBeenCalled();
+    expect(duplicate).toHaveBeenCalledWith(item._id, 0.3, 0.1);
+    controller.tearDown();
+  });
+
   it('un dibujo bloqueado no se arrastra', () => {
     const { controller, save, emit } = canvasFor();
     const item = doc('annotation|l', VideoComponentType.Circle, createCircleOptions({ radius: { x: { value: 0.1 }, y: { value: 0.1 } }, isLocked: { checked: true } }));
@@ -577,7 +621,7 @@ describe('conexion con el reproductor', () => {
     controller.tearDown();
   });
 
-  it('redimensiona una lupa desde sus esquinas, previsualiza, cancela y guarda una vez al soltar', () => {
+  it('como la referencia, las esquinas de la lupa cambian su escala desde la esquina opuesta; previsualiza, cancela y guarda una vez', () => {
     const id = 'annotation|resizable-magnifier';
     const item = doc(id, VideoComponentType.Magnifier, createMagnifierOptions({ radius: { value: 0.4 } }, null, id, 'db', null));
     const { controller, save, emit } = canvasFor();
@@ -589,17 +633,55 @@ describe('conexion con el reproductor', () => {
     expect(renderer.rootGroupObject.children.some(child => child.name.startsWith('resize-outline'))).toBe(true);
     const handle = handles.find(child => child.userData['annotationResizeCorner'].x === 1 && child.userData['annotationResizeCorner'].y === 1)!;
     const hit = { rendererId: id, object: handle };
+    const options = () => renderer.getOptions() as any;
+    const x0 = options().position.x.value;
     emit('dragstart', { x: 0, y: 0 }, hit);
     emit('drag', { x: 0.1, y: 0.1 }, hit, { x: 0.1, y: 0.1 });
     expect(save).not.toHaveBeenCalled();
-    expect((renderer.getOptions() as any).radius.value).toBeCloseTo(0.6);
+    // La lupa mide 0,4: la esquina se aleja 0,1 → escala 1,25 (el radio no cambia).
+    expect(options().scale.x.value).toBeCloseTo(1.25);
+    expect(options().scale.y.value).toBeCloseTo(1.25);
+    expect(options().radius.value).toBeCloseTo(0.4);
+    // La esquina opuesta queda quieta: el centro se corre la mitad.
+    expect(options().position.x.value).toBeCloseTo(x0 + 0.05);
     emit('cancel', { x: 0.1, y: 0.1 }, hit, { x: 0.1, y: 0.1 });
-    expect((renderer.getOptions() as any).radius.value).toBeCloseTo(0.4);
+    expect(options().scale.x.value).toBeCloseTo(1);
     emit('dragstart', { x: 0, y: 0 }, hit);
     emit('drag', { x: 0.1, y: 0.1 }, hit, { x: 0.1, y: 0.1 });
     emit('dragend', { x: 0.1, y: 0.1 }, hit, { x: 0.1, y: 0.1 });
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save.mock.calls[0][0].options.radius.value).toBeCloseTo(0.6);
+    expect(save.mock.calls[0][0].options.scale.x.value).toBeCloseTo(1.25);
+    controller.tearDown();
+  });
+
+  it('como la referencia, un rectángulo se agranda por sus esquinas manteniendo la proporción, y con Shift libre', () => {
+    const corner = { x: 1 as const, y: 1 as const };
+    const box = new THREE.Box3(new THREE.Vector3(-0.2, -0.1, 0), new THREE.Vector3(0.2, 0.1, 0));
+    const start = { box, inverse: new THREE.Matrix4(), quaternion: new THREE.Quaternion() };
+    const item = doc('annotation|rect', VideoComponentType.ShapePlanar, createShapePlanarAnnotationOptions({ position: { x: { value: 0.5 }, y: { value: 0.5 }, z: { value: 0 } } }, null, 'r', 'db', null));
+    const keep = resizeByCorner(item, corner, start, { delta: { x: 0.1, y: 0 }, originalEvent: new MouseEvent('mousemove') });
+    // 0,4 de ancho + 0,1 → × 1,25 en los dos ejes (mantiene la proporción).
+    expect(keep.options!['scale'].x.value).toBeCloseTo(1.25);
+    expect(keep.options!['scale'].y.value).toBeCloseTo(1.25);
+    // La esquina opuesta (-0,2; -0,1) queda quieta.
+    expect(keep.options!['position'].x.value - 0.2 * 1.25).toBeCloseTo(0.5 - 0.2);
+    const free = resizeByCorner(item, corner, start, { delta: { x: 0.1, y: 0 }, originalEvent: new MouseEvent('mousemove', { shiftKey: true }) });
+    expect(free.options!['scale'].x.value).toBeCloseTo(1.25);
+    expect(free.options!['scale'].y.value).toBeCloseTo(1);
+    // Con Alt crece desde el centro: el doble y sin moverse.
+    const center = resizeByCorner(item, corner, start, { delta: { x: 0.1, y: 0 }, originalEvent: new MouseEvent('mousemove', { altKey: true, shiftKey: true }) });
+    expect(center.options!['scale'].x.value).toBeCloseTo(1.5);
+    expect(center.options!['position'].x.value).toBeCloseTo(0.5);
+  });
+
+  it('como la referencia, la mano alzada no tiene manijas y un hijo de un grupo no muestra esquinas', () => {
+    const id = 'annotation|free';
+    const item = doc(id, VideoComponentType.Freehand, createFreehandOptions({ points: [{ x: { value: 0 }, y: { value: 0 } }, { x: { value: 0.2 }, y: { value: 0.1 } }, { x: { value: 0.3 }, y: { value: 0 } }] } as any, null, id, 'db', null));
+    const { controller } = canvasFor();
+    controller.setAnnotations([item]);
+    controller.input.setSelection([id]);
+    const renderer = controller.engine.getRendererObject(id) as BaseObjectRenderer;
+    expect(renderer.rootGroupObject.children.filter(child => child.userData['annotationPointIndex'] !== undefined || child.userData['annotationResizeCorner'])).toHaveLength(0);
     controller.tearDown();
   });
 

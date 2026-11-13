@@ -37,31 +37,45 @@ const vertexShader = /* glsl */ `
 `;
 
 /**
- * Color que mas se repite en la zona (el cesped alrededor de un jugador):
- * agrupa los colores en cajas de 16 niveles por canal y promedia la mas
- * llena. RGB 0..1; `null` si no hay pixeles visibles.
+ * Color que mas se repite en la zona (el cesped alrededor de un jugador),
+ * como la referencia: cada pixel cae en una de 64 cajas segun su luminancia,
+ * su tono y su luminosidad (los 2 bits altos de cada uno) y se promedia el
+ * color de la caja mas llena. RGB 0..1; `null` si no hay pixeles.
  */
 export function dominantColor(rgba: Uint8ClampedArray): [number, number, number] | null {
-  const buckets = new Map<number, { count: number; r: number; g: number; b: number }>();
+  const sums = new Float64Array(64 * 4);
   for (let i = 0; i + 3 < rgba.length; i += 4) {
-    if (rgba[i + 3] < 128) {
-      continue;
-    }
-    const key = ((rgba[i] >> 4) << 8) | ((rgba[i + 1] >> 4) << 4) | (rgba[i + 2] >> 4);
-    const bucket = buckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0 };
-    bucket.count++;
-    bucket.r += rgba[i];
-    bucket.g += rgba[i + 1];
-    bucket.b += rgba[i + 2];
-    buckets.set(key, bucket);
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    const [hue, , lightness] = byteHsl(r, g, b);
+    const luma = ~~(r * 0.2126 + g * 0.7152 + b * 0.0722);
+    const box = ((luma & 192) >> 2) + ((hue & 192) >> 4) + ((lightness & 192) >> 6);
+    sums[box * 4] += r;
+    sums[box * 4 + 1] += g;
+    sums[box * 4 + 2] += b;
+    sums[box * 4 + 3]++;
   }
-  let best: { count: number; r: number; g: number; b: number } | null = null;
-  for (const bucket of buckets.values()) {
-    if (!best || bucket.count > best.count) {
-      best = bucket;
-    }
+  let best = -1;
+  for (let box = 0; box < 64; box++) {
+    if (sums[box * 4 + 3] > (best < 0 ? 0 : sums[best * 4 + 3])) best = box;
   }
-  return best ? [best.r / best.count / 255, best.g / best.count / 255, best.b / best.count / 255] : null;
+  if (best < 0) return null;
+  const count = sums[best * 4 + 3];
+  return [~~(sums[best * 4] / count) / 255, ~~(sums[best * 4 + 1] / count) / 255, ~~(sums[best * 4 + 2] / count) / 255];
+}
+
+/** Tono y saturacion en 0..255 y luminosidad en 0..255 (enteros), como la referencia. */
+function byteHsl(r: number, g: number, b: number): [number, number, number] {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) >> 1;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const sat = l > 127 ? d / (510 - max - min) : d / (max + min);
+  let h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h /= 6;
+  return [h * 255, sat * 255, l];
 }
 
 // -- Lupa -------------------------------------------------------------------------
@@ -117,24 +131,27 @@ export class MagnifierRenderer extends BaseObjectRenderer<MagnifierOptions> {
       uniform bool hasFrame;
       varying vec2 vUv;
       void main() {
-        vec2 p = vUv - 0.5;
-        float d = length(p);
-        float r = circleRadius;
-        float aa = 0.004;
-        float shadowA = (1.0 - smoothstep(r, r + shadowWidth, length(p - shadowOffset))) * 0.5;
-        float outer = 1.0 - smoothstep(r - aa, r, d);
-        float inside = 1.0 - smoothstep(r - strokeWidth - aa, r - strokeWidth, d);
-        vec3 rgb = shadowColor;
-        float a = shadowA;
-        rgb = mix(rgb, color, outer);
-        a = max(a, outer);
+        // Como la referencia: el círculo con el video ampliado, un borde
+        // centrado en el radio (con los bordes suavizados) y una sombra corrida.
+        vec2 circleUV = vUv - vec2(0.5);
+        float circleDist = length(circleUV);
+        float circleT = pow(smoothstep(circleRadius + strokeWidth, circleRadius, circleDist), 10.0);
+        float strokeT = smoothstep(circleRadius - strokeWidth, circleRadius, circleDist)
+                      - smoothstep(circleRadius, circleRadius + strokeWidth, circleDist);
+        strokeT = pow(clamp(strokeT, 0.0, 1.0), 10.0);
+        float shadowDist = length(circleUV - shadowOffset);
+        float shadowT = smoothstep(circleRadius + strokeWidth + shadowWidth, circleRadius, shadowDist)
+                      - smoothstep(circleRadius, circleRadius - strokeWidth - shadowWidth, circleDist);
+        shadowT = pow(clamp(shadowT, 0.0, 1.0), 2.0);
+        vec4 zoomColor = vec4(0.0, 0.0, 0.0, 1.0);
         if (hasFrame) {
-          vec2 offset = (uvTransform * vec3(p * span, 0.0)).xy;
+          // De -1 a 1 por el ancho de la lupa, por la zona que pide el aumento.
+          vec2 offset = (uvTransform * vec3((vUv * 2.0 - 1.0) * span, 0.0)).xy;
           // El video llega en sRGB: se pasa a lineal como el resto del dibujo.
-          vec3 zoomed = sRGBTransferEOTF(texture2D(frame, center + offset)).rgb;
-          rgb = mix(rgb, zoomed, inside);
+          zoomColor = vec4(sRGBTransferEOTF(texture2D(frame, center + offset)).rgb, 1.0);
         }
-        gl_FragColor = vec4(rgb, a * opacity);
+        vec4 finalColor = zoomColor * circleT * (1.0 - strokeT) + vec4(color, 1.0) * strokeT + vec4(shadowColor, 0.5) * shadowT;
+        gl_FragColor = vec4(finalColor.rgb, finalColor.a * opacity);
         #include <colorspace_fragment>
       }
     `,
@@ -222,8 +239,13 @@ export interface DraggerOptions extends AnnotationBaseRendererOptions {
   endPoint: Vector3;
 }
 
-/** Medio ancho y medio alto de la zona del jugador (unidades del lienzo) con escala 1. */
-const DraggerHalfSize = { x: 0.06, y: 0.08 };
+/**
+ * Zona del jugador como la referencia: medio ancho 0,03 del video y medio
+ * alto 0,08 × proporcion del lienzo (con `scaleFactor` 1). La copia mide
+ * 4,2 y 2 veces esa media zona.
+ */
+const DraggerScaleRelative = { x: 0.03, y: 0.08 };
+const DraggerMeshFactor = { x: 4.2, y: 2 };
 
 const draggerFragment = /* glsl */ `
   uniform sampler2D frame;
@@ -236,6 +258,8 @@ const draggerFragment = /* glsl */ `
   uniform float fade;
   uniform float opacity;
   uniform bool hasFrame;
+  uniform bool isSource;
+  uniform float imageOpacity;
   varying vec2 vUv;
   void main() {
     if (!hasFrame) {
@@ -251,7 +275,10 @@ const draggerFragment = /* glsl */ `
     // Borde circular esfumado.
     float solid = (1.0 - fade) * 0.5;
     float circle = 1.0 - smoothstep(min(solid, 0.499999), 0.5, length(vUv - 0.5));
-    gl_FragColor = vec4(linear, key * circle * opacity);
+    // En el origen, como la referencia: el jugador se tapa con el color del cesped
+    // y queda sólo 'imageOpacity' de él.
+    vec3 rgb = isSource ? mix(sRGBTransferEOTF(vec4(chromaColor, 1.0)).rgb, linear, imageOpacity) : linear;
+    gl_FragColor = vec4(rgb, key * circle * opacity);
     #include <colorspace_fragment>
   }
 `;
@@ -269,6 +296,8 @@ function draggerMaterial(): THREE.ShaderMaterial {
       fade: { value: 0.5 },
       opacity: { value: 1 },
       hasFrame: { value: false },
+      isSource: { value: false },
+      imageOpacity: { value: 1 },
     },
     vertexShader,
     fragmentShader: draggerFragment,
@@ -322,7 +351,9 @@ export class DraggerRenderer extends BaseObjectRenderer<DraggerOptions> {
       u['smoothing'].value = o.smoothing.value;
       u['fade'].value = o.fade.value;
     }
-    this._ghostMaterial.uniforms['opacity'].value = o.sourceOpacity.value * this.opacity;
+    this._ghostMaterial.uniforms['isSource'].value = true;
+    this._ghostMaterial.uniforms['imageOpacity'].value = o.sourceOpacity.value;
+    this._ghostMaterial.uniforms['opacity'].value = this.opacity;
     this._movedMaterial.uniforms['opacity'].value = this.opacity;
     this.markRenderAsDirty();
   }
@@ -350,7 +381,10 @@ export class DraggerRenderer extends BaseObjectRenderer<DraggerOptions> {
     const o = this.options;
     // Las posiciones son absolutas en el lienzo: el renderer no se desplaza.
     this.rootGroupObject.position.set(0, 0, 0);
-    const half = { x: DraggerHalfSize.x * o.scaleFactor.value, y: DraggerHalfSize.y * o.scaleFactor.value };
+    // Media zona en la imagen (fraccion del video) y tamaño de la copia en el lienzo, como la referencia.
+    const aspect = this.renderEngine.getAspectRatio();
+    const halfUv: [number, number] = [DraggerScaleRelative.x * o.scaleFactor.value, DraggerScaleRelative.y * o.scaleFactor.value * aspect];
+    const size = { x: halfUv[0] * DraggerMeshFactor.x, y: halfUv[1] * DraggerMeshFactor.y };
     const start = o.startPoint;
     const end = o.endPoint;
     const inProgress = this.animationDatas['moveIn']?.progress;
@@ -367,18 +401,19 @@ export class DraggerRenderer extends BaseObjectRenderer<DraggerOptions> {
       y = start.y.value + dy * inProgress;
     }
     this.ghostMesh.position.set(start.x.value, start.y.value, 0);
-    this.ghostMesh.scale.set(half.x * 2, half.y * 2, 1);
+    this.ghostMesh.scale.set(size.x, size.y, 1);
     this.movedMesh.position.set(x, y, 0);
-    this.movedMesh.scale.set(half.x * 2 * o.sizeFactor.value, half.y * 2 * o.sizeFactor.value, 1);
-    this._updateSource(half);
+    this.movedMesh.scale.set(size.x * o.sizeFactor.value, size.y * o.sizeFactor.value, 1);
+    this._updateSource(halfUv);
     this.markRenderAsDirty();
   }
 
   /** Zona del jugador en la imagen y color del cesped alrededor. */
-  private _updateSource(half: { x: number; y: number }): void {
+  private _updateSource(halfUv: [number, number]): void {
     const source = findVideoSource(this);
     const rect = source?.getVideoRect() ?? null;
-    const position = this.options.startPoint;
+    // Como la referencia, la zona se toma alrededor de la posicion de la pieza.
+    const position = this.options.position;
     const uv = source?.canvasToUv(position.x.value, position.y.value) ?? null;
     const texture = source?.getTexture() ?? null;
     if (!source || !rect || !uv || !texture) {
@@ -386,7 +421,6 @@ export class DraggerRenderer extends BaseObjectRenderer<DraggerOptions> {
       this.movedMesh.visible = false;
       return;
     }
-    const halfUv: [number, number] = [half.x / rect.width, half.y / rect.height];
     const transform = videoUvTransform(source, rect);
     if (!this._chroma) {
       const m = transform.elements;

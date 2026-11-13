@@ -27,6 +27,9 @@ export interface RibbonData {
   indices: number[];
   /** Largo de la linea (para que los guiones midan lo mismo en cualquier linea). */
   length: number;
+  /** Largo y comienzo de la punta de cada vertice, cuando cada tramo es una linea propia. */
+  segmentLengths?: number[];
+  segmentDashEnds?: number[];
 }
 
 const Empty: RibbonData = { positions: [], normals: [], uvs: [], indices: [], length: 0 };
@@ -234,6 +237,13 @@ export function toBufferGeometry(data: RibbonData, geometry = new THREE.BufferGe
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
   geometry.setIndex(data.indices);
+  if (data.segmentLengths && data.segmentDashEnds) {
+    geometry.setAttribute('segmentLength', new THREE.Float32BufferAttribute(data.segmentLengths, 1));
+    geometry.setAttribute('segmentDashEnd', new THREE.Float32BufferAttribute(data.segmentDashEnds, 1));
+  } else {
+    geometry.deleteAttribute('segmentLength');
+    geometry.deleteAttribute('segmentDashEnd');
+  }
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;

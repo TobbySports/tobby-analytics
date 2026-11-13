@@ -4,10 +4,26 @@ import type { ShapePlanarType } from '../../../models/rendering/shape.model';
 // Contornos de formas planas en un cuadrado unitario (0..1): la forma se
 // escala despues al tamano pedido. Las esquinas se pueden redondear.
 
-/** Vertice de un poligono regular inscripto en el cuadrado (el primero arriba). */
-function regularVertex(index: number, sides: number): [number, number] {
-  const angle = -Math.PI / 2 + (index * 2 * Math.PI) / sides;
-  return [0.5 + 0.5 * Math.cos(angle), 0.5 + 0.5 * Math.sin(angle)];
+/**
+ * Vertice como la referencia: a `angle` radianes, en un circulo de radio 0,5
+ * (x = seno, y = coseno), llevado al cuadrado unitario.
+ */
+function polygonVertex(angle: number): [number, number] {
+  return [0.5 + 0.5 * Math.sin(angle), 0.5 + 0.5 * Math.cos(angle)];
+}
+
+/** Triangulo y hexagono de la referencia: el triangulo empieza en 0 y el hexagono en 90°. */
+const PolygonVertices: Record<'triangle' | 'hexagon', [number, number][]> = {
+  triangle: [0, 1, 2].map((i) => polygonVertex((i * 2 * Math.PI) / 3)),
+  hexagon: [0, 1, 2, 3, 4, 5].map((i) => polygonVertex(Math.PI / 2 + (i * Math.PI) / 3)),
+};
+
+/** Mueve los vertices para que la caja de la forma quede centrada en el cuadrado (como `geometry.center()`). */
+function centeredPolygon(vertices: [number, number][], radius: number): THREE.Shape {
+  const box = new THREE.Box2().setFromPoints(roundedPolygon(vertices, radius).getPoints(30));
+  const dx = 0.5 - (box.min.x + box.max.x) / 2;
+  const dy = 0.5 - (box.min.y + box.max.y) / 2;
+  return roundedPolygon(vertices.map(([x, y]): [number, number] => [x + dx, y + dy]), radius);
 }
 
 /**
@@ -53,9 +69,9 @@ export function createPlanarShape(type: ShapePlanarType, borderRadius: number, w
       return shape;
     }
     case 'triangle':
-      return roundedPolygon([0, 1, 2].map((i) => regularVertex(i, 3)), borderRadius);
     case 'hexagon':
-      return roundedPolygon([0, 1, 2, 3, 4, 5].map((i) => regularVertex(i, 6)), borderRadius);
+      // Como la referencia: las esquinas se redondean una fraccion del lado que depende del ancho.
+      return centeredPolygon(PolygonVertices[type], borderRadius > 0 ? Math.min(0.5, (borderRadius * 0.5) / Math.max(width, 1e-6)) : 0);
     case 'rectangle':
     default: {
       if (borderRadius <= 0) {

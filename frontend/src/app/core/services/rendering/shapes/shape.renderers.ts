@@ -175,6 +175,10 @@ const BaseShapeTexture: Record<string, { offset: [number, number]; repeat: [numb
 
 /** Grosor del borde en pixeles por unidad de `strokeWidth`. */
 const StrokeUnitPixels = 10.0;
+/** Divisiones por curva del contorno (como la referencia). */
+const ShapeDivisions = 30;
+/** Margen al ajustarse a un hijo (`fitParentBounds`), como la referencia. */
+const FitPadding = 1.05;
 
 const shapeVertexShader = /* glsl */ `
   varying vec2 vUv;
@@ -274,9 +278,15 @@ export class ShapePlanarRenderer extends BaseObjectRenderer<ShapePlanarOptions> 
       this._geometryKey = key;
       const shape = createPlanarShape(o.shapeType.selected, o.borderRadius.value, width, height);
       this.fillMesh.geometry.dispose();
-      this.fillMesh.geometry = new THREE.ShapeGeometry(shape, 12);
+      // Como la referencia: 30 divisiones por curva (esquinas redondeadas y círculo lisos).
+      this.fillMesh.geometry = new THREE.ShapeGeometry(shape, ShapeDivisions);
       this.fillMesh.geometry.computeBoundingBox();
-      (this.strokeMesh.geometry as LineGeometry).setPositions(shapeOutline(shape).flat());
+      // Geometría nueva para el borde: three.js recuerda cuántos tramos tenía la anterior
+      // (`_maxInstanceCount`) y, al pasar de un rectángulo a un hexágono redondeado,
+      // dibujaba sólo los primeros (el borde salía cortado). La referencia lo borra a mano.
+      const stroke = new LineGeometry().setPositions(shapeOutline(shape, ShapeDivisions).flat());
+      this.strokeMesh.geometry.dispose();
+      this.strokeMesh.geometry = stroke;
       this.strokeMesh.computeLineDistances();
     }
     // La forma unitaria se estira al tamano (negativo = espejada).
@@ -284,6 +294,41 @@ export class ShapePlanarRenderer extends BaseObjectRenderer<ShapePlanarOptions> 
     // Centrada: la forma (0..1) se corre medio tamaño para quedar alrededor del origen.
     const centered = !!o.centeredShape?.checked;
     this.fillMesh.position.set(centered ? -o.size.x.value / 2 : 0, centered ? -o.size.y.value / 2 : 0, 0);
+    this.markRenderAsDirty();
+  }
+
+  /**
+   * Como la referencia (`fitParentBounds`): la forma crece para abarcar a un
+   * hijo (ej. el texto del cronómetro), sin achicarse por debajo de su tamaño,
+   * con un 5 % de margen y corrida según su anclaje. `content` es la caja del
+   * hijo en el espacio donde cuelgan los hijos de la forma; `null` vuelve al tamaño propio.
+   */
+  fitToContent(content: THREE.Box3 | null): void {
+    const container = this._container;
+    if (!content || content.isEmpty()) {
+      container.scale.set(1, 1, 1);
+      container.position.set(0, 0, 0);
+      this.markRenderAsDirty();
+      return;
+    }
+    // Caja propia de la forma (sin el estiramiento del contenedor).
+    this.fillMesh.updateMatrix();
+    const own = (this.fillMesh.geometry.boundingBox ?? new THREE.Box3()).clone().applyMatrix4(this.fillMesh.matrix);
+    if (own.isEmpty()) return;
+    const center = own.getCenter(new THREE.Vector3()).negate();
+    own.translate(center);
+    const expected = own.clone().union(content.clone()).translate(center);
+    const factor = (axis: 'x' | 'y') => {
+      if (Math.abs(own.max[axis]) < 1e-9) return 1;
+      return Math.max(1, Math.abs(expected.max[axis]) / Math.abs(own.max[axis]), Math.abs(expected.min[axis]) / Math.abs(own.min[axis]));
+    };
+    const xFactor = factor('x');
+    const yFactor = factor('y');
+    const anchor = this.options.anchorPointVisualization;
+    const xSize = this.options.size.x.value;
+    const ySize = this.options.size.y.value;
+    container.scale.set(xFactor > 1 ? xFactor * FitPadding : 1, yFactor > 1 ? yFactor * FitPadding : 1, 1);
+    container.position.set((xFactor - 1) * xSize * anchor.x.value, (yFactor - 1) * ySize * anchor.y.value, 0);
     this.markRenderAsDirty();
   }
 
@@ -296,9 +341,21 @@ export class ShapePlanarRenderer extends BaseObjectRenderer<ShapePlanarOptions> 
     u['isGradient'].value = o.isGradient.checked;
     this._strokeMaterial.color.set(cssToThreeColor(o.strokeColor.color));
     this._strokeMaterial.opacity = cssAlpha(o.strokeColor.color) * this.opacity;
-    this._strokeMaterial.linewidth = StrokeUnitPixels * o.strokeWidth.value;
-    this.strokeMesh.visible = o.strokeWidth.value > 0;
+    this._applyStroke();
     this._updateTexture();
+    this.markRenderAsDirty();
+  }
+
+  /** Grosor del borde: el de las opciones más la transición 'stroke' (contorno de forma), como la referencia. */
+  private _applyStroke(): void {
+    const width = Math.max(0, this.options.strokeWidth.value + this.animatedValue('stroke'));
+    this._strokeMaterial.linewidth = StrokeUnitPixels * width;
+    this.strokeMesh.visible = width > 0;
+  }
+
+  protected override onUpdate(timeCode: ReadonlyTimeCode | null): void {
+    super.onUpdate(timeCode);
+    this._applyStroke();
     this.markRenderAsDirty();
   }
 

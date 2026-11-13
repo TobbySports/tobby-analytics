@@ -8,8 +8,8 @@ import { setSystemFontLoader } from './app/core/services/rendering/text/system-f
 // recién cuando un texto pide una que no es la incluida).
 if (isTauri()) {
   setSystemFontLoader(async () => {
-    const fonts = await invoke<{ id: string; path: string }[]>('system_fonts');
-    return fonts.map((font) => ({ id: font.id, url: convertFileSrc(font.path) }));
+    const fonts = await invoke<{ id: string; path: string; familyId: string; familyName: string; typefaceId: string; typefaceName: string }[]>('system_fonts');
+    return fonts.map((font) => ({ id: font.id, url: convertFileSrc(font.path), familyId: font.familyId, familyName: font.familyName, typefaceId: font.typefaceId, typefaceName: font.typefaceName }));
   });
 }
 

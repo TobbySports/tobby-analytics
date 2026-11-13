@@ -26,6 +26,8 @@ export interface AnnotationDocument extends DatabaseDocument {
   storageType: DataStorageType;
   favoriteOptionIds: string[];
   options?: Record<string, any>;
+  /** Como la referencia: las opciones con que se creó (para «Restablecer» un ajuste). */
+  originalOptions?: Record<string, any>;
 }
 
 export class AnnotationDatabase extends BaseDatabase<AnnotationDocument> {

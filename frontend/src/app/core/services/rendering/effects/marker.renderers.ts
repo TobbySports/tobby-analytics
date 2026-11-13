@@ -157,7 +157,7 @@ export class RingRenderer extends BaseObjectRenderer<RingOptions> {
 
   override updateGeometry(): void {
     const o = this.options;
-    const width = 2 * (o.width.value + (this.animationDatas['width']?.progress ?? 0)) * RingHalfWidthUnit;
+    const width = 2 * (o.width.value + this.animatedValue('width')) * RingHalfWidthUnit;
     const key = JSON.stringify([o.segments.value, o.gap.value, width, o.height.value]);
     if (key !== this._geometryKey) {
       this._geometryKey = key;
@@ -247,7 +247,7 @@ export class HaloRenderer extends BaseObjectRenderer<HaloOptions> {
   override updateGeometry(): void {
     const o = this.options;
     // `fade` < 1: el aro se esfuma hacia adentro; > 1: resplandor hacia afuera del aro.
-    let inner = Math.max(0, o.fade.value + (this.animationDatas['haloFade']?.progress ?? 0));
+    let inner = Math.max(0, o.fade.value + this.animatedValue('haloFade'));
     if (Math.abs(inner - 1) < 0.001) inner = 0.999;
     if (inner !== this._ringInner) {
       this._ringInner = inner;

@@ -21,6 +21,7 @@ import {
   TrackingOverlaySource,
   TrailRenderer,
   TrailSample,
+  trailProgress,
   trailWindow,
 } from './effects/tracking-overlays.renderers';
 import { dominantColor, DraggerRenderer, MagnifierRenderer, magnifierSpan, videoUvTransform, VideoImageSource } from './effects/video-effects.renderers';
@@ -166,6 +167,29 @@ describe('marcadores', () => {
   });
 });
 
+describe('transiciones propias de cada tipo (como la referencia)', () => {
+  const animation = (container: string, data: unknown) => ({ id: container, type: 'in', duration: 500, targetParams: [{ container, from: 0, to: 1, data }] }) as any;
+
+  it('ancho de anillo y fundido de halo suman progreso × el valor elegido en su editor', () => {
+    const { add } = setup();
+    const ring = add<RingRenderer>('r', VideoComponentType.Ring, createRingAnnotationOptions({}, null, 'r', null, null) as any);
+    ring.updateGeometry();
+    ring.ringMesh.geometry.computeBoundingBox();
+    const before = ring.ringMesh.geometry.boundingBox!.max.x;
+    ring.applyAnimationValue('width', 0.5, animation('width', { value: 2 }));
+    expect(ring.animatedValue('width')).toBe(1);
+    ring.updateGeometry();
+    ring.ringMesh.geometry.computeBoundingBox();
+    expect(ring.ringMesh.geometry.boundingBox!.max.x).toBeGreaterThan(before);
+    const halo = add<HaloRenderer>('h', VideoComponentType.Halo, createHaloOptions({}, null, 'h', null, null) as any);
+    halo.applyAnimationValue('haloFade', 1, animation('haloFade', { value: -0.5 }));
+    expect(halo.animatedValue('haloFade')).toBe(-0.5);
+    // Sin valor elegido cuenta 1 (los dibujos guardados antes).
+    halo.applyAnimationValue('haloFade', 0.25, animation('haloFade', undefined));
+    expect(halo.animatedValue('haloFade')).toBe(0.25);
+  });
+});
+
 describe('lupa y arrastrador', () => {
   it('la lupa amplia la zona del video donde esta', () => {
     const video = createFakeVideo();
@@ -196,7 +220,7 @@ describe('lupa y arrastrador', () => {
     const color = dominantColor(createFakeVideo().readRegion!(0, 0, 1, 1)!.data)!;
     expect(color[1]).toBeGreaterThan(color[0]);
     expect(color[1]).toBeCloseTo(140 / 255, 2);
-    expect(dominantColor(new Uint8ClampedArray(8))).toBeNull();
+    expect(dominantColor(new Uint8ClampedArray(0))).toBeNull();
   });
 
   it('el arrastrador mide el cesped una vez y se mueve del inicio al final', () => {
@@ -208,6 +232,10 @@ describe('lupa y arrastrador', () => {
     const dragger = add<DraggerRenderer>('d', VideoComponentType.Dragger, options);
     dragger.update(null);
     expect(dragger.chromaColor![1]).toBeCloseTo(140 / 255, 2);
+    // En el origen, como la referencia, el jugador se tapa con el cesped y queda 'sourceOpacity' de él.
+    const ghost = (dragger.ghostMesh.material as THREE.ShaderMaterial).uniforms;
+    expect(ghost['isSource'].value).toBe(true);
+    expect(ghost['imageOpacity'].value).toBeCloseTo(options.sourceOpacity.value);
     expect(dragger.ghostMesh.position.x).toBeCloseTo(0.5);
     expect(dragger.movedMesh.position.x).toBeCloseTo(1);
     dragger.update(null);
@@ -216,9 +244,9 @@ describe('lupa y arrastrador', () => {
     (dragger.animationDatas as Record<string, { progress: number }>)['moveIn'] = { progress: 0.5 };
     dragger.update(null);
     expect(dragger.movedMesh.position.x).toBeCloseTo(0.75);
-    // Mover el origen obliga a volver a medir el cesped.
+    // Como la referencia, mover la pieza (su zona) obliga a volver a medir el cesped.
     const next = structuredClone(options);
-    next.startPoint.x.value = 0.6;
+    next.position.x.value = 0.6;
     rendering.updateRenderer('d', VideoComponentType.Dragger, options, next);
     dragger.update(null);
     expect(video.reads).toBe(2);
@@ -282,28 +310,34 @@ describe('estelas', () => {
     return { ...env, trail, options, requests };
   }
 
-  it('el rastro crece con el tiempo, sin flecha ni sombra', () => {
+  it('como la referencia: el rastro es todo el recorrido y se ve lo que el jugador ya paso', () => {
     const { trail, tick, requests } = trailSetup(false);
     tick(trail, 1500);
-    const short = bbox(trail.lineMesh).max.x;
+    // Se dibuja el recorrido entero del tiempo de la estela (al reves: desde el final).
+    expect(bbox(trail.lineMesh).max.x).toBeCloseTo(0.4, 1);
+    expect(bbox(trail.lineMesh).min.x).toBeLessThan(0.02);
+    const material = trail.lineMesh.material as RibbonLineMaterial;
+    expect(material.settings.style).toBe('freehand');
+    const early = trail.visibleFrom;
+    expect(material.settings.fadeStart).toBeCloseTo(early);
     tick(trail, 4000);
-    const long = bbox(trail.lineMesh).max.x;
-    expect(long).toBeGreaterThan(short);
-    expect(long).toBeLessThanOrEqual(0.3 + 0.02);
+    // Con el tiempo se ve mas recorrido (se esconde menos del final hacia atras).
+    expect(trail.visibleFrom).toBeLessThan(early);
+    expect(trailProgress(samples, 3000)).toBeCloseTo(0.5);
     expect(trail.shadowMesh.visible).toBe(false);
     expect(requests.length).toBe(1);
     expect(requests[0]).toEqual(['trail', 1000, 5000]);
   });
 
-  it('la trayectoria futura se achica y lleva flecha; cambiar el intervalo la vuelve a pedir', () => {
+  it('la trayectoria futura es todo el recorrido con flecha y se ve lo que falta; cambiar el intervalo la vuelve a pedir', () => {
     const { trail, tick, requests, rendering, options } = trailSetup(true);
     tick(trail, 1000);
-    const full = bbox(trail.lineMesh);
+    expect(trail.visibleFrom).toBeCloseTo(0);
     tick(trail, 3500);
-    const rest = bbox(trail.lineMesh);
-    expect(rest.min.x).toBeGreaterThan(full.min.x + 0.2);
-    // La punta de flecha pasa del ultimo punto.
-    expect(rest.max.x).toBeGreaterThan(0.4);
+    expect(trail.visibleFrom).toBeGreaterThan(0.5);
+    // La flecha termina en el ultimo punto (como la referencia) y es mas ancha que la estela.
+    const bounds = bbox(trail.lineMesh);
+    expect(bounds.max.x).toBeCloseTo(0.4, 1);
     const next = structuredClone(options);
     next.endTime = 4000;
     rendering.updateRenderer('trail', VideoComponentType.FutureTrail, options, next);
@@ -459,14 +493,15 @@ describe('regresiones de la revisión de efectos', () => {
     const { add, engine, rendering } = setup();
     engine.getImageMediaRenderer = (() => video) as any;
     const options = createDraggerOptions();
-    options.startPoint.x.value = 0.5;
-    options.startPoint.y.value = 0.25;
+    // Como la referencia, la zona se toma en la posicion de la pieza (al dibujarla, el punto de inicio).
+    options.position.x.value = options.startPoint.x.value = 0.5;
+    options.position.y.value = options.startPoint.y.value = 0.25;
     const dragger = add<DraggerRenderer>('d', VideoComponentType.Dragger, options);
     const center = () => (dragger.movedMesh.material as THREE.ShaderMaterial).uniforms['regionCenter'].value as THREE.Vector2;
     expect(center().x).toBeCloseTo(0.5 / (16 / 9));
     expect(center().y).toBeCloseTo(0.25);
     const next = structuredClone(options);
-    next.startPoint.x.value = 0.8;
+    next.position.x.value = next.startPoint.x.value = 0.8;
     rendering.updateRenderer('d', VideoComponentType.Dragger, options, next);
     dragger.update(null);
     expect(center().x).toBeCloseTo(0.8 / (16 / 9));

@@ -14,6 +14,8 @@ export interface SegmentSettings {
   heightCenter: number;
   is3d: boolean;
   tolerance?: number;
+  /** Solo 3D: la altura del punto de control se multiplica por la proporción de la cancha (como la referencia). */
+  fieldAspectRatio?: number;
 }
 
 /**
@@ -41,7 +43,7 @@ export function buildSegmentCurve(a: Vec3, b: Vec3, settings: SegmentSettings): 
     start = [a[0], a[1], a[2] + startHeight];
     end = [b[0], b[1], b[2] + endHeight];
     const lateral = settings.curvature * 0.25;
-    control = [a[0] + dir[0] * distance * 0.5 + normal[0] * lateral, a[1] + dir[1] * distance * 0.5 + normal[1] * lateral, (a[2] + b[2]) * 0.5 + settings.height];
+    control = [a[0] + dir[0] * distance * 0.5 + normal[0] * lateral, a[1] + dir[1] * distance * 0.5 + normal[1] * lateral, (a[2] + b[2]) * 0.5 + settings.height * (settings.fieldAspectRatio ?? 1)];
   } else {
     const along = distance * 0.5 + settings.curvature * distance * 0.5;
     // Arqueo siempre hacia el mismo lado de la pantalla, vaya la linea hacia donde vaya.

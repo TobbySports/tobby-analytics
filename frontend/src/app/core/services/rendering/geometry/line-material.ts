@@ -41,9 +41,16 @@ export const SweepPeriodSeconds = 4;
 const SweepWidth = 0.12;
 
 const vertexShader = /* glsl */ `
+  attribute float segmentLength;
+  attribute float segmentDashEnd;
   varying vec2 vUv;
+  varying float vSegmentLength;
+  varying float vSegmentDashEnd;
   void main() {
     vUv = uv;
+    // Lineas por tramos: cada tramo trae su largo (sin el atributo vale 0 y se usa el uniform).
+    vSegmentLength = segmentLength;
+    vSegmentDashEnd = segmentDashEnd;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
@@ -55,6 +62,8 @@ const fragmentShader = /* glsl */ `
   uniform float dashSize;
   uniform float dashGap;
   uniform float dashEnd;
+  varying float vSegmentLength;
+  varying float vSegmentDashEnd;
   uniform float lineLength;
   uniform float progress;
   uniform float fadeStart;
@@ -87,7 +96,9 @@ const fragmentShader = /* glsl */ `
       discard;
     }
     float gap = dashGap < 0.0 ? dashSize : dashGap;
-    if (dashSize > 0.0 && vUv.x < dashEnd && mod(vUv.x * lineLength, dashSize + gap) > dashSize) {
+    float length = vSegmentLength > 0.0 ? vSegmentLength : lineLength;
+    float until = vSegmentLength > 0.0 ? vSegmentDashEnd : dashEnd;
+    if (dashSize > 0.0 && vUv.x < until && mod(vUv.x * length, dashSize + gap) > dashSize) {
       discard;
     }
     vec3 rgb = color;

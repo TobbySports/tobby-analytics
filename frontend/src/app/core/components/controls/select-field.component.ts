@@ -1,4 +1,4 @@
-import { Component, ElementRef, HostListener, computed, inject, input, model, output, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, HostListener, computed, inject, input, model, output, signal, viewChild } from '@angular/core';
 import { EditEvent } from './edit-event';
 
 export interface SelectOption<T extends string = string> {
@@ -29,7 +29,9 @@ let nextId = 0;
         <span [id]="id + '-value'">{{ selectedLabel() }}</span><span class="caret" aria-hidden="true">▾</span>
       </button>
       @if (open()) {
-        <ul class="list" role="listbox" [id]="id + '-list'" [attr.aria-label]="label() || ariaLabel()" (pointerleave)="previewActive(-1)">
+        <ul class="list" role="listbox" [id]="id + '-list'" [attr.aria-label]="label() || ariaLabel()" (pointerleave)="previewActive(-1)"
+          [style.top.px]="place()?.top ?? null" [style.bottom.px]="place()?.bottom ?? null" [style.left.px]="place()?.left ?? null"
+          [style.min-width.px]="place()?.width ?? null" [style.max-height.px]="place()?.maxHeight ?? null">
           @for (option of ordered(); track option.value; let i = $index) {
             <li role="option" [id]="id + '-option-' + i" [attr.aria-selected]="option.value === value()" [attr.aria-disabled]="option.disabled || null"
               [class.active]="i === active()" [class.selected]="option.value === value()"
@@ -52,7 +54,8 @@ let nextId = 0;
     .label { font-size: .9em; }
     .trigger { display: inline-flex; justify-content: space-between; align-items: center; gap: .5rem; min-width: 9rem; margin: 0; text-align: left; background: #fff; color: inherit; }
     .caret { opacity: .7; }
-    .list { position: absolute; z-index: 20; top: 100%; left: 0; min-width: 100%; max-height: 18rem; overflow: auto; margin: .15rem 0 0; padding: .2rem 0;
+    /* Fija sobre la pantalla: no la recortan los paneles o secciones con desplazamiento. */
+    .list { position: fixed; z-index: 1000; min-width: 9rem; max-height: 18rem; overflow: auto; margin: 0; padding: .2rem 0;
       list-style: none; background: #fff; color: #1d2933; border: 1px solid #acc7c0; border-radius: .3rem; box-shadow: 0 4px 14px #0002; }
     li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .3rem .55rem; cursor: pointer; white-space: nowrap; }
     li.active { background: #e3efec; }
@@ -77,6 +80,15 @@ export class SelectFieldComponent<T extends string = string> {
   private readonly _host = inject(ElementRef<HTMLElement>);
   private readonly _button = viewChild<ElementRef<HTMLButtonElement>>('button');
   protected readonly open = signal(false);
+
+  constructor() {
+    // El desplazamiento de un panel no burbujea: se escucha en captura.
+    const onScroll = (event: Event) => this.onMove(event);
+    document.addEventListener('scroll', onScroll, true);
+    inject(DestroyRef).onDestroy(() => document.removeEventListener('scroll', onScroll, true));
+  }
+  /** Dónde se abre la lista (debajo del botón, o arriba si abajo no entra). */
+  protected readonly place = signal<{ top: number | null; bottom: number | null; left: number; width: number; maxHeight: number } | null>(null);
   protected readonly active = signal(-1);
   private _previewed: T | null = null;
 
@@ -106,6 +118,7 @@ export class SelectFieldComponent<T extends string = string> {
 
   show(): void {
     if (this.open() || this.disabled()) return;
+    this._place();
     this.open.set(true);
     this.active.set(this.ordered().findIndex((o) => o.value === this.value()));
     this._previewed = null;
@@ -179,6 +192,33 @@ export class SelectFieldComponent<T extends string = string> {
         this.close();
         break;
     }
+  }
+
+  private _place(): void {
+    const button = this._button()?.nativeElement;
+    if (!button) return;
+    const rect = button.getBoundingClientRect();
+    const gap = 3;
+    const below = window.innerHeight - rect.bottom - gap - 8;
+    const above = rect.top - gap - 8;
+    const wanted = Math.min(288, this.ordered().length * 32 + 8);
+    const up = below < wanted && above > below;
+    this.place.set({
+      top: up ? null : rect.bottom + gap,
+      bottom: up ? window.innerHeight - rect.top + gap : null,
+      left: Math.max(4, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 144) - 4)),
+      width: rect.width,
+      maxHeight: Math.max(96, Math.min(288, up ? above : below)),
+    });
+  }
+
+  /** Si se desplaza el panel o cambia la ventana, la lista fija quedaría suelta: se cierra. */
+  @HostListener('window:resize')
+  protected onMove(event?: Event): void {
+    if (!this.open()) return;
+    const list = document.getElementById(`${this.id}-list`);
+    if (event && list && event.target instanceof Node && list.contains(event.target)) return;
+    this.close();
   }
 
   @HostListener('document:pointerdown', ['$event'])

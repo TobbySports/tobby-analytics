@@ -34,7 +34,7 @@ const HaloLift = 1.5;
 const PresetTilt = 1.309;
 const ThumbnailTilt = 1.12;
 /** Lo que va fijo en la cancha se mira mas desde arriba (como las fotos de la referencia). */
-const PitchTilt = 0.9;
+const PitchTilt = 0.6;
 /** Lo que se dibuja sobre el video: su miniatura lleva la cancha de muestra de fondo. */
 const OverVideoTypes = new Set(['magnifier', 'dragger']);
 /** Margen alrededor del contenido de las incluidas. */
@@ -146,9 +146,13 @@ export class VisualizationThumbnailService {
     // La lupa y el arrastrador trabajan sobre el video: se les da la cancha de muestra.
     const pitch = builtin && preset.items.some((item) => OverVideoTypes.has(item.innerType)) ? new SamplePitch(Aspect) : null;
     if (pitch) (engine as { getImageMediaRenderer: unknown }).getImageMediaRenderer = () => pitch;
+    // Con un radar que muestra las anotaciones 3D sólo adentro («radar-only»), esas piezas
+    // necesitan la cancha calibrada: la miniatura (2D, sin cancha) muestra sólo el radar.
+    const radarOnly = builtin && preset.items.some((item) => item.innerType === 'field-radar' && item.options['visibility3dAnnotations']?.selected === 'radar-only');
     try {
       for (const item of preset.items) {
         if (!rendering.hasType(item.innerType)) continue;
+        if (radarOnly && item.options['is3dLocked']?.checked) continue;
         // Las incluidas se arman igual que al insertarlas (centradas y en 2D, sin cancha calibrada).
         const parent = item.parentKey ? (preset.items.find((p) => p.key === item.parentKey) as BuiltinPresetItem | undefined) : undefined;
         const options = (builtin
@@ -156,7 +160,7 @@ export class VisualizationThumbnailService {
           : structuredClone(item.options)) as BaseRendererOptions & Record<string, any>;
         if (builtin) withSampleShape(item.innerType, options);
         const isSpotlight = (preset as { categories?: readonly string[] }).categories?.includes('spotlight-vizs');
-        if (builtin && item.options['is3dLocked']?.checked && options['rotation3d']) {
+        if (builtin && item.options['is3d']?.checked && item.options['is3dLocked']?.checked && options['rotation3d']) {
           // Lo que va fijo en la cancha (tamaño de equipo, fuera de juego, rastro) se gira como en 3D
           // y sólo la raíz se inclina, como si la cámara mirara la cancha.
           options['rotation2d'] = structuredClone(options['rotation3d']);
@@ -173,7 +177,8 @@ export class VisualizationThumbnailService {
       }
       for (const item of preset.items) {
         const parent = item.parentKey ? preset.items.find((p) => p.key === item.parentKey) : null;
-        if (parent && rendering.hasType(item.innerType) && rendering.hasType(parent.innerType)) {
+        const skipped = (i: typeof item) => radarOnly && !!i.options['is3dLocked']?.checked;
+        if (parent && !skipped(item) && !skipped(parent) && rendering.hasType(item.innerType) && rendering.hasType(parent.innerType)) {
           rendering.setParentId(keys.get(item.key)!, item.innerType, keys.get(parent.key)!, parent.innerType);
           rendering.updateHierarchy(keys.get(item.key)!, item.innerType);
         }
@@ -234,6 +239,11 @@ function withSampleShape(type: string, options: Record<string, any>): void {
     const v3 = (x: number, y: number) => ({ x: { value: x }, y: { value: y }, z: { value: 0 } });
     options['startPoint'] = v3(Aspect / 2, 0.5);
     options['endPoint'] = v3(Aspect / 2 + 0.3, 0.5);
+  } else if (type === 'shape-planar' && !options['size']?.x?.value && !options['size']?.y?.value) {
+    // Rectángulo dibujado con el ratón: uno de muestra, apaisado.
+    options['size'] = { x: { value: SampleLineLength * 2 }, y: { value: SampleLineLength } };
+  } else if (type === 'circle' && !options['radius']?.x?.value && !options['radius']?.y?.value) {
+    options['radius'] = { x: { value: SampleLineLength * 0.6 }, y: { value: SampleLineLength * 0.6 } };
   } else if (type === 'freehand' && points.length < 2) {
     options['points'] = Array.from({ length: 24 }, (_, i) => v2((i / 23) * SampleLineLength * 1.4, Math.sin((i / 23) * Math.PI * 2) * SampleLineLength * 0.2));
   }
@@ -249,7 +259,7 @@ const SampleLineLength = 0.16;
  */
 const SampleTracking: TrackingOverlaySource = {
   getTeamBounds: (_mediaId, team) =>
-    team === 0 ? { left: -0.18, right: 0.17, bottom: -0.1, top: 0.08 } : { left: -0.11, right: 0.22, bottom: -0.07, top: 0.1 },
+    team === 0 ? { left: -0.175, right: 0.175, bottom: -0.084, top: 0.084 } : { left: -0.126, right: 0.21, bottom: -0.088, top: 0.094 },
   getFieldHeight: () => 0.6,
   // Cada unidad de la cancha de muestra mide 71,4 m: los equipos miden unos 25 × 13 m.
   getFieldLength: () => 100 / 1.4,

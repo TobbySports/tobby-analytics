@@ -274,6 +274,21 @@ describe('entrada del lienzo', () => {
     expect(selected.at(-1)).toEqual([]);
   });
 
+  it('como la referencia: Ctrl/Cmd elige la pieza misma (no suma a la selección) y sólo Mayús suma', () => {
+    const { context, pointer, selected, input } = setup();
+    new Square(context, 'a');
+    const asked: [string, boolean][] = [];
+    input.selectionTarget = (id, inner) => (asked.push([id, inner]), inner ? `${id}-pieza` : `${id}-grupo`);
+    pointer('pointerdown');
+    pointer('pointerup');
+    expect(selected.at(-1)).toEqual(['a-grupo']);
+    pointer('pointerdown', 500, 275, { ctrlKey: true });
+    pointer('pointerup', 500, 275, { ctrlKey: true });
+    // Ctrl no suma: reemplaza la selección por la pieza.
+    expect(selected.at(-1)).toEqual(['a-pieza']);
+    expect(asked.map(([, inner]) => inner)).toEqual([false, true]);
+  });
+
   it('emite un gesto de edición con delta total y cancelación, sin convertirlo en clic', () => {
     const { context, pointer, canvas, events } = setup();
     new Square(context, 'a');

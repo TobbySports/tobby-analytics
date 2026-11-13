@@ -198,7 +198,8 @@ export class DraggerController extends RendererController<DraggerOptions, Dragge
     if (!renderer) {
       return null;
     }
-    if (!isEqual(next.startPoint, previous.startPoint)) {
+    // Como la referencia, el cesped se vuelve a medir si cambia la zona (posicion o escala).
+    if (!isEqual(next.position, previous.position) || next.scaleFactor.value !== previous.scaleFactor.value) {
       renderer.resetChromaColor();
     }
     renderer.updateMaterial();

@@ -7,12 +7,13 @@ import { createCanvasRendererOptions } from '../../factories/rendering/base-rend
 import { createVideoOptions } from '../../factories/rendering/slide-options.factory';
 import { MediaType, TimelineMedia } from '../../models/database/media.model';
 import { VideoComponentType } from '../../models/rendering/video-component-type.model';
+import { AnnotationType } from '../../models/rendering/annotation-type.model';
 import type { MediaDataPlayerService } from '../media-data-player.service';
 import type { WorkspaceTimeline } from '../organizer/organizer-bridges';
 import type { Playback } from '../playback/playback.class';
 import type { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.class';
 import { AnimationPlaybackState, RendererAnimationEngine } from './animations/renderer-animation-engine';
-import type { RenderingContext } from './base-object.renderer';
+import type { BaseObjectRenderer, RenderingContext } from './base-object.renderer';
 import { CanvasRenderer } from './media/canvas.renderer';
 import { loadAnimatedFrames, loadStaticTexture } from './media/image-loading';
 import { createAnimationSprite } from './media/image.renderers';
@@ -76,11 +77,15 @@ export interface PlaybackCanvasOptions {
   /** Vuelve a selección después de completar cualquier dibujo. */
   onDrawingFinished?(): void;
   saveAnnotation?(document: AnnotationDocument): void;
+  /** Alt + arrastrar (como la referencia): copia el dibujo corrido (dx, dy) en el espacio de su grupo. */
+  duplicateAnnotation?(id: string, dx: number, dy: number): void;
   canvasType: RenderingCanvasType;
   allowEdition?: boolean;
   gpuRendererFactory?: GpuRendererFactory;
   /** URL de un archivo del disco (habilitado por Rust); sin esto no se cargan imagenes. */
   resolveFileUrl?(path: string): Promise<string | null>;
+  /** Unidades de velocidad y distancia elegidas en los ajustes. */
+  getUnits?: RenderingContext['getUnits'];
 }
 
 /**
@@ -100,6 +105,8 @@ export class PlaybackCanvasController {
   private _polygon: { source: AnnotationDocument; points: { x: number; y: number }[] } | null = null;
   private _pointIndex: number | null = null;
   private _resizeCorner: { x: -1 | 1; y: -1 | 1 } | null = null;
+  /** Datos del inicio de un cambio de tamaño por esquina (como la referencia: escala desde la esquina opuesta). */
+  private _resize: { box: THREE.Box3; inverse: THREE.Matrix4; quaternion: THREE.Quaternion } | null = null;
   private _handles: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>[] = [];
   private _resizeOutline: THREE.LineLoop | null = null;
   private _selected: readonly string[] = [];
@@ -154,6 +161,7 @@ export class PlaybackCanvasController {
         return url ? loadAnimatedFrames(url, path) : null;
       },
       createAnimationSprite: (owner, spriteId, options) => createAnimationSprite(owner, spriteId, options),
+      getUnits: _options.getUnits,
       getTimelineInfo: () => {
         const timeline = _bridge.workspaceTimeline?.timeline;
         return timeline ? { name: timeline.name, notes: timeline.notes, tags: timeline.tags } : null;
@@ -183,6 +191,7 @@ export class PlaybackCanvasController {
     if ('addEventListener' in canvas) this.input.attach(canvas as HTMLCanvasElement);
     // Con zoom, arrastrar el video (no un dibujo) con el boton izquierdo mueve la vista.
     this.input.setPanFilter((hit) => !this._tool && this.engine.getCamera2dZoom() > 1 && (!hit || this.engine.getRendererObject(hit.rendererId)?.type === VideoComponentType.Video));
+    this.input.selectionTarget = (id, inner) => this.selectionTarget(id, inner);
     this._subscriptions.add(this.input.selection$.subscribe(ids => {
       this._selected = ids;
       this._refreshHandles();
@@ -297,13 +306,21 @@ export class PlaybackCanvasController {
       this._playback.pause();
       const index = event.hit?.object?.userData['annotationPointIndex'];
       this._pointIndex = typeof index === 'number' ? index : null;
-      this._resizeCorner = item.innerType === VideoComponentType.Magnifier
-        ? (event.hit?.object?.userData['annotationResizeCorner'] as { x: -1 | 1; y: -1 | 1 } | undefined) ?? null
-        : null;
-      // Arrastrar un hijo mueve el grupo de más arriba (los puntos, el propio dibujo).
-      let root = item;
-      while (this._pointIndex === null && this._resizeCorner === null && root.parentId && this._annotations.has(root.parentId)) root = this._annotations.get(root.parentId)!;
-      this._drag = structuredClone(root);
+      this._resizeCorner = (event.hit?.object?.userData['annotationResizeCorner'] as { x: -1 | 1; y: -1 | 1 } | undefined) ?? null;
+      this._resize = null;
+      if (this._resizeCorner) {
+        const renderer = this._drawing.getRenderer(item._id, item.innerType);
+        const box = renderer ? (event.hit?.object?.userData['annotationResizeBox'] as THREE.Box3 | undefined) : undefined;
+        if (renderer && box) {
+          renderer.rootGroupObject.updateWorldMatrix(true, false);
+          this._resize = { box: box.clone(), inverse: renderer.rootGroupObject.matrixWorld.clone().invert(), quaternion: renderer.rootGroupObject.quaternion.clone() };
+        }
+      }
+      // Como la referencia: se arrastra lo que se selecciona al tocar (el dibujo de más
+      // arriba hasta un grupo estándar; con Ctrl/Cmd o si ya estaba elegida, la pieza misma).
+      const inner = !!event.inner || this._selected.includes(item._id);
+      const id = this._pointIndex === null && this._resizeCorner === null ? this.selectionTarget(item._id, inner) : item._id;
+      this._drag = structuredClone(this._annotations.get(id ?? item._id) ?? item);
     }
     // Un clic sobre el video no reproduce ni pausa: eso queda sólo para los botones del reproductor.
     if (!this._drag) return;
@@ -312,20 +329,14 @@ export class PlaybackCanvasController {
       this._drag = null;
       this._pointIndex = null;
       this._resizeCorner = null;
+      this._resize = null;
       this._preview(original);
       return;
     }
     if (event.kind !== 'drag' && event.kind !== 'dragend') return;
     let next: AnnotationDocument;
-    if (this._resizeCorner) {
-      next = structuredClone(original);
-      const renderer = this._drawing.getRenderer(next._id, next.innerType)!;
-      renderer.rootGroupObject.updateWorldMatrix(true, false);
-      const worldDelta = new THREE.Vector3(event.delta.x, event.delta.y, 0);
-      const localDelta = renderer.rootGroupObject.worldToLocal(worldDelta.clone()).sub(renderer.rootGroupObject.worldToLocal(new THREE.Vector3()));
-      const corner = this._resizeCorner;
-      const dominant = Math.abs(localDelta.x) >= Math.abs(localDelta.y) ? corner.x * localDelta.x : corner.y * localDelta.y;
-      next.options!['radius'].value = Math.max(0.02, Math.min(4, original.options!['radius'].value + 2 * dominant));
+    if (this._resizeCorner && this._resize) {
+      next = resizeByCorner(original, this._resizeCorner, this._resize, event);
     } else if (this._pointIndex !== null) {
       next = structuredClone(original);
       const renderer = this._drawing.getRenderer(next._id, next.innerType)!;
@@ -336,13 +347,27 @@ export class PlaybackCanvasController {
       point.x.value += localDelta.x;
       point.y.value += localDelta.y;
     } else {
-      next = translateAnnotation(original, event.delta.x, event.delta.y);
+      const delta = this._parentDelta(original, event.delta.x, event.delta.y);
+      // Alt (como la referencia): el original no se mueve; al soltar aparece una copia corrida.
+      if ((event.originalEvent as MouseEvent | undefined)?.altKey) {
+        this.input.setGestureCursor('copy');
+        this._preview(original);
+        if (event.kind === 'dragend') {
+          this._drag = null;
+          this.input.setGestureCursor(null);
+          if (delta.x || delta.y) this._options.duplicateAnnotation?.(original._id, delta.x, delta.y);
+        }
+        return;
+      }
+      this.input.setGestureCursor(null);
+      next = translateAnnotation(original, delta.x, delta.y);
     }
     this._preview(next);
     if (event.kind === 'dragend') {
       this._drag = null;
       this._pointIndex = null;
       this._resizeCorner = null;
+      this._resize = null;
       if (event.delta.x || event.delta.y) this._options.saveAnnotation?.(next);
     }
   }
@@ -569,6 +594,43 @@ export class PlaybackCanvasController {
     this.engine.render();
   }
 
+  /**
+   * Como la referencia (ObjectInput): cuatro esquinas sobre la caja del dibujo,
+   * unidas por un recuadro, que giran y se inclinan con él.
+   */
+  private _addCornerHandles(renderer: BaseObjectRenderer<any>): void {
+    const root = renderer.rootGroupObject;
+    const box = localContentBox(root, this._anchorMarker);
+    if (box.isEmpty()) return;
+    const z = (box.min.z + box.max.z) / 2;
+    const corners: { x: -1 | 1; y: -1 | 1; at: THREE.Vector3 }[] = [
+      { x: -1, y: -1, at: new THREE.Vector3(box.min.x, box.min.y, z) },
+      { x: 1, y: -1, at: new THREE.Vector3(box.max.x, box.min.y, z) },
+      { x: 1, y: 1, at: new THREE.Vector3(box.max.x, box.max.y, z) },
+      { x: -1, y: 1, at: new THREE.Vector3(box.min.x, box.max.y, z) },
+    ];
+    this._resizeOutline = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(corners.map((c) => c.at)),
+      new THREE.LineBasicMaterial({ color: '#00d4ff', depthTest: false, depthWrite: false }),
+    );
+    this._resizeOutline.renderOrder = 1000;
+    renderer.addMesh(this._resizeOutline, 'resize-outline', false, true, root);
+    // Las manijas no se deforman con la escala del dibujo.
+    const sx = 1 / Math.max(Math.abs(root.scale.x), 1e-6);
+    const sy = 1 / Math.max(Math.abs(root.scale.y), 1e-6);
+    for (const corner of corners) {
+      const handle = new THREE.Mesh(new THREE.CircleGeometry(0.012, 16), new THREE.MeshBasicMaterial({ color: '#00d4ff', side: THREE.DoubleSide, depthTest: false }));
+      handle.position.copy(corner.at).setZ(z + 0.002);
+      handle.scale.set(sx, sy, 1);
+      handle.userData['annotationResizeCorner'] = { x: corner.x, y: corner.y };
+      handle.userData['annotationResizeBox'] = box;
+      renderer.addMesh(handle, 'resize-handle', true, true, root, InputOrder.EditionPoint);
+      this._handles.push(handle);
+    }
+    this.engine.markRenderAsDirty();
+    this.engine.render();
+  }
+
   private _clearHandles(): void {
     for (const handle of this._handles) {
       this.input.removeSelectableObject(handle);
@@ -585,6 +647,34 @@ export class PlaybackCanvasController {
     }
   }
 
+  /**
+   * Qué se selecciona al tocar un dibujo, como la referencia (ObjectInputController):
+   * se sube por los padres hasta el de más arriba, pero no se entra a un grupo
+   * estándar (sus piezas se eligen y mueven solas). Con `inner`, la pieza misma.
+   */
+  selectionTarget(id: string, inner: boolean): string | null {
+    let item = this._annotations.get(id);
+    if (!item) return id;
+    if (inner) return item._id;
+    const visited = new Set<string>();
+    while (item.parentId && !visited.has(item._id)) {
+      visited.add(item._id);
+      const parent = this._annotations.get(item.parentId);
+      if (!parent || parent.type === AnnotationType.Group) break;
+      item = parent;
+    }
+    return item._id;
+  }
+
+  /** Desplazamiento del lienzo llevado al espacio del grupo del dibujo (una pieza de un grupo girado o escalado). */
+  private _parentDelta(item: AnnotationDocument, dx: number, dy: number): { x: number; y: number } {
+    const parent = item.parentId ? this._drawing.getRenderer(item._id, item.innerType)?.rootGroupObject.parent : null;
+    if (!parent) return { x: dx, y: dy };
+    parent.updateWorldMatrix(true, false);
+    const local = parent.worldToLocal(new THREE.Vector3(dx, dy, 0)).sub(parent.worldToLocal(new THREE.Vector3()));
+    return { x: local.x, y: local.y };
+  }
+
   private _refreshHandles(): void {
     this._clearHandles();
     if (!this._options.allowEdition || this._selected.length !== 1) return;
@@ -592,32 +682,14 @@ export class PlaybackCanvasController {
     if (!item || item.options?.['isLocked']?.checked) return;
     const renderer = this._drawing.getRenderer(item._id, item.innerType);
     if (!renderer) return;
-    if (item.innerType === VideoComponentType.Magnifier) {
-      const half = Math.max(0.01, item.options!['radius'].value / 2);
-      const center = renderer.groupObject.position;
-      const corners = [
-        { x: -1 as const, y: -1 as const }, { x: 1 as const, y: -1 as const },
-        { x: 1 as const, y: 1 as const }, { x: -1 as const, y: 1 as const },
-      ];
-      const vertices = corners.map(({ x, y }) => new THREE.Vector3(center.x + x * half, center.y + y * half, 0.001));
-      this._resizeOutline = new THREE.LineLoop(
-        new THREE.BufferGeometry().setFromPoints(vertices),
-        new THREE.LineBasicMaterial({ color: '#00d4ff', depthTest: false, depthWrite: false }),
-      );
-      this._resizeOutline.renderOrder = 1000;
-      renderer.addMesh(this._resizeOutline, 'resize-outline', false, true, renderer.rootGroupObject);
-      for (const corner of corners) {
-        const handle = new THREE.Mesh(new THREE.CircleGeometry(0.012, 16), new THREE.MeshBasicMaterial({ color: '#00d4ff', side: THREE.DoubleSide, depthTest: false }));
-        handle.position.set(center.x + corner.x * half, center.y + corner.y * half, 0.002);
-        handle.userData['annotationResizeCorner'] = corner;
-        renderer.addMesh(handle, 'resize-handle', true, true, renderer.rootGroupObject, InputOrder.EditionPoint);
-        this._handles.push(handle);
-      }
-      this.engine.markRenderAsDirty();
-      this.engine.render();
+    // Un grupo estándar no tiene transformación propia (como la referencia): sin esquinas.
+    // Como la referencia, también una pieza elegida dentro de un grupo (Ctrl+clic o grupo estándar).
+    if (!NoCornerTypes.has(item.innerType) && item.type !== AnnotationType.Group) {
+      this._addCornerHandles(renderer);
       return;
     }
-    if (![VideoComponentType.Line, VideoComponentType.Polygon, VideoComponentType.Freehand].includes(item.innerType)) return;
+    // Como la referencia: la línea y el polígono se editan por sus puntos (la mano alzada sólo se mueve).
+    if (![VideoComponentType.Line, VideoComponentType.Polygon].includes(item.innerType)) return;
     for (const [index, point] of item.options!['points'].entries()) {
       const handle = new THREE.Mesh(new THREE.CircleGeometry(0.012, 16), new THREE.MeshBasicMaterial({ color: '#00d4ff', side: THREE.DoubleSide, depthTest: false }));
       handle.position.set(point.x.value, point.y.value, 0.001);
@@ -728,4 +800,74 @@ export class PlaybackCanvasController {
     this._videoRenderers.forEach((v) => v.destroy());
     this._videoRenderers = [];
   }
+}
+
+/** Los que no llevan esquinas (como la referencia): tienen su propia edición o no se escalan. */
+const NoCornerTypes: ReadonlySet<VideoComponentType> = new Set([
+  VideoComponentType.Line, VideoComponentType.Polygon, VideoComponentType.Freehand, VideoComponentType.Trace, VideoComponentType.FutureTrail,
+  VideoComponentType.Dragger, VideoComponentType.TeamSize, VideoComponentType.Offside, VideoComponentType.FieldRadar, VideoComponentType.ChromaKey,
+  VideoComponentType.Video, VideoComponentType.Slide, VideoComponentType.TacticalBoard, VideoComponentType.Field3d,
+]);
+
+/** Caja de lo que dibuja un renderer (y lo que cuelga de él) en su propio espacio, sin las ayudas de edición. */
+export function localContentBox(root: THREE.Object3D, skip: THREE.Object3D | null = null): THREE.Box3 {
+  root.updateWorldMatrix(true, true);
+  const inverse = root.matrixWorld.clone().invert();
+  const box = new THREE.Box3();
+  const visit = (object: THREE.Object3D) => {
+    if (object === skip || !object.visible || (object.userData as { isEdition?: boolean }).isEdition) return;
+    const geometry = (object as THREE.Object3D & { geometry?: THREE.BufferGeometry }).geometry;
+    if (geometry?.isBufferGeometry && object !== root) {
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      const own = geometry.boundingBox;
+      if (own && !own.isEmpty() && Number.isFinite(own.min.x)) box.union(own.clone().applyMatrix4(inverse.clone().multiply(object.matrixWorld)));
+    }
+    for (const child of object.children) visit(child);
+  };
+  visit(root);
+  return box;
+}
+
+/**
+ * Cambio de tamaño por una esquina, como la referencia: cambia la escala del
+ * dibujo y deja fija la esquina opuesta (con Alt, el centro). Sin Shift se
+ * mantiene la proporción. `delta` es el desplazamiento desde el inicio.
+ */
+export function resizeByCorner(
+  original: AnnotationDocument,
+  corner: { x: -1 | 1; y: -1 | 1 },
+  start: { box: THREE.Box3; inverse: THREE.Matrix4; quaternion: THREE.Quaternion },
+  event: Pick<CanvasInputEvent, 'delta' | 'originalEvent'>,
+): AnnotationDocument {
+  const next = structuredClone(original);
+  const options = next.options!;
+  const keys = event.originalEvent as { shiftKey?: boolean; altKey?: boolean };
+  // Desplazamiento llevado al espacio del dibujo al empezar (sin su escala).
+  const toLocal = (v: THREE.Vector3) => v.applyMatrix4(start.inverse);
+  const local = toLocal(new THREE.Vector3(event.delta.x, event.delta.y, 0)).sub(toLocal(new THREE.Vector3()));
+  const width = Math.max(start.box.max.x - start.box.min.x, 1e-6);
+  const height = Math.max(start.box.max.y - start.box.min.y, 1e-6);
+  const fromCenter = !!keys.altKey;
+  const grow = fromCenter ? 2 : 1;
+  let fx = 1 + (grow * corner.x * local.x) / width;
+  let fy = 1 + (grow * corner.y * local.y) / height;
+  if (!keys.shiftKey) {
+    // Mantiene la proporción con el eje que más se movió.
+    const f = Math.abs(fx - 1) >= Math.abs(fy - 1) ? fx : fy;
+    fx = f;
+    fy = f;
+  }
+  fx = Math.max(fx, 0.02);
+  fy = Math.max(fy, 0.02);
+  const scale0 = new THREE.Vector3(options['scale'].x.value, options['scale'].y.value, options['scale'].z?.value ?? 1);
+  const scale1 = new THREE.Vector3(scale0.x * fx, scale0.y * fy, scale0.z);
+  // Punto que queda quieto: la esquina opuesta (o el centro con Alt), en el espacio del dibujo.
+  const fixed = fromCenter
+    ? start.box.getCenter(new THREE.Vector3())
+    : new THREE.Vector3(corner.x > 0 ? start.box.min.x : start.box.max.x, corner.y > 0 ? start.box.min.y : start.box.max.y, (start.box.min.z + start.box.max.z) / 2);
+  const before = fixed.clone().multiply(scale0).applyQuaternion(start.quaternion);
+  const after = fixed.clone().multiply(scale1).applyQuaternion(start.quaternion);
+  options['scale'] = { ...options['scale'], x: { value: scale1.x }, y: { value: scale1.y } };
+  options['position'] = { ...options['position'], x: { value: options['position'].x.value + before.x - after.x }, y: { value: options['position'].y.value + before.y - after.y } };
+  return next;
 }

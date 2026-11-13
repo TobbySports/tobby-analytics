@@ -6,7 +6,7 @@ import { VideoComponentType } from '../../models/rendering/video-component-type.
 import { RendererAnimationEngine } from './animations/renderer-animation-engine';
 import { RenderingContext } from './base-object.renderer';
 import { createDefaultRenderingController } from './controllers/default-controllers';
-import { polylineLength, Vec3 } from './geometry/curve.utils';
+import { polylineLength, smoothFreehand, smoothThroughPoints, Vec3 } from './geometry/curve.utils';
 import { FillMaterial } from './geometry/fill-material';
 import { RibbonLineMaterial } from './geometry/line-material';
 import { createPlanarShape, shapeOutline } from './geometry/shape.utils';
@@ -143,6 +143,32 @@ describe('formas y materiales', () => {
     expect(shapeOutline(createPlanarShape('hexagon', 0))).toHaveLength(7);
   });
 
+  it('como la referencia: hexágono con punta a los costados, triángulo centrado por su caja y redondeo según el ancho', () => {
+    const hexagon = shapeOutline(createPlanarShape('hexagon', 0));
+    // Puntas a izquierda y derecha (empieza en 90°).
+    expect(hexagon.some(([x, y]) => Math.abs(x - 1) < 1e-9 && Math.abs(y - 0.5) < 1e-9)).toBe(true);
+    expect(hexagon.some(([x, y]) => Math.abs(x) < 1e-9 && Math.abs(y - 0.5) < 1e-9)).toBe(true);
+    const triangle = shapeOutline(createPlanarShape('triangle', 0));
+    const ys = triangle.map(([, y]) => y);
+    // La caja del triángulo queda centrada en el cuadrado (como geometry.center()).
+    expect((Math.min(...ys) + Math.max(...ys)) / 2).toBeCloseTo(0.5);
+    // Más ancho = esquinas más chicas (el redondeo se divide por el ancho).
+    const corner = (width: number) => Math.max(...shapeOutline(createPlanarShape('triangle', 0.2, width, 0.2)).map(([, y]) => y));
+    expect(corner(2)).toBeGreaterThan(corner(0.2));
+  });
+
+  it('como la referencia, en 3D la altura del arco se multiplica por la proporción de la cancha', () => {
+    const settings = { curvature: 0, height: 0.1, heightCenter: 0, is3d: true };
+    const peak = (fieldAspectRatio?: number) => Math.max(...buildSegmentCurve([0, 0, 0], [1, 0, 0], { ...settings, fieldAspectRatio }).map(([, , z]) => z));
+    expect(peak(1.5)).toBeCloseTo(peak(1) * 1.5);
+  });
+
+  it('como la referencia, la mano alzada es más suave que una curva por los puntos medios', () => {
+    const zigzag: Vec3[] = [[0, 0, 0], [0.1, 0.1, 0], [0.2, 0, 0], [0.3, 0.1, 0], [0.4, 0, 0]];
+    const peak = (points: Vec3[]) => Math.max(...points.map(([, y]) => y));
+    expect(peak(smoothFreehand(zigzag))).toBeLessThan(peak(smoothThroughPoints(zigzag)));
+  });
+
   it('el relleno cambia entre pleno, rayas y cuadros', () => {
     const material = new FillMaterial({ type: 'stripes' });
     expect(material.fillType).toBe('stripes');
@@ -230,6 +256,19 @@ describe('lineas', () => {
     animations.seek(2000, 0);
     line.update(null);
     expect(bbox(line.lineMesh).max.x).toBeCloseTo(1);
+  });
+
+  it('como la referencia, el polígono se dibuja lado por lado: cada uno con su largo y su propio inicio', () => {
+    const { rendering } = setup();
+    const options = createPolygonOptions({ points: pts([0, 0], [0.4, 0], [0.4, 0.2]), closed: { checked: true } }, null, 'p', 'db', null);
+    const polygon = add<PolygonRenderer>(rendering, 'p', VideoComponentType.Polygon, options);
+    const geometry = polygon.lineMesh.geometry;
+    const lengths = new Set(Array.from(geometry.getAttribute('segmentLength').array as Float32Array).map((v) => v.toFixed(3)));
+    // Tres lados: 0,4, 0,2 y la diagonal de cierre.
+    expect([...lengths].sort()).toEqual(['0.200', '0.400', (Math.hypot(0.4, 0.2)).toFixed(3)].sort());
+    // Cada lado empieza en U = 0 (su propio inicio oscuro y desvanecido).
+    const us = Array.from(geometry.getAttribute('uv').array as Float32Array).filter((_, i) => i % 2 === 0);
+    expect(us.filter((u) => u < 0.001).length).toBeGreaterThanOrEqual(3 * 2);
   });
 
   it('el poligono cerrado tiene relleno y no lleva flecha', () => {

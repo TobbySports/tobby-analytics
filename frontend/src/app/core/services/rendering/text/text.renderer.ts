@@ -7,6 +7,7 @@ import { cssAlpha, cssToThreeColor } from '../../../utils/color.utils';
 import type { ReadonlyTimeCode } from '../../playback/playback.class';
 import { BaseObjectRenderer, RenderingContext } from '../base-object.renderer';
 import { RenderingType } from '../rendering.model';
+import { ShapePlanarRenderer } from '../shapes/shape.renderers';
 import { createTroikaText, getFontUrl, loadSystemFonts, needsSystemFonts, TextGlyphSize, TextMeshLike } from './text-mesh';
 import { parseTextVariables, replaceTextVariables, TextVariable } from './text-variables';
 
@@ -110,7 +111,15 @@ export class TextRenderer extends BaseObjectRenderer<TextOptions> {
 
   protected override onUpdate(_timeCode: ReadonlyTimeCode | null): void {
     this._refreshText(false);
+    // Si cambió de padre o se activó/desactivó el ajuste, la forma se vuelve a ajustar.
+    const fitKey = `${this.parentId}|${!!(this.options as { fitParentBounds?: { checked: boolean } }).fitParentBounds?.checked}`;
+    if (fitKey !== this._fitKey && this.textMesh.geometry?.boundingBox) {
+      this._fitKey = fitKey;
+      this.fitParentBounds();
+    }
   }
+
+  private _fitKey = '';
 
   protected override onOpacity(): void {
     this.textMesh.fillOpacity = cssAlpha(this.options.color.color) * this.opacity;
@@ -174,6 +183,7 @@ export class TextRenderer extends BaseObjectRenderer<TextOptions> {
         notes: info?.notes ?? null,
         tags: info?.tags ?? null,
         teamDimension: (team, dimension) => this._teamDimension(team, dimension),
+        ...(this.context.getUnits?.() ?? {}),
       },
       this._variables,
     );
@@ -201,10 +211,33 @@ export class TextRenderer extends BaseObjectRenderer<TextOptions> {
     this.groupObject.position.set(Number.isFinite(width) ? width * x : 0, Number.isFinite(height) ? 0.5 * height * y : 0, z);
   }
 
+  /**
+   * Como la referencia: con `fitParentBounds`, la forma plana de la que cuelga
+   * el texto crece para abarcarlo (se recalcula cada vez que el texto cambia).
+   */
+  fitParentBounds(): void {
+    const parentId = this.parentId;
+    if (!parentId) return;
+    const parent = this.renderEngine.getRendererObject(parentId);
+    if (!(parent instanceof ShapePlanarRenderer)) return;
+    const fit = !!(this.options as { fitParentBounds?: { checked: boolean } }).fitParentBounds?.checked;
+    const box = this.textMesh.geometry?.boundingBox;
+    if (!fit || !box || box.isEmpty()) {
+      parent.fitToContent(null);
+      return;
+    }
+    // Caja del texto llevada al espacio donde cuelgan los hijos de la forma.
+    this.rootGroupObject.updateWorldMatrix(true, true);
+    parent.groupObject.updateWorldMatrix(true, false);
+    const toParent = parent.groupObject.matrixWorld.clone().invert().multiply(this.textMesh.matrixWorld);
+    parent.fitToContent(box.clone().applyMatrix4(toParent));
+  }
+
   private _sync(): void {
     this.textMesh.sync(() => {
       const a = this.options.anchorPointVisualization;
       if (a) this.updateAnchorPoint(a.x.value, a.y.value, a.z.value);
+      this.fitParentBounds();
       this.markResourcesAsReady();
       this.markRenderAsDirty();
       if (!this._synced$.closed) {

@@ -95,7 +95,7 @@ describe('variables de texto', () => {
 
   it('sin tracking muestra valores neutros y con datos convierte unidades', () => {
     const base = { time: 0, startTime: 0, endTime: 0 };
-    expect(replaceTextVariables('%name% %speed.kmh.1% %distance.m.0%', base)).toBe('Nombre 0.0 km/h 0 m');
+    expect(replaceTextVariables('%name% %speed.kmh.1% %distance.m.0%', base)).toBe('Name 0.0 km/h 0.0 m');
     expect(replaceTextVariables('%speed.mph.0%', { ...base, speed: () => 10 })).toBe('22 mph');
     expect(replaceTextVariables('%distance.yd.1%', { ...base, distance: () => 10 })).toBe('10.9 yd');
     expect(replaceTextVariables('%speed.default-kmh.0%', { ...base, speed: () => 5, speedUnit: SpeedType.Mph })).toBe('11 mph');
@@ -249,6 +249,77 @@ describe('imagenes', () => {
     expect([legacy.fillMesh.position.x, legacy.groupObject.position.x]).toEqual([0, -0.2]);
   });
 
+  it('como la referencia, los textos con «default-» usan las unidades elegidas en los ajustes', () => {
+    const { rendering } = setup(0, { getUnits: () => ({ speedUnit: SpeedType.Mph, distanceUnit: DistanceType.Yards }) });
+    const options = createTextAnnotationOptions({ text: { text: '%speed.default-kmh% %distance.default-m%' } } as any, media, 'u', 'db', null);
+    rendering.addRenderer('u', VideoComponentType.Text, options);
+    rendering.markAsReady('u', VideoComponentType.Text);
+    const text = rendering.getRenderer('u', VideoComponentType.Text) as TextRenderer;
+    text.update(null);
+    expect(text.textMesh.text).toBe('0.0 mph 0.0 yd');
+  });
+
+  it('como la referencia, la forma crece para abarcar su texto con «ajustar la forma al texto» (fitParentBounds)', () => {
+    const { rendering } = setup();
+    // Caja de 0,2 × 0,1 centrada; el texto de prueba mide 0,3 de ancho.
+    rendering.addRenderer('box', VideoComponentType.ShapePlanar, createShapePlanarAnnotationOptions({ size: { x: { value: 0.2 }, y: { value: 0.1 } }, centeredShape: { checked: true } }, media, 'box', 'db', null));
+    rendering.markAsReady('box', VideoComponentType.ShapePlanar);
+    // El texto de prueba va de 0 a 0,3 en X: se corre para quedar centrado en la caja (como el de troika).
+    const options = createTextAnnotationOptions({ text: { text: '12:00' }, fontSize: { value: 0.02 }, fitParentBounds: { checked: true }, position: { x: { value: -0.15 }, y: { value: 0 }, z: { value: 0 } } } as any, media, 'txt', 'db', null);
+    rendering.addRenderer('txt', VideoComponentType.Text, options);
+    rendering.markAsReady('txt', VideoComponentType.Text);
+    rendering.setParentId('txt', VideoComponentType.Text, 'box', VideoComponentType.ShapePlanar);
+    rendering.updateHierarchy('txt', VideoComponentType.Text);
+    const text = rendering.getRenderer('txt', VideoComponentType.Text) as TextRenderer;
+    const box = rendering.getRenderer('box', VideoComponentType.ShapePlanar) as ShapePlanarRenderer;
+    text.update(null);
+    const container = box.fillMesh.parent!;
+    // El texto (0,3) sobresale de la caja (0,2): crece × 1,5 y un 5 % de margen.
+    expect(container.scale.x).toBeCloseTo(1.5 * 1.05);
+    // Nunca se achica por debajo de su tamaño.
+    expect(container.scale.y).toBeGreaterThanOrEqual(1);
+    // Sin la opción, vuelve a su tamaño.
+    rendering.updateRenderer('txt', VideoComponentType.Text, options, { ...options, fitParentBounds: { checked: false } });
+    text.update(null);
+    expect(container.scale.x).toBe(1);
+  });
+
+  it('al cambiar de rectángulo a hexágono redondeado el borde sale completo (todos sus tramos)', () => {
+    const { context } = setup(0);
+    const options = createShapePlanarAnnotationOptions({ size: { x: { value: 0.4 }, y: { value: 0.2 } }, strokeWidth: { value: 0.21 } }, media, 'hex', 'db', null) as any;
+    const shape = new ShapePlanarRenderer(context, 'hex', options);
+    shape.create();
+    shape.markAsReady();
+    const segments = () => (shape.strokeMesh.geometry.getAttribute('instanceStart') as THREE.InterleavedBufferAttribute).count;
+    const rectangle = segments();
+    // Lo que hace three.js al dibujar: recuerda cuántos tramos tenía.
+    (shape.strokeMesh.geometry as unknown as { _maxInstanceCount: number })._maxInstanceCount = rectangle;
+    const next = structuredClone(options);
+    next.shapeType.selected = 'hexagon';
+    next.borderRadius.value = 0.5;
+    shape.setOptions(next);
+    shape.updateGeometry();
+    const geometry = shape.strokeMesh.geometry as unknown as { _maxInstanceCount?: number };
+    expect(segments()).toBeGreaterThan(rectangle);
+    // Geometría nueva: sin el conteo viejo, three.js dibuja todos los tramos.
+    expect(geometry._maxInstanceCount).toBeUndefined();
+  });
+
+  it('la transición «Contorno de Forma» engrosa el borde (progreso × valor), como la referencia', () => {
+    const { context } = setup(0);
+    const shape = new ShapePlanarRenderer(context, 'stroke', createShapePlanarAnnotationOptions({ strokeWidth: { value: 0.01 } }, media, 'stroke', 'db', null) as any);
+    shape.create();
+    shape.markAsReady();
+    const width = () => (shape as unknown as { _strokeMaterial: { linewidth: number } })._strokeMaterial.linewidth;
+    const base = width();
+    shape.applyAnimationValue('stroke', 0.5, { id: 'shape-stroke', type: 'in', targetParams: [{ container: 'stroke', from: 1, to: 0, data: { value: 0.02 } }] } as any);
+    shape.update(null);
+    expect(width()).toBeCloseTo(base * 2);
+    shape.applyAnimationValue('stroke', null, { id: 'shape-stroke', type: 'in', targetParams: [] } as any);
+    shape.update(null);
+    expect(width()).toBeCloseTo(base);
+  });
+
   it('el rectángulo se rellena con su imagen, teñida y con el desplazamiento de la forma', async () => {
     const texture = new THREE.Texture();
     const loadImageTexture = vi.fn(async () => texture);
@@ -286,6 +357,9 @@ describe('imagenes', () => {
     rendering.updateRenderer('g', VideoComponentType.Group, options, { ...options, opacity: { value: 0.2 } } as any);
     group.update(null);
     expect(shape.opacity).toBeCloseTo(0.2);
+    // Como la referencia, la transición (aparecer a la mitad) se multiplica por la opacidad del grupo.
+    group.opacityAnimation = 0.5;
+    expect(shape.opacity).toBeCloseTo(0.1);
   });
 
   it('la marca de agua es una imagen propia abajo a la derecha, encima de todo', async () => {

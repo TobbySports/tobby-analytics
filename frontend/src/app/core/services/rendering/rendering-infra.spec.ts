@@ -243,7 +243,11 @@ describe('transiciones', () => {
     expect(interpolateTarget({ container: 'scale', from: 0, keyframes: [10, 0] }, 0.5)).toBe(10);
     expect(interpolateTarget({ container: 'scale', from: 0, keyframes: [10, 0] }, 0.75)).toBe(5);
     expect(interpolateTarget({ container: 'opacity', from: 0, to: 1 }, 2)).toBe(1);
-    expect(loopTarget({ container: 'scale', from: 1, to: 2 }, 0, 0.5)).toMatchObject({ from: 1.5, to: 2.5 });
+    // Como la referencia: el bucle va de desplazamiento − amplitud a desplazamiento + amplitud.
+    expect(loopTarget({ container: 'scale', from: 1, to: 2 }, 0, 0.5)).toMatchObject({ from: -0.5, to: 0.5 });
+    expect(loopTarget({ container: 'rotation', from: 0, to: Math.PI * 2 }, 0.25, 1)).toMatchObject({ from: -0.75, to: 1.25 });
+    // Los bucles propios sin factores no cambian.
+    expect(loopTarget({ container: 'scale', from: 1, to: 1.15 })).toMatchObject({ from: 1, to: 1.15 });
   });
 
   it('el renderer aparece y desaparece segun el tiempo, y la salida gana', () => {

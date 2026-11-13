@@ -263,6 +263,18 @@ describe('FieldRadarRenderer', () => {
     return { engine, radar, context };
   }
 
+  it('la transición «Posición de Cámara» corre la cámara virtual (progreso × desplazamiento), como la referencia', () => {
+    const { radar } = createRadar(1, { useCamera3d: { checked: true } });
+    const x0 = radar.camera3d.position.x;
+    radar.applyAnimationValue('cameraPosition', 0.5, { id: 'camera-position', type: 'in', targetParams: [{ container: 'cameraPosition', from: 0, to: 1, data: { x: { value: 0.4 }, y: { value: 0 }, z: { value: 0.2 } } }] } as any);
+    radar.update(new TimeCode({ timeCode: 1, frameRate: 25 }) as any);
+    expect(radar.camera3d.position.x).toBeCloseTo(x0 + 0.2);
+    radar.applyAnimationValue('cameraPosition', null, { id: 'camera-position', type: 'in', targetParams: [] } as any);
+    radar.update(new TimeCode({ timeCode: 1, frameRate: 25 }) as any);
+    expect(radar.camera3d.position.x).toBeCloseTo(x0);
+    radar.destroy();
+  });
+
   it('vive en su propia escena, con fondo y la cancha a lo alto del lienzo', () => {
     const { engine, radar } = createRadar();
     expect(engine.scenes.includes(radar.scene)).toBe(true);

@@ -41,6 +41,7 @@ export class FlexibleLayoutService {
   private readonly _saved = toSignal(this._storage.ready$.pipe(switchMap((ready) => (ready ? this._storage.flexibleLayout.data$ : of(null)))), { initialValue: null });
   private readonly _local = signal<LayoutState | null>(null);
   private readonly _panels = signal<readonly LayoutPanelDefinition[]>([]);
+  private readonly _titles = signal<Readonly<Record<string, string>>>({});
 
   readonly panels = this._panels.asReadonly();
   readonly layout = computed<LayoutState>(() => {
@@ -54,7 +55,17 @@ export class FlexibleLayoutService {
   }
 
   title(id: string): string {
-    return this._panels().find((p) => p.id === id)?.title ?? id;
+    return this._titles()[id] ?? this._panels().find((p) => p.id === id)?.title ?? id;
+  }
+
+  /** Título que pone el propio panel (ej. «Configuración de Elemento: Forma»); `null` vuelve al de siempre. */
+  setTitle(id: string, title: string | null): void {
+    // `update` no lee la señal como dependencia: se puede llamar desde un efecto.
+    this._titles.update((titles) => {
+      if ((titles[id] ?? null) === title) return titles;
+      const { [id]: _previous, ...rest } = titles;
+      return title ? { ...rest, [id]: title } : rest;
+    });
   }
 
   move(id: string, column: number, index: number, newColumn = false): void {

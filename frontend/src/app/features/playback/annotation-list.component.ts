@@ -119,6 +119,11 @@ export class AnnotationListComponent {
         { id: 'visible', label: 'Visible', checked: visible },
         { id: 'locked', label: 'Bloqueado', checked: locked },
         { id: 'order', label: 'Orden', children: [{ id: 'up', label: 'Encima', icon: '↑' }, { id: 'down', label: 'Debajo', icon: '↓' }] },
+        // Líneas, polígonos y mano alzada: agregar un punto en el último tramo o quitar el último.
+        ...(!many && PointTypes.includes(item.innerType) ? [{ id: 'points', label: 'Puntos', children: [
+          { id: 'point-add', label: 'Agregar punto' },
+          { id: 'point-remove', label: 'Quitar el último punto', disabled: pointCount(item) <= (item.innerType === VideoComponentType.Polygon ? 3 : 2) },
+        ] }] : []),
         { id: ContextMenuSeparator, label: '' },
         // Las mismas teclas que atiende el lienzo.
         { id: 'duplicate', label: 'Duplicar', shortcutLabel: 'Ctrl+D' },
@@ -152,6 +157,12 @@ export class AnnotationListComponent {
       case 'up':
       case 'down':
         this.run(() => this.editor.moveOrder(target, item._id, id));
+        return;
+      case 'point-add':
+        this.run(() => this.editor.editPoint(target, item._id, Math.max(0, pointCount(item) - 2), 'insert'));
+        return;
+      case 'point-remove':
+        this.run(() => this.editor.editPoint(target, item._id, pointCount(item) - 1, 'remove'));
         return;
       case 'duplicate':
         this.run(() => this.session.duplicate());
@@ -233,3 +244,7 @@ const TypeNames: Partial<Record<VideoComponentType, string>> = {
   [VideoComponentType.Magnifier]: 'lupa',
   [VideoComponentType.Dragger]: 'arrastrador',
 };
+
+/** Tipos con puntos que se pueden agregar o quitar. */
+const PointTypes: readonly VideoComponentType[] = [VideoComponentType.Line, VideoComponentType.Polygon, VideoComponentType.Freehand];
+const pointCount = (item: AnnotationDocument) => (item.options?.['points'] as unknown[] | undefined)?.length ?? 0;
