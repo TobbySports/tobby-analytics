@@ -9,3 +9,5 @@ shared-types = { path = "../shared-types" }
 serde.workspace = true
 serde_json.workspace = true
 rusqlite = { version = "0.31", features = ["bundled"] }
+uuid = { version = "1.29.2", features = ["v4"] }
+chrono = "0.4.45"
