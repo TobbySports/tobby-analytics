@@ -1,3 +1,6 @@
+import { ClipRecorderService } from '../../core/services/recording/clip-recorder.service';
+import { ContextMenuSeparator, ContextMenuService, type ContextMenuElement } from '../../core/services/context-menu.service';
+import { DistanceType, SpeedType } from '../../core/models/units.model';
 import { AfterViewInit, Component, computed, effect, ElementRef, inject, input, OnDestroy, signal, untracked, viewChild } from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
@@ -82,6 +85,7 @@ const ImageExtensions = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'apng', 'bmp'];
               <button (click)="cancelColorPick()">Cancelar</button>
             }
             <button [attr.aria-pressed]="showcase.active()" (click)="toggleShowcase()">{{ showcase.active() ? 'Salir de la presentación' : 'Presentación' }}</button>
+            <button class="more" aria-haspopup="menu" aria-label="Más opciones del video" title="Más opciones" (click)="openCanvasMenu($event)">≡</button>
             <span class="hint">{{ hint() }}</span>
           </div>
           @if (showcase.active() && showcasePresets().length) {
@@ -182,6 +186,66 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   protected readonly showcase = inject(ShowcaseService);
   private readonly _visualizations = inject(VisualizationService);
   private readonly _canvasOptions = inject(CanvasService);
+  private readonly _canvasMenu = inject(ContextMenuService);
+  private readonly _clips = inject(ClipRecorderService);
+
+  /**
+   * Menú ≡ del video, con las opciones y el orden de la referencia. Lo que
+   * depende del tracking o todavía no está conectado se muestra deshabilitado.
+   */
+  protected openCanvasMenu(event: MouseEvent): void {
+    const canvas = this._canvasOptions;
+    const soon = { disabled: true, shortcutLabel: 'próximamente' };
+    const menu: ContextMenuElement = {
+      id: 'canvas', label: 'Video', children: [
+        { id: 'anchor-point-visualization', label: 'Mostrar Punto de Anclaje de Visualización', checked: canvas.showAnchorPoint() },
+        { id: 'anchor-point-tracking', label: 'Mostrar Punto de Anclaje de Tracking', ...soon },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'distance', label: 'Unidad de Distancia', children: [
+          { id: 'distance-meters', label: 'Metros', checked: canvas.distanceUnit() === DistanceType.Meters },
+          { id: 'distance-yards', label: 'Yardas', checked: canvas.distanceUnit() === DistanceType.Yards },
+        ] },
+        { id: 'speed', label: 'Unidad de Velocidad', children: [
+          { id: 'speed-kmh', label: 'Km/h', checked: canvas.speedUnit() === SpeedType.Kmh },
+          { id: 'speed-mph', label: 'Mph', checked: canvas.speedUnit() === SpeedType.Mph },
+        ] },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'field-tracking-hint', label: 'Mostrar Indicación de Tracking de Campo', ...soon },
+        { id: 'player-tracking-hint', label: 'Mostrar Indicación de Tracking de Jugadores', ...soon },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'record-clip', label: 'Grabar Clip', shortcutLabel: 'R' },
+        { id: 'save-clip', label: 'Guardar Clip', shortcutLabel: 'S' },
+        { id: 'record-clip-in-container', label: 'Grabar Clip en la Carpeta Seleccionada', shortcutLabel: 'Ctrl+Mayús+R' },
+        { id: 'save-clip-in-container', label: 'Guardar Clip en la Carpeta Seleccionada', shortcutLabel: 'Ctrl+Mayús+S' },
+        { id: 'save-clip-settings', label: 'Ajustes de Guardar Clip...', shortcutLabel: 'Ctrl+Alt+Mayús+S' },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'clip-description-hint', label: 'Mostrar Descripción del Clip', checked: canvas.showClipDescription() },
+        { id: 'clip-description-settings', label: 'Ajustes de Descripción del Clip...', ...soon },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'performance', label: 'Rendimiento', children: [
+          { id: 'hardware-acceleration', label: 'Usar Aceleración por Hardware', checked: canvas.isHardwareAccelerationEnabled('Annotation') },
+          { id: 'direct-gpu-rendering', label: 'Usar Renderizado Directo en GPU', ...soon },
+        ] },
+      ],
+    };
+    this._canvasMenu.open(event.clientX, event.clientY, menu, (id) => {
+      switch (id) {
+        case 'anchor-point-visualization': return canvas.toggleAnchorPoint();
+        case 'distance-meters': return canvas.setDistanceUnit(DistanceType.Meters);
+        case 'distance-yards': return canvas.setDistanceUnit(DistanceType.Yards);
+        case 'speed-kmh': return canvas.setSpeedUnit(SpeedType.Kmh);
+        case 'speed-mph': return canvas.setSpeedUnit(SpeedType.Mph);
+        case 'record-clip': return this._clips.startRecording();
+        case 'save-clip': return void this._clips.saveClip();
+        case 'record-clip-in-container': return this._clips.startRecording(true);
+        case 'save-clip-in-container': return void this._clips.saveClip(true);
+        case 'save-clip-settings': return void this._clips.setClipSettings();
+        case 'clip-description-hint': return canvas.toggleClipDescription();
+        // Como la referencia, sólo la de este reproductor (se aplica al abrir otra secuencia).
+        case 'hardware-acceleration': return canvas.setHardwareAcceleration('Annotation', !canvas.isHardwareAccelerationEnabled('Annotation'));
+      }
+    });
+  }
   private readonly _coding = inject(CodingService);
   private readonly _dialogs = inject(FileDialogService);
   private readonly _sources = inject(MediaSourceService);
