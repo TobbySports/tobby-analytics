@@ -78,7 +78,7 @@ export class App implements OnInit, OnDestroy {
     if (isTauri()) {
       void getCurrentWindow().onDragDropEvent((event) => {
         const payload = event.payload;
-        if (payload.type === 'drop') void this.run(() => this.importDroppedFiles(payload.paths));
+        if (payload.type === 'drop') void this.run(() => this.importDroppedFiles(payload.paths, this.dropFolderAt(payload.position)));
       }).then((unlisten) => { this.unlistenFileDrop = unlisten; }).catch(() => undefined);
     }
     void this.menuBar.setup({
@@ -250,14 +250,34 @@ export class App implements OnInit, OnDestroy {
     if (timelines.length) await this.select(timelines[0]._id);
   }
 
-  private async importDroppedFiles(paths: string[]): Promise<void> {
+  /**
+   * Carpeta donde caen los videos soltados (como en el organizador de referencia):
+   * sobre una carpeta, dentro de ella; sobre una secuencia, junto a ella; en otro
+   * lugar, en la carpeta abierta del organizador.
+   */
+  private dropFolderAt(position: { x: number; y: number } | undefined): string | null {
+    const db = this.workspace();
+    if (!db) return null;
+    const fallback = this.focusedFolderId();
+    if (!position) return fallback;
+    // Tauri da la posición en píxeles físicos.
+    const ratio = window.devicePixelRatio || 1;
+    const target = document.elementFromPoint(position.x / ratio, position.y / ratio);
+    const row = target?.closest('app-organizer-panel [data-row-id]')?.getAttribute('data-row-id');
+    if (!row) return fallback;
+    const element = this.organizer.getElementsByWorkspaceId(db.id).find((e) => e._id === row);
+    if (!element) return fallback;
+    return element.type === DatabaseType.Container ? element._id : (element.parentId ?? null);
+  }
+
+  private async importDroppedFiles(paths: string[], parentId: string | null = this.focusedFolderId()): Promise<void> {
     const db = this.workspace();
     if (!db) throw new Error('Abre un proyecto antes de soltar archivos');
     const videos = paths.filter(path => VideoExtensions.some(extension => extension === path.split('.').pop()?.toLowerCase()));
     const events = paths.filter(path => /\.(csv|xml)$/i.test(path));
     if (!videos.length && !events.length) throw new Error('Suelta videos o archivos de eventos XML/CSV');
     if (videos.length) {
-      const timelines = await this.organizer.addTimelinesFromVideoPaths(db.id, { timelineType: TimelineType.Coding, parentId: this.focusedFolderId() }, videos);
+      const timelines = await this.organizer.addTimelinesFromVideoPaths(db.id, { timelineType: TimelineType.Coding, parentId }, videos);
       if (timelines.length) await this.select(timelines[0]._id);
     }
     if (events.length && !this.coding.timeline()) throw new Error('Selecciona una secuencia para importar eventos');

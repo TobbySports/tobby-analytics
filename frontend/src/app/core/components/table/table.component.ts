@@ -43,7 +43,7 @@ const ColumnDragMime = 'application/x-tobby-table-column';
         </div>
         <div class="body" [style.height.px]="state.nodes().length * state.rowHeight()">
           @for (node of visibleNodes(); track rowId(node); let i = $index) {
-            <div class="row" role="row" [attr.aria-selected]="state.isSelected(rowId(node))" [attr.aria-level]="node.level + 1"
+            <div class="row" role="row" [attr.data-row-id]="rowId(node)" [attr.aria-selected]="state.isSelected(rowId(node))" [attr.aria-level]="node.level + 1"
               [attr.aria-expanded]="node.expandable ? node.expanded : null" [attr.aria-disabled]="node.disabled || null"
               [style.top.px]="(range().start + i) * state.rowHeight()" [draggable]="!disableRowDrag() && !node.disabled"
               [class.selected]="state.isSelected(rowId(node))" [class.active]="state.activeId() === rowId(node)" [class.hovered]="!disableSelection() && state.hoveredId() === rowId(node)"
@@ -102,7 +102,7 @@ const ColumnDragMime = 'application/x-tobby-table-column';
     .arrow { font-size: .6rem; }
     .resize { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; }
     .body { position: relative; }
-    .row { position: absolute; left: 0; right: 0; height: var(--table-row-height); box-sizing: border-box; font-size: .9rem; border-bottom: 1px solid #eef2f2; cursor: default; }
+    .row { position: absolute; left: 0; right: 0; height: var(--table-row-height); box-sizing: border-box; font-size: var(--table-cell-font-size, .9rem); border-bottom: 1px solid #eef2f2; cursor: default; }
     .row:hover { background: #f1f7f5; }
     .row.selected { background: #cfe7e1; }
     .row.hovered, .row.active { outline: 1px solid #8fa5a0; outline-offset: -2px; }

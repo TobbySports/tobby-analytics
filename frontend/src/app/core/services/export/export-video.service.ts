@@ -67,6 +67,11 @@ export class ExportVideoService {
 
   /** Trabajos, del más nuevo al más viejo. */
   readonly jobs = this._jobs.asReadonly();
+  /**
+   * Secuencias que otro panel pide dejar elegidas en Exportar (el organizador:
+   * «Exportar como vídeo»). Exportar las toma y lo vuelve a `null`.
+   */
+  readonly requestedTimelineIds = signal<readonly string[] | null>(null);
   readonly hasActive = computed(() => this.jobs().some((job) => job.status === ExportStatus.Pending || job.status === ExportStatus.Running));
 
   /** Qué archivos saldrían (para mostrarlo antes de exportar). */

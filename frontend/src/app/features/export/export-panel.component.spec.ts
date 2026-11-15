@@ -30,7 +30,7 @@ describe('panel Exportar', () => {
     const plan = vi.fn(() => [{ width: 640, height: 360, fps: 25 }]);
     TestBed.configureTestingModule({ providers: [
       { provide: LocalStorageService, useValue: { exportVideo: { data$: values, data: values.value, update } } },
-      { provide: ExportVideoService, useValue: { jobs: signal([]), plan, export: exportJob } },
+      { provide: ExportVideoService, useValue: { requestedTimelineIds: signal<readonly string[] | null>(null), jobs: signal([]), plan, export: exportJob } },
       { provide: TimelineThumbnailService, useValue: { get: () => null } },
       { provide: FileDialogService, useValue: { showOpenDialog: vi.fn(async () => 'C:\\salida') } },
     ] });
@@ -60,7 +60,7 @@ describe('panel Exportar', () => {
     const job = { id: '1', name: 'Ataque', outputPath: 'C:\\salida\\Ataque.mp4', status: ExportStatus.Finished, progress: 1, detail: 'Listo', message: null, createdAt: 0, timelines: 1 };
     TestBed.configureTestingModule({ providers: [
       { provide: LocalStorageService, useValue: { exportVideo: { data$: values, data: values.value } } },
-      { provide: ExportVideoService, useValue: { jobs: signal([job]), plan: () => [] } },
+      { provide: ExportVideoService, useValue: { requestedTimelineIds: signal<readonly string[] | null>(null), jobs: signal([job]), plan: () => [] } },
       { provide: TimelineThumbnailService, useValue: { get: () => null } },
       { provide: FileDialogService, useValue: {} },
     ] });

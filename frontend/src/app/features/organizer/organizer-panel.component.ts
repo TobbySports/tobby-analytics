@@ -3,18 +3,22 @@ import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-i
 import { invoke } from '@tauri-apps/api/core';
 import { of, switchMap } from 'rxjs';
 import { InlineTextEditComponent } from '../../core/components/table/components/inline-text-edit/inline-text-edit.component';
-import { CellDefDirective } from '../../core/components/table/directives/cell-def.directive';
+import { CellDefDirective, HeaderCellDefDirective } from '../../core/components/table/directives/cell-def.directive';
+import { MaxTableScale, MinTableScale, TableScaleStep } from '../../core/components/table/constants/table.constants';
+import { rowHeightForScale } from '../../core/components/table/utils/table.utils';
 import { ColumnType, type OpenElementEvent, type RowContextMenuEvent, type RowDropEvent, type TableColumn } from '../../core/components/table/models/table.model';
 import { TableComponent } from '../../core/components/table/table.component';
 import { ClipboardAction } from '../../core/models/clipboard.model';
 import { ActionPopupType } from '../../core/models/blocking-popup/blocking-popup.model';
 import { MediaType } from '../../core/models/database/media.model';
 import { TimelineType } from '../../core/models/database/timeline.model';
-import { GeneralShortcutAction, TimelineShortcutAction, WorkspaceShortcutAction } from '../../core/models/shortcuts/shortcut-actions.model';
+import { GeneralShortcutAction, TableShortcutAction, TimelineShortcutAction, WorkspaceShortcutAction } from '../../core/models/shortcuts/shortcut-actions.model';
 import { BlockingPopupService } from '../../core/services/blocking-popup.service';
 import { ContextMenuSeparator, ContextMenuService, type ContextMenuElement } from '../../core/services/context-menu.service';
 import type { WorkspaceDatabases } from '../../core/services/database/workspace-databases';
 import { isSourceTimeline, VideoConversionService } from '../../core/services/export/video-conversion.service';
+import { ExportVideoService } from '../../core/services/export/export-video.service';
+import { ShowcaseService } from '../../core/services/showcase.service';
 import { FlexibleLayoutService } from '../../core/services/flexible-layout.service';
 import { LocalStorageService } from '../../core/services/local-storage/local-storage.service';
 import { getEditableLength, organizerOrderAccessors } from '../../core/services/organizer/organizer-element.utils';
@@ -22,8 +26,7 @@ import { OrganizerService } from '../../core/services/organizer/organizer.servic
 import { ShortcutService, type ActionDescriptor } from '../../core/services/shortcut.service';
 import { StatusBarService } from '../../core/services/status-bar.service';
 import { getAncestors, findAllDescendants } from '../../core/utils/organizer/organizer-derived-element.utils';
-import { hasError, hasWarning, isContainerElement, isTimelineElement, isVisible, type OrganizerElement } from '../../core/utils/organizer/organizer-item.utils';
-import { formatSequenceTime } from '../../core/utils/time.utils';
+import { hasError, hasWarning, isContainerElement, isDisabled, isTimelineElement, isVisible, type OrganizerElement } from '../../core/utils/organizer/organizer-item.utils';
 import { resolveNestedMove } from '../../core/utils/tree.utils';
 import { getAbsolutePath } from '../../core/utils/workspace.utils';
 
@@ -84,6 +87,12 @@ export function parseTagsText(text: string): string[] {
 
 const ComponentId = 'organizer-panel';
 
+/** Letra de las celdas sin zoom. */
+const CellFontPixels = 14;
+
+/** Color con el que nace una secuencia de codificación (como en la referencia). */
+export const CodingColor = '#A000C7';
+
 /** Colores de la paleta del punto (el primero es "sin color"). */
 const Colors: readonly { color: string; label: string }[] = [
   { color: '#ffffff', label: 'Blanco' }, { color: '#9b2fae', label: 'Violeta' }, { color: '#2f6fd6', label: 'Azul' },
@@ -103,7 +112,7 @@ const Colors: readonly { color: string; label: string }[] = [
  */
 @Component({
   selector: 'app-organizer-panel',
-  imports: [TableComponent, CellDefDirective, InlineTextEditComponent],
+  imports: [TableComponent, CellDefDirective, HeaderCellDefDirective, InlineTextEditComponent],
   template: `
     <section class="organizer" aria-label="Organizador" (focusin)="onFocusIn()" (focusout)="onFocusOut($event)">
       <header>
@@ -115,22 +124,32 @@ const Colors: readonly { color: string; label: string }[] = [
         <button type="button" class="icon" title="Subir a la carpeta superior (Retroceso)" aria-label="Subir a la carpeta superior" [disabled]="!focused().hasParent && !focused().id" (click)="goUp()">⤴</button>
         <span class="path" [title]="focused().path || '/'">{{ focused().path || '/' }}</span>
         <span class="spacer"></span>
+        <label class="scale" title="Tamaño del texto de la tabla">
+          <span aria-hidden="true">A↕</span>
+          <input type="range" [min]="minScale" [max]="maxScale" [step]="scaleStep" [value]="tableScale()" aria-label="Tamaño del texto de la tabla"
+            (input)="onScale(+$any($event.target).value)">
+        </label>
         <button type="button" class="icon" [attr.aria-pressed]="showHidden()" [title]="showHidden() ? 'Ocultar elementos ocultos (Ctrl+Alt+T)' : 'Mostrar elementos ocultos (Ctrl+Alt+T)'"
           aria-label="Mostrar elementos ocultos" (click)="toggleShowHidden()">◐</button>
       </div>
-      <input class="search" type="search" placeholder="Buscar por nombre, notas o etiquetas" aria-label="Buscar en el organizador"
-        [value]="search()" (input)="search.set($any($event.target).value)">
+      <div class="search-row">
+        <input class="search" type="search" placeholder="Buscar por nombre, notas o etiquetas" aria-label="Buscar en el organizador"
+          [value]="search()" (input)="search.set($any($event.target).value)">
+        <button type="button" class="icon" title="Reproducir en pantalla completa" aria-label="Reproducir en pantalla completa" [disabled]="!canPlay(selectionView())" (click)="run(() => playFullScreen(selectionView()[0]))">⛶</button>
+        <button type="button" class="icon" title="Exportar como vídeo" aria-label="Exportar como vídeo" [disabled]="!canExport(selectionView())" (click)="run(() => exportAsVideo(selectionView()))">🎬</button>
+      </div>
       @if (workspace() && nothingToShow()) {
         <button type="button" class="empty" (click)="openNewMenu($event)">⊕ Nuevo elemento</button>
       }
-      <app-table class="table" [componentId]="tableId" [columns]="columns" [data]="rows()" [getId]="getId" [getParentId]="getParentId"
-        [isVisible]="rowVisible" [hasError]="rowError" [hasWarning]="rowWarning" [isContainer]="rowIsContainer" [isExpanded]="rowExpanded"
+      <app-table class="table" [style.--table-cell-font-size]="cellFontSize()" [componentId]="tableId" [columns]="columns" [data]="rows()" [getId]="getId" [getParentId]="getParentId"
+        [isVisible]="rowVisible" [isDisabled]="rowDisabled" [hasError]="rowError" [hasWarning]="rowWarning" [isContainer]="rowIsContainer" [isExpanded]="rowExpanded"
         [selectedElementIds]="selectedIds()" [activeElementId]="activeTimelineId()" [showHiddenElements]="showHidden()"
-        [disableRowDrag]="false" defaultOrderId="order" [externalSort]="false"
+        [disableRowDrag]="false" defaultOrderId="order" [externalSort]="false" [tableScale]="tableScale()"
         emptyText="Sin elementos: usa ⊕ o arrastra videos aquí."
         (selectElements)="onSelect($event)" (openElement)="onOpen($event)" (contextMenuElements)="onElementMenu($event)"
         (contextMenu)="onBackgroundMenu($event)" (dropRows)="onDropRows($event)" (expansionChanged)="onExpand($event.element, $event.expanded)"
-        (mouseEnterElement)="showPath($event)" (mouseLeaveElement)="hidePath($event)">
+        (mouseEnterElement)="showPath($event)" (mouseLeaveElement)="hidePath($event)" (renderedElementIds)="onRendered($event)">
+        <ng-template appHeaderCellDef="visible"><span title="Visibilidad" aria-label="Visibilidad">👁</span></ng-template>
         <ng-template appCellDef="color" let-row="row" let-isSelected="isSelected">
           <button type="button" class="swatch" [style.background]="row.color" [attr.aria-label]="'Color de ' + row.name"
             (click)="onSwatchClick($event, $any(row), isSelected)"></button>
@@ -176,7 +195,10 @@ const Colors: readonly { color: string; label: string }[] = [
     .icon[aria-pressed="true"] { background: #08788a; color: #fff; }
     .path { font-size: .8rem; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .spacer { flex: 1; }
-    .search { width: 100%; box-sizing: border-box; }
+    .search-row { display: flex; align-items: center; gap: .3rem; }
+    .search { flex: 1; min-width: 0; box-sizing: border-box; }
+    .scale { display: inline-flex; align-items: center; gap: .2rem; font-size: .8rem; }
+    .scale input { width: 4.5rem; margin: 0; }
     .empty { align-self: flex-start; }
     .table { height: 16rem; }
     .name { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; }
@@ -211,6 +233,8 @@ export class OrganizerPanelComponent {
   private readonly storage = inject(LocalStorageService);
   private readonly shortcuts = inject(ShortcutService);
   private readonly statusBar = inject(StatusBarService);
+  private readonly exports = inject(ExportVideoService);
+  private readonly showcase = inject(ShowcaseService);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly nameEditors = viewChildren(InlineTextEditComponent);
   private readonly nameEditorHosts = viewChildren(InlineTextEditComponent, { read: ElementRef });
@@ -218,6 +242,15 @@ export class OrganizerPanelComponent {
   protected readonly tableId = `${ComponentId}-table`;
   protected readonly search = signal('');
   protected readonly showHidden = signal(false);
+  /** Tamaño del texto de la tabla (preferencia de la app, como en la referencia). */
+  protected readonly tableScale = signal(MinTableScale);
+  protected readonly minScale = MinTableScale;
+  protected readonly maxScale = MaxTableScale;
+  protected readonly scaleStep = TableScaleStep;
+  private scaleSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** La letra crece con el zoom, en la misma proporción que la fila (como en la referencia). */
+  protected readonly cellFontSize = computed(() => `${CellFontPixels * rowHeightForScale(this.tableScale(), 1)}px`);
+  private renderedIds: readonly string[] = [];
   protected readonly error = signal('');
   private colorTarget: OrganizerElement | null = null;
   private pathMessageId: string | null = null;
@@ -228,13 +261,15 @@ export class OrganizerPanelComponent {
     { initialValue: { id: null as string | null, path: '/', hasParent: false } });
   private readonly selected = toSignal(this.workspaceId$.pipe(switchMap((id) => (id ? this.organizer.getSelectedElements$ByWorkspaceId(id) : of([])))), { initialValue: [] as OrganizerElement[] });
   protected readonly selectedIds = computed(() => new Set(this.selected().map((element) => element._id)));
+  /** La selección actual (para los botones de la barra). */
+  protected readonly selectionView = computed(() => this.selected());
 
   /** Siempre las mismas columnas, en el mismo orden que el organizador de referencia. */
   protected readonly columns: TableColumn<OrganizerRow>[] = [
     { id: 'color', label: '', type: ColumnType.Color, width: 26, sortable: false, actionable: true },
     { id: 'name', label: 'Nombre', type: ColumnType.Expandable, width: 220, actionable: true },
-    { id: 'editableLength', label: 'Duración', type: ColumnType.Time, width: 80, format: (value) => formatSequenceTime(Number(value)) },
-    { id: 'fps', label: 'FPS', type: ColumnType.Number, width: 56 },
+    { id: 'editableLength', label: 'Duración', type: ColumnType.Time, width: 80 },
+    { id: 'fps', label: 'FPS', type: ColumnType.Number, width: 56, format: (value) => (value === null || value === undefined ? '' : Number(value).toLocaleString('es', { minimumFractionDigits: 1, maximumFractionDigits: 2 })) },
     { id: 'resolution', label: 'Resolución', type: ColumnType.Text, width: 90 },
     { id: 'notes', label: 'Notas', type: ColumnType.Text, width: 140, actionable: true },
     { id: 'tagsText', label: 'Etiquetas', type: ColumnType.Text, width: 120, actionable: true },
@@ -286,6 +321,7 @@ export class OrganizerPanelComponent {
   protected readonly getParentId = (row: OrganizerRow) => row.parentId;
   protected readonly rowVisible = (row: OrganizerRow) => row.visible;
   protected readonly rowError = (row: OrganizerRow) => row.error;
+  protected readonly rowDisabled = (row: OrganizerRow) => isDisabled(row.element);
   protected readonly rowWarning = (row: OrganizerRow) => row.warning;
   protected readonly rowIsContainer = (row: OrganizerRow) => row.kind === 'container';
   protected readonly rowExpanded = (row: OrganizerRow) => row.expanded;
@@ -299,13 +335,17 @@ export class OrganizerPanelComponent {
       this.search.set('');
     });
     // "Mostrar ocultos" es una preferencia de la app, como en la referencia.
-    this.storage.app.data$.pipe(takeUntilDestroyed()).subscribe((data) => this.showHidden.set(!!data.organizerViewHidden));
+    this.storage.app.data$.pipe(takeUntilDestroyed()).subscribe((data) => {
+      this.showHidden.set(!!data.organizerViewHidden);
+      if (!this.scaleSaveTimer) this.tableScale.set(data.organizerTableScale || MinTableScale);
+    });
     const descriptors = this.shortcutDescriptors();
     this.shortcuts.addByComponentId(ComponentId, descriptors);
     inject(DestroyRef).onDestroy(() => {
       this.shortcuts.disableComponentId(ComponentId);
       this.shortcuts.removeByComponentId(ComponentId, descriptors);
       this.hidePath();
+      if (this.scaleSaveTimer) clearTimeout(this.scaleSaveTimer);
     });
   }
 
@@ -361,11 +401,13 @@ export class OrganizerPanelComponent {
       { shortcut: WorkspaceShortcutAction.NewContainer, handler: when(() => this.newFolder()) },
       { shortcut: WorkspaceShortcutAction.NewCodingSequence, handler: when(() => this.newCodingSequence()) },
       { shortcut: WorkspaceShortcutAction.ViewShowHidden, handler: when(() => this.toggleShowHidden()) },
-      { shortcut: WorkspaceShortcutAction.ExportAsVideo, handler: when(() => (this.canExport(chosen()) ? this.layout.reveal('export') : undefined)) },
+      { shortcut: WorkspaceShortcutAction.ExportAsVideo, handler: when(() => (this.canExport(chosen()) ? this.exportAsVideo(chosen()) : undefined)) },
       { shortcut: WorkspaceShortcutAction.ConvertVideo, handler: when(() => (chosen().length === 1 ? this.convertOrTrim(chosen()[0]) : undefined)) },
       { shortcut: WorkspaceShortcutAction.LinkVideo, handler: when(() => (chosen().length === 1 ? this.linkVideo(chosen()[0]) : undefined)) },
       { shortcut: WorkspaceShortcutAction.ShowInFolder, handler: when(() => (chosen().length === 1 ? this.showInFolder(chosen()[0]) : undefined)) },
       { shortcut: TimelineShortcutAction.Rename, handler: when(() => (chosen().length === 1 ? this.startRenaming(chosen()[0]) : undefined)) },
+      { shortcut: GeneralShortcutAction.PlayInFullScreen, handler: when(() => (this.canPlay(chosen()) ? this.playFullScreen(chosen()[0]) : undefined)) },
+      { shortcut: GeneralShortcutAction.PlayInShowcase, handler: when(() => (this.canPlay(chosen()) ? this.playFullScreen(chosen()[0]) : undefined)) },
     ];
   }
 
@@ -400,6 +442,29 @@ export class OrganizerPanelComponent {
     const names = ancestors.slice(0, -1).map((v) => v.name);
     this.organizer.setWorkspaceFocusedContainer(this.db.id, parent.parentId ?? null, `/${names.join('/')}`, names.length > 0);
     this.organizer.selectElements(this.db.id, [exited]);
+  }
+
+  /** Las filas a la vista, en orden: con ellas el reproductor sabe cuál es la anterior y la siguiente. */
+  protected onRendered(ids: string[]): void {
+    const db = this.workspace();
+    if (!db) return;
+    if (ids.length !== this.renderedIds.length || ids.some((id, i) => id !== this.renderedIds[i])) {
+      this.renderedIds = ids;
+      this.organizer.setWorkspaceRenderedElements(db.id, ids);
+    }
+    const active = this.activeTimelineId();
+    if (active) this.organizer.updateCanNavigateFocusedPath(db.id, active);
+  }
+
+  /** El tamaño se aplica enseguida y se guarda al dejar de moverlo. */
+  protected onScale(scale: number): void {
+    if (!Number.isFinite(scale)) return;
+    this.tableScale.set(scale);
+    if (this.scaleSaveTimer) clearTimeout(this.scaleSaveTimer);
+    this.scaleSaveTimer = setTimeout(() => {
+      this.scaleSaveTimer = null;
+      this.storage.app.setOrganizerTableScale(scale);
+    }, 300);
   }
 
   protected onExpand(row: OrganizerRow, expanded: boolean): void {
@@ -522,9 +587,35 @@ export class OrganizerPanelComponent {
     if (folder) this.startRenaming(folder);
   }
 
+  /** Como en la referencia: se elige el video y la secuencia nace violeta. */
   private async newCodingSequence(): Promise<void> {
-    const [timeline] = await this.organizer.addCodingSequence(this.db.id, this.target());
+    const [timeline] = await this.organizer.addTimelinesFromVideoPaths(this.db.id, { parentId: this.target(), timelineType: TimelineType.Coding, color: CodingColor });
     if (timeline) this.openTimeline.emit(timeline._id);
+  }
+
+  /** Una sola secuencia que se pueda abrir (no carpeta, sin error, sin captura en curso). */
+  protected canPlay(elements: readonly OrganizerElement[]): boolean {
+    return elements.length === 1 && isTimelineElement(elements[0]) && !hasError(elements[0]) && !isDisabled(elements[0]);
+  }
+
+  /** Abre la secuencia y entra en presentación a pantalla completa. */
+  protected playFullScreen(element: OrganizerElement | undefined): void {
+    if (!element || !this.canPlay([element])) return;
+    this.openTimeline.emit(element._id);
+    this.showcase.requestStart();
+  }
+
+  /** Deja elegidas en Exportar las secuencias con video (también las de dentro de las carpetas) y muestra el panel. */
+  protected exportAsVideo(elements: readonly OrganizerElement[]): void {
+    const all = this.all();
+    const ids = new Set<string>();
+    for (const element of elements) {
+      const candidates = isTimelineElement(element) ? [element] : findAllDescendants(all, element._id);
+      for (const candidate of candidates) if (isTimelineElement(candidate) && this.hasVideo(candidate)) ids.add(candidate._id);
+    }
+    if (!ids.size) return;
+    this.exports.requestedTimelineIds.set([...ids]);
+    this.layout.reveal('export');
   }
 
   private setColor(elements: OrganizerElement[], color: string): void {
@@ -540,7 +631,7 @@ export class OrganizerPanelComponent {
   }
 
   /** Sólo se exporta lo que tiene video (en Tobby, también las secuencias de codificación con video). */
-  private canExport(elements: OrganizerElement[]): boolean {
+  protected canExport(elements: readonly OrganizerElement[]): boolean {
     const all = this.all();
     return elements.some((e) => (isTimelineElement(e) ? this.hasVideo(e) : findAllDescendants(all, e._id).some((d) => isTimelineElement(d) && this.hasVideo(d))));
   }
@@ -592,12 +683,12 @@ export class OrganizerPanelComponent {
   /** "Nuevo elemento", en el mismo orden que la referencia. Imagen, diapositiva y tablero esperan al reproductor. */
   private newItems(): ContextMenuElement[] {
     return [
-      { id: 'import-video', label: 'Importar archivo de vídeo como clip…', shortcutLabel: 'Ctrl+I' },
+      { id: 'import-video', label: 'Importar archivo de vídeo como clip…', shortcut: WorkspaceShortcutAction.ImportVideoFileAsClip },
       { id: 'import-image', label: 'Importar imagen…', disabled: true, shortcutLabel: 'próximamente' },
       { id: 'new-slide', label: 'Nueva diapositiva', disabled: true, shortcutLabel: 'próximamente' },
       { id: 'new-board', label: 'Nuevo tablero táctico', disabled: true, shortcutLabel: 'próximamente' },
-      { id: 'new-folder', label: 'Nueva carpeta', shortcutLabel: 'Ctrl+7' },
-      { id: 'new-coding', label: 'Nueva secuencia de codificación', shortcutLabel: 'Ctrl+Mayús+C' },
+      { id: 'new-folder', label: 'Nueva carpeta', shortcut: WorkspaceShortcutAction.NewContainer },
+      { id: 'new-coding', label: 'Nueva secuencia de codificación…', shortcut: WorkspaceShortcutAction.NewCodingSequence },
     ];
   }
 
@@ -606,7 +697,7 @@ export class OrganizerPanelComponent {
   }
 
   private showHiddenItem(): ContextMenuElement {
-    return { id: 'show-hidden', label: this.showHidden() ? 'Ocultar elementos ocultos' : 'Ver elementos ocultos', checked: this.showHidden(), shortcutLabel: 'Ctrl+Alt+T' };
+    return { id: 'show-hidden', label: this.showHidden() ? 'Ocultar elementos ocultos' : 'Ver elementos ocultos', checked: this.showHidden(), shortcut: WorkspaceShortcutAction.ViewShowHidden };
   }
 
   protected openNewMenu(event: MouseEvent): void {
@@ -616,8 +707,8 @@ export class OrganizerPanelComponent {
 
   protected openPanelMenu(event: MouseEvent): void {
     this.menus.open(event.clientX, event.clientY, { id: 'organizer-panel', label: 'Organizador', children: [
-      { id: 'open-workspace', label: 'Abrir proyecto', shortcutLabel: 'Ctrl+O' },
-      { id: 'new-workspace', label: 'Nuevo proyecto', shortcutLabel: 'Ctrl+N' },
+      { id: 'open-workspace', label: 'Abrir proyecto', shortcut: WorkspaceShortcutAction.OpenWorkspace },
+      { id: 'new-workspace', label: 'Nuevo proyecto', shortcut: WorkspaceShortcutAction.NewWorkspace },
       { id: ContextMenuSeparator, label: '' },
       { id: 'reveal-workspace', label: 'Mostrar proyecto en el explorador', disabled: !this.workspace() },
     ] }, (id) => this.run(() => this.action(id, [])));
@@ -628,7 +719,7 @@ export class OrganizerPanelComponent {
     event.preventDefault();
     if (!this.workspace()) return;
     const items: ContextMenuElement[] = [];
-    if (this.hasClipboard()) items.push({ id: 'paste', label: 'Pegar', shortcutLabel: 'Ctrl+V' }, { id: ContextMenuSeparator, label: '' });
+    if (this.hasClipboard()) items.push({ id: 'paste', label: 'Pegar', shortcut: GeneralShortcutAction.Paste }, { id: ContextMenuSeparator, label: '' });
     items.push({ id: 'new', label: 'Nuevo elemento', children: this.newItems() }, { id: ContextMenuSeparator, label: '' }, this.showHiddenItem());
     this.menus.open(event.clientX, event.clientY, { id: 'organizer-background', label: 'Organizador', children: items }, (id) => this.run(() => this.action(id, [])));
   }
@@ -640,25 +731,26 @@ export class OrganizerPanelComponent {
     if (!chosen.length) return;
     const one = chosen.length === 1 ? chosen[0] : null;
     const items: ContextMenuElement[] = [
-      { id: 'delete', label: 'Eliminar', color: '#b42318', shortcutLabel: 'Ctrl+Supr' },
+      { id: 'delete', label: 'Eliminar', color: '#b42318', shortcut: GeneralShortcutAction.DeleteSelected },
       { id: ContextMenuSeparator, label: '' },
     ];
-    if (one) items.push({ id: 'open', label: 'Abrir', shortcutLabel: 'Enter' });
+    if (one) items.push({ id: 'open', label: 'Abrir', shortcut: TableShortcutAction.OpenElement });
     if (chosen.every(isTimelineElement) && chosen.some((e) => e._id === this.activeTimelineId())) items.push({ id: 'close', label: 'Cerrar' });
     items.push(
-      { id: 'rename', label: 'Renombrar', shortcutLabel: 'Ctrl+R', disabled: !one },
+      { id: 'rename', label: 'Renombrar', shortcut: TimelineShortcutAction.Rename, disabled: !one },
       { id: ContextMenuSeparator, label: '' },
-      { id: 'cut', label: 'Cortar', shortcutLabel: 'Ctrl+X' },
-      { id: 'copy', label: 'Copiar', shortcutLabel: 'Ctrl+C' },
+      { id: 'cut', label: 'Cortar', shortcut: GeneralShortcutAction.Cut },
+      { id: 'copy', label: 'Copiar', shortcut: GeneralShortcutAction.Copy },
     );
-    if (this.hasClipboard()) items.push({ id: 'paste', label: 'Pegar', shortcutLabel: 'Ctrl+V' });
+    if (this.hasClipboard()) items.push({ id: 'paste', label: 'Pegar', shortcut: GeneralShortcutAction.Paste });
     if (one) items.push({ id: ContextMenuSeparator, label: '' }, { id: 'new', label: 'Nuevo elemento', children: this.newItems() }, { id: ContextMenuSeparator, label: '' }, this.showHiddenItem());
     items.push(
       { id: ContextMenuSeparator, label: '' },
-      { id: 'duplicate', label: 'Duplicar', shortcutLabel: 'Ctrl+D' },
-      { id: 'duplicate-folder', label: 'Duplicar en una nueva carpeta', shortcutLabel: 'Ctrl+Alt+D' },
+      { id: 'duplicate', label: 'Duplicar', shortcut: GeneralShortcutAction.Duplicate },
+      { id: 'duplicate-folder', label: 'Duplicar en una nueva carpeta', shortcut: WorkspaceShortcutAction.DuplicateIntoNewContainer },
     );
-    if (this.canExport(chosen)) items.push({ id: ContextMenuSeparator, label: '' }, { id: 'export', label: 'Exportar como vídeo…', shortcutLabel: 'Ctrl+M' });
+    if (this.canPlay(chosen)) items.push({ id: ContextMenuSeparator, label: '' }, { id: 'play-full-screen', label: 'Reproducir en pantalla completa', shortcut: GeneralShortcutAction.PlayInFullScreen });
+    if (this.canExport(chosen)) items.push({ id: ContextMenuSeparator, label: '' }, { id: 'export', label: 'Exportar como vídeo…', shortcut: WorkspaceShortcutAction.ExportAsVideo });
     if (one && isTimelineElement(one) && one.medias[0]) {
       const media = one.medias[0];
       const withFile = this.hasVideo(one);
@@ -666,10 +758,10 @@ export class OrganizerPanelComponent {
       const needsConversion = media.type === MediaType.Video && !!media.video.needsConversion && !media.video.isConverted;
       items.push({ id: ContextMenuSeparator, label: '' });
       if (withFile && !hasError(one) && !capturing) {
-        items.push({ id: 'convert', label: needsConversion ? 'Convertir vídeo… (recomendado)' : 'Convertir vídeo…', shortcutLabel: 'Ctrl+Alt+C', ...(needsConversion ? { icon: '⚠' } : {}) });
+        items.push({ id: 'convert', label: needsConversion ? 'Convertir vídeo… (recomendado)' : 'Convertir vídeo…', shortcut: WorkspaceShortcutAction.ConvertVideo, ...(needsConversion ? { icon: '⚠', tooltip: 'Este video conviene convertirlo para reproducirlo bien' } : {}) });
       }
-      if (!capturing) items.push({ id: 'link-video', label: 'Enlazar vídeo…', shortcutLabel: 'Ctrl+Alt+L' });
-      if (withFile && media.type === MediaType.Video) items.push({ id: ContextMenuSeparator, label: '' }, { id: 'show-in-folder', label: 'Mostrar en carpeta', shortcutLabel: 'Ctrl+Alt+S' });
+      if (!capturing) items.push({ id: 'link-video', label: 'Enlazar vídeo…', shortcut: WorkspaceShortcutAction.LinkVideo });
+      if (withFile && media.type === MediaType.Video) items.push({ id: ContextMenuSeparator, label: '' }, { id: 'show-in-folder', label: 'Mostrar en carpeta', shortcut: WorkspaceShortcutAction.ShowInFolder });
     }
     this.menus.open(event.clientX, event.clientY, { id: 'organizer-element', label: one?.name ?? `${chosen.length} elementos`, children: items }, (id) => this.run(() => this.action(id, chosen)));
   }
@@ -691,7 +783,8 @@ export class OrganizerPanelComponent {
       case 'paste': return this.paste();
       case 'duplicate': return this.duplicate(chosen);
       case 'duplicate-folder': return this.duplicateIntoNewFolder(chosen);
-      case 'export': return this.layout.reveal('export');
+      case 'export': return this.exportAsVideo(chosen);
+      case 'play-full-screen': return this.playFullScreen(chosen[0]);
       case 'convert': return chosen[0] ? this.convertOrTrim(chosen[0]) : undefined;
       case 'link-video': return chosen[0] ? this.linkVideo(chosen[0]) : undefined;
       case 'show-in-folder': return chosen[0] ? this.showInFolder(chosen[0]) : undefined;

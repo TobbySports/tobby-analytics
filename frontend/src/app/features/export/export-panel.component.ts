@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { DatabaseType } from '../../core/models/database/database-type.model';
 import { MediaType } from '../../core/models/database/media.model';
@@ -229,6 +229,15 @@ export class ExportPanelComponent {
     effect(() => {
       const id = this.currentTimelineId();
       if (id) this._selected.update((set) => (set.has(id) ? set : new Set(set).add(id)));
+    });
+    // Lo que pidió otro panel (el organizador) reemplaza la selección.
+    effect(() => {
+      const requested = this.exports.requestedTimelineIds();
+      if (!requested) return;
+      untracked(() => {
+        this._selected.set(new Set(requested));
+        this.exports.requestedTimelineIds.set(null);
+      });
     });
   }
 

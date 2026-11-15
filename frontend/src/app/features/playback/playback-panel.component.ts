@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, computed, effect, ElementRef, inject, input, OnDestroy, signal, viewChild } from '@angular/core';
+import { AfterViewInit, Component, computed, effect, ElementRef, inject, input, OnDestroy, signal, untracked, viewChild } from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { EMPTY, map, Observable, of, switchMap, Subscription } from 'rxjs';
@@ -259,7 +259,19 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     return 'Arrastra para dibujar · Escape cancela el gesto · Duración inicial: 5 s';
   });
 
+  /** Último pedido de presentación ya atendido (los pedidos llegan desde el organizador). */
+  private _handledShowcaseRequest = 0;
+
   constructor() {
+    // «Reproducir en pantalla completa» desde el organizador: se atiende cuando la secuencia ya está abierta.
+    this._handledShowcaseRequest = this.showcase.startRequest();
+    effect(() => {
+      const request = this.showcase.startRequest();
+      const target = this._workspaceTimeline();
+      if (request === this._handledShowcaseRequest || !target) return;
+      this._handledShowcaseRequest = request;
+      if (!untracked(() => this.showcase.active())) void untracked(() => this.toggleShowcase());
+    });
     effect(() => {
       this.canvasActive();
       const target = this._workspaceTimeline();

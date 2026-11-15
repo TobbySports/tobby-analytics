@@ -21,6 +21,11 @@ export class ShowcaseService {
   private readonly _created = new Set<string>();
 
   readonly active = signal(false);
+  /**
+   * Pedidos de presentación desde afuera del reproductor (el organizador:
+   * «Reproducir en pantalla completa»). El reproductor los atiende.
+   */
+  readonly startRequest = signal(0);
   readonly touchMode = computed(() => this._settings()?.touchMode ?? false);
   readonly autoPlayMedias = computed(() => this._settings()?.autoPlayMedias ?? false);
   readonly autoClearAnnotations = computed(() => this._settings()?.autoClearAnnotations ?? false);
@@ -30,6 +35,11 @@ export class ShowcaseService {
     this._created.clear();
     this.active.set(true);
     if (this.autoPlayMedias() && playback && !playback.isPlaying) playback.togglePlay();
+  }
+
+  /** Pide al reproductor que entre en presentación con la secuencia abierta. */
+  requestStart(): void {
+    this.startRequest.update((v) => v + 1);
   }
 
   /** Lo dibujado durante la presentación (para borrarlo al salir si así se eligió). */

@@ -454,3 +454,87 @@ describe('OrganizerPanel: video (recortar, enlazar, mostrar en carpeta)', () => 
     expect(tauri.invoke).toHaveBeenCalledWith('reveal_in_folder', { path: 'C:/videos/partido.mp4' });
   });
 });
+
+describe('OrganizerPanel: como el organizador de referencia', () => {
+  it('el tamaño de la tabla se aplica enseguida y se guarda al dejar de moverlo', async () => {
+    vi.useFakeTimers();
+    try {
+      const storage = TestBed.inject(LocalStorageService);
+      panel.onScale(1.8);
+      expect(panel.tableScale()).toBe(1.8);
+      expect(storage.app.organizerTableScale).toBe(1);
+      vi.advanceTimersByTime(350);
+      expect(storage.app.organizerTableScale).toBe(1.8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('avisa al servicio qué filas se ven (para anterior/siguiente) sólo si cambiaron', async () => {
+    const spy = vi.spyOn(organizer, 'setWorkspaceRenderedElements');
+    panel.onRendered(['a', 'b']);
+    panel.onRendered(['a', 'b']);
+    panel.onRendered(['b', 'a']);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenLastCalledWith(db.id, ['b', 'a']);
+  });
+
+  it('nueva secuencia de codificación: pide el video y nace violeta', async () => {
+    const spy = vi.spyOn(organizer, 'addTimelinesFromVideoPaths').mockResolvedValue([]);
+    const menu = menuOf(() => panel.openNewMenu(new MouseEvent('click')));
+    menu.choose('new-coding');
+    await settle();
+    expect(spy).toHaveBeenCalledWith(db.id, expect.objectContaining({ timelineType: 'coding', color: '#A000C7', parentId: null }));
+  });
+
+  it('los menús muestran los atajos configurados, no texto fijo', async () => {
+    const x = await sequence('X');
+    const menu = elementMenu([x]);
+    const byId = new Map((menu.menu.children as ContextMenuElement[]).map((c) => [c.id, c]));
+    expect(byId.get('delete')?.shortcut).toBe('delete-selected');
+    expect(byId.get('rename')?.shortcut).toBe('rename');
+    expect(byId.get('copy')?.shortcut).toBe('copy');
+    expect(byId.get('duplicate-folder')?.shortcut).toBe('duplicate-into-new-container');
+  });
+
+  it('reproducir en pantalla completa: abre la secuencia y pide la presentación; sólo con una secuencia sin error', async () => {
+    const { ShowcaseService } = await import('../../core/services/showcase.service');
+    const showcase = TestBed.inject(ShowcaseService);
+    const x = await sequence('X');
+    const f = folder('Carpeta');
+    const opened: string[] = [];
+    panel.openTimeline.subscribe((id: string) => opened.push(id));
+    expect(panel.canPlay([f])).toBe(false);
+    expect(panel.canPlay([x, x])).toBe(false);
+    expect(elementMenu([x]).ids).toContain('play-full-screen');
+    const before = showcase.startRequest();
+    elementMenu([x]).choose('play-full-screen');
+    await settle();
+    expect(opened).toEqual([x._id]);
+    expect(showcase.startRequest()).toBe(before + 1);
+  });
+
+  it('exportar como vídeo deja elegidas las secuencias con video (también dentro de carpetas) y muestra Exportar', async () => {
+    const { ExportVideoService } = await import('../../core/services/export/export-video.service');
+    const { FlexibleLayoutService } = await import('../../core/services/flexible-layout.service');
+    const exports = TestBed.inject(ExportVideoService);
+    const reveal = vi.spyOn(TestBed.inject(FlexibleLayoutService), 'reveal').mockImplementation(() => {});
+    const f = folder('Partidos');
+    const [video] = await organizer.addTimelinesFromVideoPaths(db.id, { parentId: f._id }, ['C:/videos/partido.mp4']);
+    const empty = await sequence('Vacía', f._id);
+    panel.exportAsVideo([f]);
+    expect(exports.requestedTimelineIds()).toEqual([video._id]);
+    expect(exports.requestedTimelineIds()).not.toContain(empty._id);
+    expect(reveal).toHaveBeenCalledWith('export');
+  });
+
+  it('las secuencias en captura quedan desactivadas', async () => {
+    const x = await sequence('X') as any;
+    const medias = structuredClone(x.medias);
+    medias[0].video.isCapturing = true;
+    organizer.updateElements([x], [{ medias } as Partial<OrganizerElement>]);
+    const row = rows().find((r) => r._id === x._id)!;
+    expect(panel.rowDisabled(row)).toBe(true);
+    expect(panel.canPlay([row.element])).toBe(false);
+  });
+});
