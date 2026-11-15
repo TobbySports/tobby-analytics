@@ -11,6 +11,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # FFmpeg no se sube al repo (.gitignore). tauri-build exige que los
+      # externalBin existan; para compilar basta con archivos vacios.
+      - name: Marcadores de FFmpeg para tauri-build
+        shell: bash
+        run: |
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          mkdir -p desktop/src-tauri/binaries
+          for tool in ffmpeg ffprobe; do
+            touch "desktop/src-tauri/binaries/$tool-$target.exe"
+          done
       - run: cargo build --workspace --verbose
 
   frontend:
