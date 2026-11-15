@@ -93,14 +93,18 @@ describe('Códigos y eventos desde la línea de tiempo (como Metrica)', () => {
     expect(eventsOf('Pase').map((e) => e.startTime)).toEqual([0, 3_000]);
   });
 
-  it('pone el inicio o el fin de varios eventos en un momento, sin invertirlos', () => {
+  it('pone el inicio o el fin de varios eventos y, si se cruzan, el otro borde se corre un cuadro (como la referencia)', () => {
     const ids = eventsOf('Pase').map((e) => e._id);
     expect(service.setEventsEdges(ids, 500, null)).toBe(2);
-    expect(eventsOf('Pase').map((e) => e.startTime)).toEqual([500, 500]);
-    // Un fin antes del inicio no se aplica.
-    expect(service.setEventsEdges(ids, null, 400)).toBe(0);
-    expect(service.setEventsEdges(ids, null, 7000)).toBe(2);
-    expect(eventsOf('Pase').map((e) => e.endTime)).toEqual([7000, 7000]);
+    expect(eventsOf('Pase').map((e) => [e.startTime, e.endTime])).toEqual([[500, 2000], [500, 5000]]);
+    // El fin antes del inicio: el inicio retrocede un cuadro (40 ms a 25 fps).
+    expect(service.setEventsEdges(ids, null, 400)).toBe(2);
+    expect(eventsOf('Pase').map((e) => [e.startTime, e.endTime])).toEqual([[360, 400], [360, 400]]);
+    // El inicio después del fin: el fin pasa a un cuadro después.
+    expect(service.setEventsEdges(ids, 9000, null)).toBe(2);
+    expect(eventsOf('Pase').map((e) => [e.startTime, e.endTime])).toEqual([[9000, 9040], [9000, 9040]]);
+    // El momento del evento solo se mueve si queda fuera: pasa al punto medio.
+    expect(eventsOf('Pase')[0].eventTime).toBe(9020);
   });
 
   it('la selección de códigos se limpia al cambiar de secuencia', () => {

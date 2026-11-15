@@ -1,5 +1,6 @@
 import type { TimelineDocument } from '../database/timeline-database';
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { invoke } from '@tauri-apps/api/core';
 import { filterEvents, type SearchExpression } from '../../../features/coding-search/utils/event-matcher.utils';
 import { createCodingCode } from '../../factories/coding/coding-code.factory';
 import { createCodingEvent } from '../../factories/coding/coding-event.factory';
@@ -16,6 +17,7 @@ import { getUndoRedoId } from '../../utils/undo-redo.utils';
 import { ContainerActionType } from './models/container-action.model';
 import { CodingElementsService } from './coding-elements.service';
 import { importCodingFile } from './coding-import';
+import { applyCodingTemplate, buildCodingCsv, buildCodingTemplate, buildCodingXml, parseCodingTemplate, type CodingExportData } from './coding-export';
 import { CodingImportActionType } from './models/import-action.model';
 import { buildMergedCodeName, mergeEventsAcrossCodes, type MergeSequenceMode, type MergeSequenceStopConditions } from './utils/coding-merge-sequences.utils';
 import { CommunicationService } from '../communication/communication.service';
@@ -233,6 +235,51 @@ export class CodingService {
     return importCodingFile(this.elements, this.active(), path, mode, allowDuplicates);
   }
 
+  // -- Exportar e importar (XML, CSV, plantillas) -----------------------------
+
+  private exportData(): CodingExportData {
+    this.active();
+    return {
+      events: [...this.events()].sort((a, b) => a.startTime - b.startTime),
+      codes: this.codes(), tags: this.tags(), tagGroups: this.list(DatabaseType.CodingTagGroup),
+    };
+  }
+
+  /** Eventos y códigos de la secuencia como XML de la referencia. Devuelve cuántos eventos escribió. */
+  async exportXml(path: string): Promise<number> {
+    const data = this.exportData();
+    await invoke('write_text_file', { path, content: buildCodingXml(data) });
+    return data.events.length;
+  }
+
+  /** Resumen en CSV: eventos por código, etiqueta y grupo. Devuelve cuántos eventos cuenta. */
+  async exportCsv(path: string): Promise<number> {
+    const data = this.exportData();
+    await invoke('write_text_file', { path, content: buildCodingCsv(data) });
+    return data.events.length;
+  }
+
+  /** Guarda los códigos, etiquetas y paneles (sin eventos) como plantilla. Devuelve cuántos códigos lleva. */
+  async exportTemplate(path: string): Promise<number> {
+    this.active();
+    const codes = this.codes();
+    const content = buildCodingTemplate({ codes, tagGroups: this.list(DatabaseType.CodingTagGroup), tags: this.tags(), statics: this.captions(), links: this.links() });
+    await invoke('write_text_file', { path, content });
+    return codes.length;
+  }
+
+  /** Suma los elementos de una plantilla a esta secuencia (un paso de deshacer). Devuelve cuántos agregó. */
+  async importTemplate(path: string): Promise<number> {
+    const ref = this.active();
+    const template = parseCodingTemplate(await invoke<string>('read_text_file', { path }));
+    if (this.target() !== ref) throw new Error('La secuencia cambió mientras se leía la plantilla');
+    const { items, added } = applyCodingTemplate(template, ref, {
+      codes: this.codes(), tagGroups: this.list(DatabaseType.CodingTagGroup), tags: this.tags(), links: this.links(),
+    });
+    if (items.length) this.elements.save(ref.workspaceId, items);
+    return added;
+  }
+
   // -- Códigos y eventos desde la línea de tiempo (como la referencia) -------
 
   private readonly selectedCodes = signal<readonly string[]>([]);
@@ -352,8 +399,13 @@ export class CodingService {
     this.saveCodeOrder(rest);
   }
 
-  /** Cambia varios eventos a la vez (un paso de deshacer); ignora los que quedarían inválidos. */
-  private updateEventTimes(changes: readonly { id: string; startTime: number; endTime: number }[]): number {
+  /**
+   * Cambia varios eventos a la vez (un paso de deshacer). Como la referencia:
+   * - al mover (`move`) el momento del evento se desplaza con él;
+   * - al ajustar un borde, el momento solo se toca si queda fuera del intervalo
+   *   (pasa al punto medio).
+   */
+  private updateEventTimes(changes: readonly { id: string; startTime: number; endTime: number }[], move = false): number {
     const ref = this.active();
     const byId = new Map(this.events().map((event) => [event._id, event]));
     const updated = changes.flatMap(({ id, startTime, endTime }) => {
@@ -361,8 +413,8 @@ export class CodingService {
       const start = Math.round(startTime);
       const end = Math.round(endTime);
       if (!event || start < 0 || end <= start || (event.startTime === start && event.endTime === end)) return [];
-      // El momento del evento conserva su distancia al inicio (dentro del intervalo nuevo).
-      const eventTime = Math.max(start, Math.min(end, event.eventTime + (start - event.startTime)));
+      const shifted = event.eventTime + (start - event.startTime);
+      const eventTime = move ? shifted : event.eventTime < start || event.eventTime > end ? Math.floor((start + end) * 0.5) : event.eventTime;
       return [{ ...event, startTime: start, endTime: end, eventTime }];
     });
     if (updated.length) this.elements.save(ref.workspaceId, updated);
@@ -382,14 +434,29 @@ export class CodingService {
     if (!offset) return 0;
     // Ninguno puede quedar antes del inicio.
     const shift = Math.max(offset, -Math.min(...events.map((event) => event.startTime)));
-    return this.updateEventTimes(events.map((event) => ({ id: event._id, startTime: event.startTime + shift, endTime: event.endTime + shift })));
+    return this.updateEventTimes(events.map((event) => ({ id: event._id, startTime: event.startTime + shift, endTime: event.endTime + shift })), true);
   }
 
-  /** Pone el inicio y/o el fin de esos eventos en ese momento (`null`: no tocar). */
+  /**
+   * Pone el inicio y/o el fin de esos eventos en ese momento (`null`: no tocar).
+   * Como la referencia, no los rechaza: si el inicio llega al fin, el fin pasa a
+   * un cuadro después del inicio; si el fin llega al inicio, el inicio pasa a un
+   * cuadro antes del fin (sin bajar de cero).
+   */
   setEventsEdges(ids: readonly string[], startTime: number | null, endTime: number | null): number {
+    const ref = this.active();
+    const fps = this.elements.workspace(ref.workspaceId).getById(DatabaseType.Timeline, ref._id)?.fps || 25;
+    const frame = 1000 / fps;
     const wanted = new Set(ids);
-    return this.updateEventTimes(this.events().filter((event) => wanted.has(event._id))
-      .map((event) => ({ id: event._id, startTime: startTime ?? event.startTime, endTime: endTime ?? event.endTime })));
+    return this.updateEventTimes(this.events().filter((event) => wanted.has(event._id)).map((event) => {
+      let start = startTime ?? event.startTime;
+      let end = endTime ?? event.endTime;
+      if (end <= start) {
+        if (startTime !== null) end = start + frame;
+        else start = Math.max(0, end - frame);
+      }
+      return { id: event._id, startTime: start, endTime: end };
+    }));
   }
 
   // -- Eventos → clips del organizador (como la referencia) -----------------

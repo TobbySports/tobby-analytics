@@ -20,6 +20,8 @@ import { ContainerActionType } from '../../core/services/coding/models/container
 import { ClipRecorderService } from '../../core/services/recording/clip-recorder.service';
 import { ShortcutService } from '../../core/services/shortcut.service';
 import { StatusBarService } from '../../core/services/status-bar.service';
+import { FileDialogService } from '../../core/services/file-dialog.service';
+import { CodingTemplateExtension } from '../../core/services/coding/coding-export';
 import { containerActionOfMenuId, flashStatus, saveAsClipMenuItems, saveEventsAsClips } from '../coding-events/save-events-as-clips';
 
 /** Conecta los carriles reutilizables con la secuencia abierta y su reproductor. */
@@ -48,6 +50,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   protected readonly clips = inject(ClipRecorderService);
   private readonly shortcuts = inject(ShortcutService);
   private readonly statusBar = inject(StatusBarService);
+  private readonly dialogs = inject(FileDialogService);
   private addedShortcuts: ReturnType<ShortcutService['addByScopes']> | null = null;
   /** Nombre de la secuencia de codificación abierta (para su pestaña). */
   protected readonly codingTitle = computed(() => {
@@ -312,6 +315,12 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
         { id: 'sort-reset', label: 'Orden original' },
       ] },
       { id: 'toggle-view-empty-codes', label: 'Ocultar códigos vacíos', checked: this.hideEmptyCodes() },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'load-template', label: 'Cargar plantilla…' },
+      { id: 'save-template', label: 'Guardar plantilla…', disabled: !codes.length },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'export-as-xml', label: 'Exportar como XML…', disabled: !codes.length },
+      { id: 'export-as-csv', label: 'Exportar como CSV…', disabled: !codes.length },
     ];
   }
 
@@ -356,7 +365,36 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       case 'sort-color': return this.run(() => this.coding.sortCodes('color', 'asc'));
       case 'sort-color-reverse': return this.run(() => this.coding.sortCodes('color', 'desc'));
       case 'sort-reset': return this.run(() => this.coding.resetCodeOrder());
-      case 'toggle-view-empty-codes': this.hideEmptyCodes.update((value) => !value);
+      case 'toggle-view-empty-codes': this.hideEmptyCodes.update((value) => !value); return;
+      case 'load-template':
+      case 'save-template':
+      case 'export-as-xml':
+      case 'export-as-csv': return this.fileAction(id);
+    }
+  }
+
+  /** Plantillas y exportaciones: piden el archivo y avisan el resultado en la barra de estado. */
+  private async fileAction(id: string): Promise<void> {
+    const name = this.codingTitle() || 'codificacion';
+    try {
+      let message: string | null = null;
+      if (id === 'load-template') {
+        const path = await this.dialogs.showOpenDialog('Cargar plantilla de códigos', [{ name: 'Plantilla de códigos', extensions: [CodingTemplateExtension] }]);
+        if (path) { const added = await this.coding.importTemplate(path); message = added ? `Plantilla cargada: ${added} elemento${added === 1 ? '' : 's'} nuevo${added === 1 ? '' : 's'}` : 'La plantilla no traía nada nuevo'; }
+      } else if (id === 'save-template') {
+        const path = await this.dialogs.showSaveDialog('Guardar plantilla de códigos', [{ name: 'Plantilla de códigos', extensions: [CodingTemplateExtension] }], `${name}.${CodingTemplateExtension}`);
+        if (path) { const codes = await this.coding.exportTemplate(path); message = `Plantilla guardada con ${codes} código${codes === 1 ? '' : 's'}`; }
+      } else if (id === 'export-as-xml') {
+        const path = await this.dialogs.showSaveDialog('Exportar como XML', [{ name: 'XML', extensions: ['xml'] }], `${name}.xml`);
+        if (path) { const events = await this.coding.exportXml(path); message = `XML exportado con ${events} evento${events === 1 ? '' : 's'}`; }
+      } else {
+        const path = await this.dialogs.showSaveDialog('Exportar como CSV', [{ name: 'CSV', extensions: ['csv'] }], `${name}.csv`);
+        if (path) { const events = await this.coding.exportCsv(path); message = `CSV exportado con ${events} evento${events === 1 ? '' : 's'}`; }
+      }
+      this.error.set('');
+      if (message) flashStatus(this.statusBar, message, 5000);
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : String(error));
     }
   }
 

@@ -328,3 +328,12 @@ Probado en la app real con ratón y teclado reales (secuencia «PSG v BARCELONA�
 - Eventos: sincronizar con la aguja (todos o a partir de uno), alinear inicios/fines, eliminar (con confirmación desde el menú). Todo se deshace en un paso.
 
 Pendiente de la línea de codificación: plantillas de códigos, exportar CSV/XML, exportar eventos como vídeo/contenedor, Nexus Mobile, mover un código antes/después de otro y «reasignar orden».
+
+## Alinear, plantillas y exportar (2026-11-15)
+
+- **Alinear / ajustar bordes como la referencia:** si el inicio llega al fin, el fin pasa un cuadro después; si el fin llega al inicio, el inicio pasa un cuadro antes (sin bajar de 0). El momento del evento solo se mueve si queda fuera del intervalo (punto medio). Antes se rechazaba el cambio.
+- **Exportar XML** (ALL_INSTANCES + ROWS con color R/G/B 0–65535): cuando dos eventos del mismo código se pisan, el segundo empieza 0,1 s después del fin del anterior; sin duración, 0,5 s. Se volvió a leer con el importador de Rust: coincide.
+- **Exportar CSV:** resumen como el de la referencia (por código: total y cuántos llevan cada etiqueta y grupo, más una fila de totales). No es una lista de eventos, así que no se puede importar de vuelta (igual que en Metrica).
+- **Plantilla de códigos (`.coding`):** códigos, grupos, etiquetas, paneles y vínculos, sin eventos. Al cargarla no repite lo que ya existe con el mismo nombre; todo en un paso de deshacer. No lleva imágenes del panel ni importa los `.codepad` de Play 2.
+- Comandos nuevos de Rust: `write_text_file` (escribe y renombra, sin dejar archivos a medias) y `read_text_file` (quita BOM, tope 64 MB).
+- Los diálogos de guardar/abrir son los nativos de Windows y no se pueden manejar desde las pruebas automáticas: la exportación y la plantilla se probaron llamando al servicio con Rust real; los menús que abren los diálogos se comprobaron a ojo.
