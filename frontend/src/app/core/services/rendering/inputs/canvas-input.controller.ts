@@ -1,0 +1,437 @@
+import { BehaviorSubject, Subject } from 'rxjs';
+import * as THREE from 'three';
+import type { BaseObjectRenderer } from '../base-object.renderer';
+import { nextZoomOut } from '../camera.utils';
+import { isMediaComponent, type RenderEngine } from '../render-engine';
+import type { Point2, RendererUserData, SceneUserData } from '../rendering.model';
+
+export interface CanvasHit {
+  rendererId: string;
+  object: THREE.Object3D;
+  point: THREE.Vector3;
+}
+
+export interface CanvasInputEvent {
+  kind: 'click' | 'doubleclick' | 'contextmenu' | 'dragstart' | 'drag' | 'dragend' | 'cancel';
+  hit: CanvasHit | null;
+  world: Point2;
+  /** Desplazamiento total desde que comenzó el gesto, en el plano 2D. */
+  delta: Point2;
+  additive: boolean;
+  /** Ctrl/Cmd: la pieza misma, no su grupo (como la referencia). */
+  inner?: boolean;
+  originalEvent: MouseEvent | PointerEvent | KeyboardEvent | Event;
+}
+
+interface Gesture {
+  id: number;
+  pan: boolean;
+  start: Point2;
+  last: Point2;
+  world: Point2;
+  hit: CanvasHit | null;
+  dragging: boolean;
+  center: Point2;
+  /** Desplazamiento con el boton izquierdo (lo decide `panFilter`); sin mover es un clic. */
+  leftPan: boolean;
+}
+
+/** Entrada de un solo lienzo. Los consumidores convierten los gestos de edición en comandos. */
+export class CanvasInputController {
+  private readonly objects = new Set<THREE.Object3D>();
+  private readonly events = new Subject<CanvasInputEvent>();
+  private readonly selection = new BehaviorSubject<readonly string[]>([]);
+  readonly events$ = this.events.asObservable();
+  readonly selection$ = this.selection.asObservable();
+  private canvas: HTMLCanvasElement | null = null;
+  private gesture: Gesture | null = null;
+  private space = false;
+  private panFilter: ((hit: CanvasHit | null) => boolean) | null = null;
+  private previousTabIndex = -1;
+  private previousCursor = '';
+  private readonly listeners: [string, EventListener][] = [
+    ['pointerdown', (e) => this.down(e as PointerEvent)],
+    ['pointermove', (e) => this.move(e as PointerEvent)],
+    ['pointerup', (e) => this.up(e as PointerEvent)],
+    ['pointercancel', (e) => this.cancel(e)],
+    ['lostpointercapture', (e) => this.cancel(e)],
+    ['wheel', (e) => this.wheel(e as WheelEvent)],
+    ['dblclick', (e) => this.doubleClick(e as MouseEvent)],
+    ['contextmenu', (e) => this.contextMenu(e as MouseEvent)],
+    ['keydown', (e) => this.keyDown(e as KeyboardEvent)],
+    ['keyup', (e) => this.keyUp(e as KeyboardEvent)],
+    ['blur', (e) => this.cancel(e)],
+  ];
+  private readonly onWindowBlur = (event: Event) => this.cancel(event);
+
+  /**
+   * `minZoom`: hasta donde se puede alejar con la rueda. Al llegar, vuelve al
+   * encuadre centrado (en el reproductor, 1 = el video entero; mas lejos solo
+   * lo achicaria y lo dejaria corrido hacia el cursor). Sin limite, el del motor.
+   */
+  constructor(
+    private readonly engine: RenderEngine,
+    private readonly allowSelection = false,
+    private readonly minZoom: number | null = null,
+  ) {}
+
+  attach(canvas: HTMLCanvasElement): void {
+    if (this.canvas === canvas) return;
+    this.detach();
+    this.canvas = canvas;
+    this.previousTabIndex = canvas.tabIndex;
+    this.previousCursor = canvas.style.cursor;
+    if (canvas.tabIndex < 0) canvas.tabIndex = 0;
+    for (const [name, listener] of this.listeners)
+      canvas.addEventListener(name, listener, { passive: false });
+    canvas.ownerDocument.defaultView?.addEventListener('blur', this.onWindowBlur);
+  }
+
+  detach(): void {
+    const canvas = this.canvas;
+    if (!canvas) return;
+    this.cancel(new Event('detach'));
+    for (const [name, listener] of this.listeners) canvas.removeEventListener(name, listener);
+    canvas.ownerDocument.defaultView?.removeEventListener('blur', this.onWindowBlur);
+    canvas.tabIndex = this.previousTabIndex;
+    canvas.style.cursor = this.previousCursor;
+    this.canvas = null;
+  }
+
+  destroy(): void {
+    this.detach();
+    this.objects.clear();
+    this.events.complete();
+    this.selection.complete();
+  }
+
+  addSelectableObject(object: THREE.Object3D): void {
+    this.objects.add(object);
+  }
+
+  removeSelectableObject(object: THREE.Object3D): void {
+    this.objects.delete(object);
+  }
+
+  removeSelectableObjects(rendererId: string): void {
+    for (const object of this.objects) {
+      if ((object.userData as RendererUserData).rendererId === rendererId)
+        this.objects.delete(object);
+    }
+    this.setSelection(this.selection.value.filter((id) => id !== rendererId));
+  }
+
+  /**
+   * Decide si arrastrar con el boton izquierdo sobre `hit` desplaza la vista
+   * (ej. con zoom, sobre el video y sin herramienta de dibujo).
+   */
+  setPanFilter(filter: ((hit: CanvasHit | null) => boolean) | null): void {
+    this.panFilter = filter;
+  }
+
+  cancelGesture(): void {
+    this.cancel(new Event("cancel-tool"));
+  }
+
+  clear(): void {
+    this.cancel(new Event('clear'));
+    this.objects.clear();
+    this.setSelection([]);
+  }
+
+  /** Usa el tamaño CSS, independientemente de la resolución física o reducida del dibujo. */
+  worldPoint(clientX: number, clientY: number): Point2 | null {
+    const ndc = this.ndc(clientX, clientY);
+    if (!ndc) return null;
+    const camera = this.engine.getCamera2d();
+    camera.updateMatrixWorld();
+    const point = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(camera);
+    return { x: point.x, y: point.y };
+  }
+
+  pick(clientX: number, clientY: number): CanvasHit | null {
+    const ndc = this.ndc(clientX, clientY);
+    if (!ndc) return null;
+    const raycaster = new THREE.Raycaster();
+    const hits: { hit: CanvasHit; priority: number; scene: number; distance: number }[] = [];
+    for (const object of this.objects) {
+      const data = object.userData as RendererUserData;
+      if (!data.rendererId || !data.isSelectable) continue;
+      const renderer = this.engine.getRendererObject(data.rendererId) as BaseObjectRenderer | null;
+      if (
+        !renderer?.isReady ||
+        !renderer.getOptions().isSelectable.checked ||
+        this.locked(renderer)
+      )
+        continue;
+      let parent: THREE.Object3D | null = object;
+      let visible = true;
+      let scene: THREE.Object3D | null = null;
+      while (parent) {
+        visible = visible && parent.visible;
+        if (parent instanceof THREE.Scene) scene = parent;
+        parent = parent.parent;
+      }
+      if (!visible || !scene) continue;
+      const sceneData = scene.userData as SceneUserData;
+      const camera =
+        sceneData.camera ??
+        (sceneData.is3d ? this.engine.getCamera3d() : this.engine.getCamera2d());
+      if (!camera.visible) continue;
+      camera.updateMatrixWorld();
+      object.updateWorldMatrix(true, false);
+      raycaster.setFromCamera(ndc, camera);
+      const intersection = raycaster.intersectObject(object, false)[0];
+      if (intersection)
+        hits.push({
+          hit: { rendererId: data.rendererId, object, point: intersection.point },
+          priority: data.inputOrder ?? 0,
+          scene: this.engine.scenes.indexOf(scene as THREE.Scene),
+          distance: intersection.distance,
+        });
+    }
+    hits.sort(
+      (a, b) =>
+        b.priority - a.priority ||
+        b.scene - a.scene ||
+        b.hit.object.renderOrder - a.hit.object.renderOrder ||
+        a.distance - b.distance,
+    );
+    return hits[0]?.hit ?? null;
+  }
+
+  private locked(renderer: BaseObjectRenderer): boolean {
+    const visited = new Set<string>();
+    let current: BaseObjectRenderer | null = renderer;
+    while (current && !visited.has(current.objectId)) {
+      if (current.getOptions().isLocked.checked) return true;
+      visited.add(current.objectId);
+      current = current.parentId
+        ? (this.engine.getRendererObject(current.parentId) as BaseObjectRenderer | null)
+        : null;
+    }
+    return false;
+  }
+
+  private ndc(x: number, y: number): THREE.Vector2 | null {
+    const rect = this.canvas?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0 || !Number.isFinite(x) || !Number.isFinite(y))
+      return null;
+    return new THREE.Vector2(
+      (2 * (x - rect.left)) / rect.width - 1,
+      1 - (2 * (y - rect.top)) / rect.height,
+    );
+  }
+
+  private down(event: PointerEvent): void {
+    if (this.gesture || event.pointerType === 'touch' || (event.button !== 0 && event.button !== 1))
+      return;
+    const world = this.worldPoint(event.clientX, event.clientY);
+    if (!world) return;
+    const point = { x: event.clientX, y: event.clientY };
+    const forcedPan = event.button === 1 || this.space;
+    const hit = forcedPan ? null : this.pick(point.x, point.y);
+    const leftPan = !forcedPan && !!this.panFilter?.(hit);
+    this.gesture = {
+      id: event.pointerId,
+      pan: forcedPan || leftPan,
+      start: point,
+      last: point,
+      world,
+      hit,
+      dragging: false,
+      center: { ...this.engine.getCamera2dCenter() },
+      leftPan,
+    };
+    this.canvas!.focus({ preventScroll: true });
+    this.canvas!.setPointerCapture?.(event.pointerId);
+    if (forcedPan) this.canvas!.style.cursor = 'grabbing';
+    event.preventDefault();
+  }
+
+  private move(event: PointerEvent): void {
+    const gesture = this.gesture;
+    if (!gesture || gesture.id !== event.pointerId) return;
+    if (gesture.pan) {
+      if (gesture.leftPan && !gesture.dragging) {
+        if (Math.hypot(event.clientX - gesture.start.x, event.clientY - gesture.start.y) < 4) return;
+        gesture.dragging = true;
+        this.canvas!.style.cursor = 'grabbing';
+      }
+      const before = this.worldPoint(gesture.last.x, gesture.last.y);
+      const now = this.worldPoint(event.clientX, event.clientY);
+      if (before && now) this.engine.moveCamera2d(before.x - now.x, before.y - now.y);
+      this.engine.render();
+    } else if (
+      Math.hypot(event.clientX - gesture.start.x, event.clientY - gesture.start.y) >= 4 ||
+      gesture.dragging
+    ) {
+      if (!gesture.dragging) {
+        gesture.dragging = true;
+        this.emit('dragstart', event, gesture.hit);
+      }
+      this.emit('drag', event, gesture.hit);
+    }
+    gesture.last = { x: event.clientX, y: event.clientY };
+    event.preventDefault();
+  }
+
+  private up(event: PointerEvent): void {
+    const gesture = this.gesture;
+    if (!gesture || event.pointerId !== gesture.id) return;
+    if (!gesture.pan || (gesture.leftPan && !gesture.dragging)) {
+      if (gesture.dragging) this.emit('dragend', event, gesture.hit);
+      else {
+        const hit = this.pick(event.clientX, event.clientY);
+        if (hit?.rendererId === gesture.hit?.rendererId) {
+          this.select(hit, event);
+          this.emit('click', event, hit);
+        }
+      }
+    }
+    this.release();
+  }
+
+  private release(): void {
+    const gesture = this.gesture;
+    this.gesture = null;
+    if (gesture && this.canvas?.hasPointerCapture?.(gesture.id))
+      this.canvas.releasePointerCapture(gesture.id);
+    if (this.canvas) this.canvas.style.cursor = this.space ? 'grab' : this.previousCursor;
+  }
+
+  private cancel(event: Event): void {
+    const gesture = this.gesture;
+    if (event.type === 'lostpointercapture' && !gesture) return;
+    if (gesture && 'pointerId' in event && (event as PointerEvent).pointerId !== gesture.id) return;
+    if (gesture) {
+      if (gesture.pan) {
+        const center = this.engine.getCamera2dCenter();
+        this.engine.moveCamera2d(gesture.center.x - center.x, gesture.center.y - center.y);
+        this.engine.render();
+      } else if (gesture.dragging) this.emit('cancel', event, gesture.hit);
+    }
+    this.space = false;
+    this.release();
+  }
+
+  private wheel(event: WheelEvent): void {
+    if (this.gesture || !event.deltaY) return;
+    this.engine.render();
+    const before = this.worldPoint(event.clientX, event.clientY);
+    if (!before) return;
+    event.preventDefault();
+    if (event.deltaY > 0 && this.minZoom !== null && nextZoomOut(this.engine.getCamera2dZoom()) <= this.minZoom) {
+      this.resetView();
+      return;
+    }
+    if (event.deltaY < 0) this.engine.zoomIn();
+    else this.engine.zoomOut();
+    const after = this.worldPoint(event.clientX, event.clientY)!;
+    this.engine.moveCamera2d(before.x - after.x, before.y - after.y);
+    this.engine.render();
+  }
+
+  private doubleClick(event: MouseEvent): void {
+    this.resetView();
+    this.emit('doubleclick', event, this.pick(event.clientX, event.clientY));
+    event.preventDefault();
+  }
+
+  /** Encuadre inicial: zoom 1 y centrado en el lienzo. */
+  private resetView(): void {
+    this.engine.resetZoom();
+    this.engine.setCamera2dSettings(
+      { x: this.engine.getAspectRatio() / 2, y: 0.5 },
+      1,
+      this.engine.lockScaleOnResize,
+    );
+    this.engine.render();
+  }
+
+  private contextMenu(event: MouseEvent): void {
+    this.emit('contextmenu', event, this.pick(event.clientX, event.clientY));
+    event.preventDefault();
+  }
+
+  /** Cursor mientras dura el gesto (ej. «copiar» con Alt, como la referencia); `null` vuelve al normal. */
+  setGestureCursor(cursor: string | null): void {
+    if (!this.canvas || !this.gesture) return;
+    this.canvas.style.cursor = cursor ?? (this.space ? 'grab' : this.previousCursor);
+  }
+
+  private keyDown(event: KeyboardEvent): void {
+    if (event.code === 'Space') {
+      this.space = true;
+      if (this.canvas && !this.gesture) this.canvas.style.cursor = 'grab';
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (event.code === 'Escape') this.cancel(event);
+  }
+
+  private keyUp(event: KeyboardEvent): void {
+    if (event.code === 'Space') {
+      this.space = false;
+      if (this.canvas && !this.gesture) this.canvas.style.cursor = this.previousCursor;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
+  /**
+   * Qué se selecciona al tocar un renderer: lo decide quien conoce los dibujos
+   * (`inner`: la propia pieza, sin subir a su grupo). Sin esto, el de más arriba.
+   */
+  selectionTarget: ((rendererId: string, inner: boolean) => string | null) | null = null;
+
+  /**
+   * Como la referencia: Mayús agrega o quita de la selección; Ctrl/Cmd (o tocar
+   * una pieza que ya está seleccionada) elige la pieza misma en vez de su grupo.
+   */
+  private select(hit: CanvasHit | null, event: MouseEvent): void {
+    if (!this.allowSelection) return;
+    const additive = event.shiftKey;
+    const renderer = hit ? this.engine.getRendererObject(hit.rendererId) : null;
+    const inner = !!renderer && (event.ctrlKey || event.metaKey || this.selection.value.includes(renderer.objectId));
+    const id =
+      renderer && !isMediaComponent(renderer.type)
+        ? (this.selectionTarget ? this.selectionTarget(renderer.objectId, inner) : this.engine.getRootRenderer(renderer.objectId)?.objectId)
+        : null;
+    if (!id) {
+      if (!additive) this.setSelection([]);
+      return;
+    }
+    const selected = new Set(additive ? this.selection.value : []);
+    if (additive && selected.has(id)) selected.delete(id);
+    else selected.add(id);
+    this.setSelection([...selected]);
+  }
+
+  setSelection(ids: readonly string[]): void {
+    if (
+      ids.length === this.selection.value.length &&
+      ids.every((id, i) => id === this.selection.value[i])
+    )
+      return;
+    this.selection.next(ids);
+  }
+
+  private emit(kind: CanvasInputEvent['kind'], event: Event, hit: CanvasHit | null): void {
+    const pointer = event as MouseEvent;
+    const gesture = this.gesture;
+    const world = this.worldPoint(pointer.clientX, pointer.clientY) ??
+      gesture?.world ?? { x: 0, y: 0 };
+    this.events.next({
+      kind,
+      hit,
+      world,
+      delta: gesture
+        ? { x: world.x - gesture.world.x, y: world.y - gesture.world.y }
+        : { x: 0, y: 0 },
+      additive: !!pointer.shiftKey,
+      inner: !!(pointer.ctrlKey || pointer.metaKey),
+      originalEvent: event,
+    });
+  }
+}

@@ -1,13 +1,14 @@
-main {
-  max-width: 480px;
-  margin: 4rem auto;
-  font-family: system-ui, sans-serif;
-  text-align: center;
-}
-input {
-  margin-right: 0.5rem;
-  padding: 0.4rem 0.6rem;
-}
-button {
-  padding: 0.4rem 0.8rem;
-}
+main { max-width: 110rem; margin: 1rem auto; padding: 0 1rem 2.5rem; color: #1d2933; font-family: Inter, system-ui, sans-serif; }
+header, nav, .pad { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+header { justify-content: space-between; border-bottom: 1px solid #cbd4d7; }
+fieldset { margin: 1.25rem 0; padding: 1rem; border: 1px solid #cbd4d7; border-radius: .4rem; }
+legend { font-weight: 650; }
+button, input, select { font: inherit; padding: .45rem .65rem; margin: .2rem; }
+button { background: #edf3f2; color: #164c44; border: 1px solid #acc7c0; border-radius: .3rem; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+table { width: 100%; border-collapse: collapse; margin-top: 1rem; text-align: left; }
+th, td { padding: .5rem; border-bottom: 1px solid #dce4e3; }
+fieldset.plain { border: none; margin: 0; padding: 0; }
+.news-panel { max-width: 42rem; padding: .75rem 1rem; margin-top: .75rem; border: 1px solid #acc7c0; border-radius: .4rem; background: #f4faf8; }
+.news-panel h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
+.news-panel ul { margin: .5rem 0; padding-left: 1.5rem; }

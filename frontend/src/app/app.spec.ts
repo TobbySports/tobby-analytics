@@ -7,7 +7,8 @@ describe('App', () => {
       imports: [App],
     })
       .compileComponents();
-  });
+    // Compilar la app entera en frío pasa de 10 s en equipos modestos.
+  }, 30000);
 
   it('should create the app', () => {
     const fixture = TestBed.createComponent(App);

@@ -1,47 +1,55 @@
+// Shell de Tauri: solo arma el estado y registra los comandos. La logica vive
+// en `services/` (espejo de `core/services/` de Metrica Nexus).
+mod services;
+mod state;
+
+use core_db::local_storage::LocalStore;
 use core_db::Db;
-use shared_types::TrackingEvent;
-use std::sync::Mutex;
-use tauri::{Manager, State};
+use services::database::{tracking_event, workspace_databases, workspace_files};
+use services::{communication, export, file_system, fonts, local_storage::storage, media, media_process, recording, video_conversion};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use state::AppState;
+use tauri::Manager;
 
-struct AppState {
-    db: Mutex<Db>,
-}
+// DIAGNOSTICO TEMPORAL: a veces la ventana ignora la orden de cierre y no se
+// sabe si el aviso llega a Tauri. Se anotan los pasos del cierre (con hora y
+// proceso) en `<registros de la app>/cierre.log`; `TOBBY_CLOSE_DEBUG=<archivo>`
+// cambia el destino. Solo eventos de ventana y salida, sin datos del usuario.
+// Quitar cuando se encuentre la causa.
+const CLOSE_LOG_LIMIT: u64 = 256 * 1024;
+static EXIT_OBSERVED: AtomicBool = AtomicBool::new(false);
 
-#[tauri::command]
-fn add_event(state: State<AppState>, name: String, value: Option<f64>) -> Result<(), String> {
-    let event = TrackingEvent {
-        id: uuid_v4_lite(),
-        name,
-        value,
-        timestamp_ms: chrono_now_ms(),
-        metadata: serde_json::json!({}),
+fn close_debug<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: &str) {
+    use std::io::Write;
+    let path = match std::env::var_os("TOBBY_CLOSE_DEBUG") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => match app.path().app_log_dir() {
+            Ok(dir) => {
+                let _ = std::fs::create_dir_all(&dir);
+                dir.join("cierre.log")
+            }
+            Err(_) => return,
+        },
     };
-    state
-        .db
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert_event(&event)
-        .map_err(|e| e.to_string())
-}
-
-// Placeholders livianos para no sumar dependencias extra en el scaffold inicial.
-fn uuid_v4_lite() -> String {
-    format!("{:x}", std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos())
-}
-
-fn chrono_now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
+    // Tope de tamaño: al pasarlo se empieza de nuevo.
+    let restart = std::fs::metadata(&path).map(|m| m.len() > CLOSE_LOG_LIMIT).unwrap_or(false);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let file = std::fs::OpenOptions::new().create(true).write(true).append(!restart).truncate(restart).open(&path);
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "{ms} pid={} {message}", std::process::id());
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { .. } => close_debug(window.app_handle(), &format!("window '{}' CloseRequested", window.label())),
+            tauri::WindowEvent::Destroyed => close_debug(window.app_handle(), &format!("window '{}' Destroyed", window.label())),
+            _ => {}
+        })
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -51,19 +59,95 @@ pub fn run() {
                 )?;
             }
 
-            let db_path = app
-                .path()
-                .app_data_dir()
-                .expect("no se pudo resolver el directorio de datos de la app")
-                .join("tobby-analytics.sqlite3");
-            std::fs::create_dir_all(db_path.parent().unwrap()).ok();
+            let data_dir = app.path().app_data_dir().expect("no se pudo resolver el directorio de datos de la app");
+            std::fs::create_dir_all(&data_dir).ok();
 
-            let db = Db::open(db_path.to_str().unwrap()).expect("no se pudo abrir la base local");
-            app.manage(AppState { db: Mutex::new(db) });
+            let db = Db::open(data_dir.join("tobby-analytics.sqlite3").to_str().unwrap()).expect("no se pudo abrir la base local");
+            let storage = LocalStore::open_file(&data_dir.join("storage.sqlite3")).expect("no se pudo abrir el local-storage");
 
+            app.manage(AppState::new(db, storage));
+            app.manage(Arc::new(media_process::MediaProcesses::default()));
+            app.manage(Arc::new(recording::Recordings::default()));
+            app.manage(Arc::new(communication::LocalRoom::default()));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![add_event])
-        .run(tauri::generate_context!())
-        .expect("error while building tauri application");
+        .invoke_handler(tauri::generate_handler![
+            tracking_event::add_event,
+            // database/
+            workspace_databases::open_workspace_databases,
+            workspace_databases::close_workspace_databases,
+            workspace_databases::workspace_db_get_all,
+            workspace_databases::workspace_db_put,
+            workspace_databases::workspace_db_apply,
+            workspace_databases::workspace_db_remove,
+            workspace_databases::workspace_db_remove_all,
+            workspace_databases::workspace_db_purge,
+            workspace_files::read_workspace_file,
+            workspace_files::write_workspace_file,
+            workspace_files::get_workspace_id,
+            workspace_files::get_workspace_folder_availability,
+            workspace_files::repair_workspace,
+            workspace_files::restore_workspace_repair_backup,
+            workspace_files::remove_workspace_folder,
+            // local-storage/
+            storage::local_storage_get,
+            storage::local_storage_put,
+            storage::local_storage_remove,
+            storage::local_storage_backup,
+            storage::local_storage_restore,
+            // archivos
+            file_system::path_exists,
+            file_system::remove_path,
+            file_system::ensure_dir,
+            file_system::copy_file,
+            file_system::move_path,
+            file_system::open_folder,
+            file_system::reveal_in_folder,
+            fonts::system_fonts,
+            // media
+            media::probe_media,
+            media::allow_media_file,
+            // export, conversion y miniaturas (FFmpeg)
+            export::export_video_start,
+            export::export_video_frame,
+            export::export_video_finish,
+            video_conversion::convert_video_start,
+            video_conversion::trim_video_start,
+            video_conversion::media_thumbnail,
+            video_conversion::media_waveform,
+            media_process::media_process_cancel,
+            recording::recording_start,
+            recording::recording_write,
+            recording::recording_finish,
+            recording::recording_cancel,
+            communication::local_room_start,
+            communication::local_room_stop,
+            communication::local_room_info,
+            communication::local_room_publish,
+            services::coding::read_coding_file,
+            services::coding::sequences::merge_coding_sequences,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                close_debug(app, &format!("ExitRequested code={code:?}"));
+                if app.webview_windows().is_empty() {
+                    let app = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(8));
+                        if !EXIT_OBSERVED.load(Ordering::SeqCst) {
+                            close_debug(&app, "Exit watchdog: proceso sin ventanas");
+                            std::process::exit(0);
+                        }
+                    });
+                }
+            }
+            tauri::RunEvent::Exit => {
+                EXIT_OBSERVED.store(true, Ordering::SeqCst);
+                close_debug(app, "Exit");
+            },
+            tauri::RunEvent::Ready => close_debug(app, &format!("Ready v{}", app.package_info().version)),
+            _ => {}
+        });
 }

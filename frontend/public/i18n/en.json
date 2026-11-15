@@ -1,0 +1,95 @@
+{
+  "notifications": {
+    "noDiskSpace": {
+      "title": "No disk space",
+      "description": "There is not enough space to save the changes. Free up some space and try again."
+    },
+    "ioError": {
+      "title": "Read/write error",
+      "description": "A project file could not be read or written."
+    },
+    "unknownError": {
+      "title": "Unexpected error",
+      "description": "Something went wrong. If it keeps happening, restart the app."
+    },
+    "createWorkspaceError": {
+      "title": "The workspace could not be created",
+      "description": "Check that the folder is writable."
+    },
+    "workspaceFolderInUse": {
+      "title": "The folder already has a workspace",
+      "description": "{{path}} already contains a workspace. Choose another folder."
+    },
+    "workspacePathInUse": {
+      "title": "A file with that name already exists",
+      "description": "{{path}} is not a folder. Choose another name."
+    },
+    "workspacePathUnavailable": {
+      "title": "Path not available",
+      "description": "{{path}} cannot be used as the workspace folder."
+    },
+    "workspacePathNotInspectable": {
+      "title": "The folder could not be checked",
+      "description": "{{path}} could not be read."
+    }
+  },
+  "organizer": {
+    "newContainer": "New folder",
+    "newSlide": "New slide",
+    "newTacticalBoard": "New tactical board",
+    "newCodingSequence": "New coding sequence",
+    "newWorkspace": "New workspace",
+    "openWorkspace": "Open workspace",
+    "workspaces": "Tobby workspaces"
+  },
+  "dialogs": {
+    "openVideos": "Import videos",
+    "nameVideos": "Videos",
+    "openImages": "Import images",
+    "nameImages": "Images",
+    "linkVideo": "Link video"
+  },
+  "play": {
+    "popups": {
+      "confirmAction": {
+        "title": "Continue?",
+        "description": "This action cannot be undone.",
+        "action": "Continue"
+      },
+      "confirmDelete": {
+        "title": "Delete",
+        "description": "The selected items will be deleted. You can undo it with Ctrl+Z.",
+        "action": "Delete"
+      },
+      "repairWorkspace": {
+        "title": "Repair the project",
+        "description": "A copy of the current database will be kept and the damaged documents will be discarded.",
+        "question": "Repair and open the project?",
+        "action": "Repair"
+      },
+      "restoreWorkspaceBackup": {
+        "title": "Restore the previous copy",
+        "description": "The project will go back to how it was before the repair (only with the readable documents).",
+        "question": "Restore the copy?",
+        "action": "Restore"
+      },
+      "confirmTrim": {
+        "title": "Trim video",
+        "description": "Only this sequence's range will be saved as a new video file in the project's \"videos\" folder, and the sequence will use it. This may take a few minutes.",
+        "action": "Trim"
+      },
+      "linkVideo": {
+        "title": "The video does not match",
+        "description": "The chosen video does not match the original: it has a different frame rate or duration. The link was not changed."
+      }
+    }
+  },
+  "shared": {
+    "common": {
+      "cancel": "Cancel",
+      "ok": "OK",
+      "rename": "Rename",
+      "overwrite": "Overwrite"
+    }
+  }
+}

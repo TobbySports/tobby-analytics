@@ -26,3 +26,6 @@ desktop/src-tauri/target
 # OS
 .DS_Store
 Thumbs.db
+
+# FFmpeg incluido en la app (se copia con desktop/scripts/preparar-ffmpeg.sh)
+desktop/src-tauri/binaries/

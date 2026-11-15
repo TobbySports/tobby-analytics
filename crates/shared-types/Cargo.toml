@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+ts-rs = { version = "12.0.1", features = ["serde-json-impl"] }

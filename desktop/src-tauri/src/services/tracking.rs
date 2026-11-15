@@ -1,0 +1,6 @@
+// Tracking manual y automatico: PENDIENTE, se porta despues.
+// Metrica: player-tracking, automated-tracking-data, field-tracking, rendering/binary-data.
+pub mod automated_tracking;
+pub mod binary_data;
+pub mod field_tracking;
+pub mod player_tracking;

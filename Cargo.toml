@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/shared-types",
+    "crates/binary-format",
     "crates/core-db",
     "crates/tracking-engine",
     "backend",

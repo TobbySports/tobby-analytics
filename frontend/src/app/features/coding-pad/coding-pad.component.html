@@ -1,0 +1,221 @@
+<section class="coding-pad" (keydown)="key($event)" aria-label="Panel gráfico de codificación">
+  <div class="toolbar">
+    <label
+      ><input
+        type="checkbox"
+        [ngModel]="editing()"
+        (ngModelChange)="setEditing($event)"
+        [disabled]="disabled()"
+      />
+      Editar disposición</label
+    >
+    @if (editing()) {
+      <button type="button" (click)="act(() => pad.arrange())" [disabled]="disabled()">
+        Ordenar en cuadrícula
+      </button>
+      <button
+        type="button"
+        (click)="duplicateSelection()"
+        [disabled]="disabled() || !selected().length"
+      >
+        Duplicar selección
+      </button>
+      <label
+        >Alinear
+        <select [(ngModel)]="alignment" [disabled]="disabled() || selected().length < 2">
+          <option value="left">Izquierda</option>
+          <option value="center">Centro horizontal</option>
+          <option value="right">Derecha</option>
+          <option value="top">Arriba</option>
+          <option value="middle">Centro vertical</option>
+          <option value="bottom">Abajo</option>
+        </select>
+      </label>
+      <button
+        type="button"
+        (click)="alignSelection()"
+        [disabled]="disabled() || selected().length < 2"
+      >
+        Aplicar alineación
+      </button>
+      <label
+        >Vínculo
+        <select [(ngModel)]="includeLink" [disabled]="disabled() || selected().length !== 2">
+          <option [ngValue]="true">Incluir etiqueta</option>
+          <option [ngValue]="false">Excluir etiqueta</option>
+        </select>
+      </label>
+      <button
+        type="button"
+        (click)="linkSelection()"
+        [disabled]="disabled() || selected().length !== 2"
+      >
+        Vincular código y etiqueta
+      </button>
+      <span class="help"
+        >Arrastra para mover. Shift selecciona varios. Flechas desplazan, Shift + flechas cambia el
+        tamaño. Ctrl/Cmd + D duplica.</span
+      >
+    } @else {
+      <label
+        ><input type="checkbox" [ngModel]="intervals()" (ngModelChange)="intervals.set($event)" />
+        Registrar intervalos</label
+      >
+      @if (pad.coding.recordingEvent()) {
+        <span role="status">Intervalo abierto. Pulsa el mismo código para cerrarlo.</span>
+      }
+    }
+  </div>
+  <div class="viewport">
+    <div
+      #board
+      class="board"
+      tabindex="0"
+      aria-label="Área de botones de codificación"
+      [style.height.px]="boardHeight()"
+      (pointermove)="move($event)"
+      (pointerup)="up($event)"
+      (pointercancel)="cancel($event)"
+      (lostpointercapture)="cancel($event)"
+    >
+      <svg
+        class="connections"
+        [attr.viewBox]="'0 0 1000 ' + boardHeight()"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        @for (link of pad.links(); track link.item._id) {
+          @if (bounds(link.from.item._id); as from) {
+            @if (bounds(link.to.item._id); as to) {
+              <line
+                [attr.x1]="(from.x + from.width / 2) * 1000"
+                [attr.y1]="(from.y + from.height / 2) * 400"
+                [attr.x2]="(to.x + to.width / 2) * 1000"
+                [attr.y2]="(to.y + to.height / 2) * 400"
+                [class.exclude]="link.exclude"
+              />
+            }
+          }
+        }
+      </svg>
+      @for (view of views(); track view.item._id) {
+        <article
+          class="pad-item"
+          [class.selected]="editing() && selected().includes(view.item._id)"
+          [class.recording]="pad.coding.recordingEvent()?.codeId === view.item._id"
+          [class.queued]="pad.coding.pendingTagIds().has(view.item._id)"
+          [style.left.%]="view.bounds.x * 100"
+          [style.top.px]="view.bounds.y * 400"
+          [style.width.%]="view.bounds.width * 100"
+          [style.height.px]="view.bounds.height * 400"
+          (pointerdown)="down($event, view.item._id)"
+        >
+          <button
+            type="button"
+            class="element"
+            [class.caption]="view.item.type === staticType"
+            [class.ellipse]="view.item.options?.['shapeType']?.selected === 'circle'"
+            [class.hexagon]="view.item.options?.['shapeType']?.selected === 'hexagon'"
+            [class.triangle]="view.item.options?.['shapeType']?.selected === 'triangle'"
+            [style.backgroundColor]="view.item.options?.['color']?.color ?? '#2e4580'"
+            [style.color]="view.item.options?.['titleColor']?.color ?? '#ffffff'"
+            [disabled]="disabled() || (!editing() && view.item.type === staticType)"
+            [attr.aria-label]="view.item.name"
+            [attr.aria-pressed]="
+              pad.coding.recordingEvent()?.codeId === view.item._id ||
+              pad.coding.pendingTagIds().has(view.item._id)
+            "
+            (click)="activate($event, view.item._id)"
+          >
+            @if (view.item.options?.['image']?.path; as path) {
+              @if (imageUrls()[path]; as url) {
+                <img [src]="url" alt="" draggable="false" />
+              }
+            }
+            <span class="name">{{ view.item.name }}</span>
+            @if (view.item.options?.['showCounter']?.checked && view.item.type !== staticType) {
+              <span class="counter" aria-label="Número de eventos">{{ view.count }}</span>
+            }
+            @if (view.item.options?.['shortcut']?.text && view.item.type !== staticType) {
+              <kbd>{{ view.item.options?.['shortcut']?.text }}</kbd>
+            }
+            @if (view.item.type === tagType) {
+              <span class="kind">Etiqueta</span>
+            }
+          </button>
+          @if (editing()) {
+            <button
+              type="button"
+              class="resize"
+              [attr.aria-label]="'Cambiar tamaño de ' + view.item.name"
+              [disabled]="disabled()"
+              (pointerdown)="down($event, view.item._id, true)"
+            >
+              ↘
+            </button>
+          }
+        </article>
+      } @empty {
+        <p class="empty">Añade códigos, etiquetas o textos para preparar el panel.</p>
+      }
+    </div>
+  </div>
+  @if (editing() && draft && firstSelected()) {
+    <form class="inspector" (ngSubmit)="saveAppearance()">
+      @if (selected().length > 1) {
+        <span>Aspecto del primer elemento seleccionado</span>
+      }
+      <label>Nombre <input name="name" [(ngModel)]="draft.name" required /></label>
+      <label>Fondo <input name="color" type="color" [(ngModel)]="draft.color" /></label>
+      <label>Texto <input name="textColor" type="color" [(ngModel)]="draft.textColor" /></label>
+      <label
+        >Forma
+        <select name="shape" [(ngModel)]="draft.shape">
+          <option value="rectangle">Rectángulo</option>
+          <option value="circle">Círculo</option>
+          <option value="triangle">Triángulo</option>
+          <option value="hexagon">Hexágono</option>
+        </select></label
+      >
+      @if (firstSelected()?.item?.type !== staticType) {
+        <label
+          >Atajo
+          <input name="shortcut" [(ngModel)]="draft.shortcut" (keydown)="captureShortcut($event)" readonly placeholder="Pulsa las teclas · Retroceso para borrar"
+        /></label>
+        <label
+          ><input name="counter" type="checkbox" [(ngModel)]="draft.showCounter" /> Mostrar
+          contador</label
+        >
+      }
+      <button type="button" (click)="act(() => chooseImage())">Elegir imagen</button>
+      @if (draft.imagePath) {
+        <button type="button" (click)="draft.imagePath = ''">Quitar imagen</button>
+      }
+      @if (firstSelected()?.item?.type === codeType) {
+        <span>Orden de secuencia {{ (firstSelected()?.item?.['order'] ?? 0) + 1 }}</span>
+        <button
+          type="button"
+          (click)="act(() => pad.coding.moveCode(firstSelected()!.item._id, -1))"
+        >
+          Antes
+        </button>
+        <button
+          type="button"
+          (click)="act(() => pad.coding.moveCode(firstSelected()!.item._id, 1))"
+        >
+          Después
+        </button>
+      }
+      @if (firstSelected()?.item?.type === staticType) {
+        <button
+          type="button"
+          (click)="act(() => pad.coding.removePadItem(firstSelected()!.item._id))"
+        >
+          Quitar texto
+        </button>
+      }
+      <button type="submit" [disabled]="disabled()">Guardar aspecto</button>
+    </form>
+  }
+  <p class="message" role="status">{{ message() }}</p>
+</section>

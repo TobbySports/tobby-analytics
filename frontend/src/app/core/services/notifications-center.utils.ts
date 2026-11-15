@@ -1,0 +1,59 @@
+import { NotificationType } from '../components/notifications-center/notification-center.model';
+import type { NotificationButton, NotificationsCenterService } from './notifications-center.service';
+
+/** No repetir la misma notificacion de error dentro de esta ventana de tiempo (ms). */
+const RepeatedErrorWindow = 5000;
+
+const NoDiskSpaceErrors = ['ENOSPC', 'not enough space', 'no space left', 'disco lleno'];
+const IoErrors = ['IO error', 'io:'];
+
+// Ultima vez que se mostro cada mensaje de error.
+const history = new Map<string, number>();
+
+/** Para tests. */
+export function resetNotificationErrorHistory(): void {
+  history.clear();
+}
+
+/**
+ * Convierte un error en una notificacion (sin disco, I/O o desconocido),
+ * evitando repetir el mismo error si llegan muchos seguidos.
+ */
+export function displayNotificationFromError(notificationsCenterService: NotificationsCenterService, error: unknown): void {
+  const errorMessage = (error as { message?: string })?.message || String(error);
+  const now = Date.now();
+  if (now - (history.get(errorMessage) ?? 0) < RepeatedErrorWindow) {
+    return;
+  }
+  history.set(errorMessage, now);
+
+  let key = 'unknownError';
+  if (NoDiskSpaceErrors.some((v) => errorMessage.includes(v))) {
+    key = 'noDiskSpace';
+  } else if (IoErrors.some((v) => errorMessage.includes(v))) {
+    key = 'ioError';
+  }
+  notificationsCenterService.addNotification({
+    title: `notifications.${key}.title`,
+    description: [`notifications.${key}.description`],
+    type: NotificationType.Error,
+  });
+}
+
+/**
+ * Confirma el clic en un botón de notificación: lo desactiva durante la
+ * confirmación y, solo si la acción se hizo, cambia el texto (no mostrar
+ * «Copiado» si no se copió nada).
+ */
+export function applyNotificationButtonFeedback(button: NotificationButton, performed: boolean | void, onChange: () => void = () => {}): void {
+  const feedback = button.onActionFeedback;
+  if (!feedback) return;
+  if (performed !== false && feedback.label) button.activeLabel = feedback.label;
+  button.disabled = true;
+  onChange();
+  setTimeout(() => {
+    button.disabled = false;
+    button.activeLabel = undefined;
+    onChange();
+  }, feedback.durationMs);
+}

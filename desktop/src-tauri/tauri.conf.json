@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.tauri.dev",
   "build": {
-    "frontendDist": "../frontend/dist/frontend/browser",
+    "frontendDist": "../../frontend/dist/frontend/browser",
     "devUrl": "http://localhost:4200",
     "beforeDevCommand": "cd ../frontend && npm start",
     "beforeBuildCommand": "cd ../frontend && npm run build"
@@ -20,7 +20,11 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
     }
   },
   "bundle": {
@@ -35,6 +39,10 @@
     ],
     "android": {
       "debugApplicationIdSuffix": ".debug"
-    }
+    },
+    "externalBin": [
+      "binaries/ffmpeg",
+      "binaries/ffprobe"
+    ]
   }
 }

@@ -1,0 +1,95 @@
+{
+  "notifications": {
+    "noDiskSpace": {
+      "title": "Sin espacio en disco",
+      "description": "No hay espacio suficiente para guardar los cambios. Libera espacio e intenta de nuevo."
+    },
+    "ioError": {
+      "title": "Error de lectura/escritura",
+      "description": "No se pudo leer o escribir un archivo del proyecto."
+    },
+    "unknownError": {
+      "title": "Error inesperado",
+      "description": "Ocurrió un error. Si se repite, reinicia la aplicación."
+    },
+    "createWorkspaceError": {
+      "title": "No se pudo crear el proyecto",
+      "description": "Revisa que la carpeta se pueda escribir."
+    },
+    "workspaceFolderInUse": {
+      "title": "La carpeta ya tiene un proyecto",
+      "description": "En {{path}} ya hay un proyecto. Elige otra carpeta."
+    },
+    "workspacePathInUse": {
+      "title": "Ya existe un archivo con ese nombre",
+      "description": "{{path}} no es una carpeta. Elige otro nombre."
+    },
+    "workspacePathUnavailable": {
+      "title": "Ruta no disponible",
+      "description": "{{path}} no se puede usar como carpeta del proyecto."
+    },
+    "workspacePathNotInspectable": {
+      "title": "No se pudo revisar la carpeta",
+      "description": "No se pudo leer {{path}}."
+    }
+  },
+  "organizer": {
+    "newContainer": "Nueva carpeta",
+    "newSlide": "Nuevo slide",
+    "newTacticalBoard": "Nueva pizarra táctica",
+    "newCodingSequence": "Nueva secuencia de codificación",
+    "newWorkspace": "Nuevo workspace",
+    "openWorkspace": "Abrir workspace",
+    "workspaces": "Workspaces de Tobby"
+  },
+  "dialogs": {
+    "openVideos": "Importar videos",
+    "nameVideos": "Videos",
+    "openImages": "Importar imágenes",
+    "nameImages": "Imágenes",
+    "linkVideo": "Enlazar vídeo"
+  },
+  "play": {
+    "popups": {
+      "confirmAction": {
+        "title": "¿Continuar?",
+        "description": "Esta acción no se puede deshacer.",
+        "action": "Continuar"
+      },
+      "confirmDelete": {
+        "title": "Eliminar",
+        "description": "Se eliminarán los elementos seleccionados. Puedes deshacerlo con Ctrl+Z.",
+        "action": "Eliminar"
+      },
+      "repairWorkspace": {
+        "title": "Reparar el proyecto",
+        "description": "Se guardará una copia de la base actual y se descartarán los documentos dañados.",
+        "question": "¿Reparar y abrir el proyecto?",
+        "action": "Reparar"
+      },
+      "restoreWorkspaceBackup": {
+        "title": "Restaurar la copia anterior",
+        "description": "El proyecto volverá a como estaba antes de la reparación (solo con los documentos que se puedan leer).",
+        "question": "¿Restaurar la copia?",
+        "action": "Restaurar"
+      },
+      "confirmTrim": {
+        "title": "Recortar vídeo",
+        "description": "Se guardará sólo el tramo de esta secuencia como un archivo de video nuevo en la carpeta «videos» del proyecto, y la secuencia pasará a usarlo. Puede tardar unos minutos.",
+        "action": "Recortar"
+      },
+      "linkVideo": {
+        "title": "El video no coincide",
+        "description": "El video elegido no corresponde al original: tiene otros cuadros por segundo o una duración distinta. No se cambió el enlace."
+      }
+    }
+  },
+  "shared": {
+    "common": {
+      "cancel": "Cancelar",
+      "ok": "Aceptar",
+      "rename": "Renombrar",
+      "overwrite": "Reemplazar"
+    }
+  }
+}

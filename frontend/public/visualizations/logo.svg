@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Escudo genérico de Tobby (diseño propio): se cambia por el logo del equipo. -->
+  <path d="M256 32 L448 96 L448 256 C448 368 360 448 256 480 C152 448 64 368 64 256 L64 96 Z" fill="#ffffff"/>
+  <path d="M176 176 L336 176 M256 176 L256 360" stroke="#1f2937" stroke-width="44" stroke-linecap="round"/>
+</svg>

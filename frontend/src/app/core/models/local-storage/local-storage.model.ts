@@ -1,0 +1,21 @@
+// Portado de Metrica Nexus: core/models/local-storage/local-storage.model.js
+export enum LocalStorageType {
+  Auth = 'auth',
+  App = 'app',
+  Workspaces = 'workspaces',
+  ClipDescription = 'clip-description',
+  ExportVideo = 'export-video',
+  ExportContainer = 'export-container',
+  ExportHistory = 'export-history',
+  FieldCalibration = 'manual-field-tracking',
+  FlexibleLayout = 'flexible-layout',
+  Visualizations = 'visualizations',
+  Hints = 'hint',
+  Capture = 'capture',
+  OngoingMetadata = 'ongoing-metadata',
+  Coding = 'coding',
+  Sharing = 'sharing',
+  Showcase = 'showcase',
+  LiveStream = 'live-stream',
+  Explorer = 'explorer',
+}
