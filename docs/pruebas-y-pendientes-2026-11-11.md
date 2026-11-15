@@ -275,3 +275,31 @@ Verificación de esta ampliación: 37 archivos y 488 pruebas de Angular aprobada
 El panel `Propiedades del dibujo` ya está en la disposición inicial. Se amplió con controles específicos de cada tipo creado en Tobby: tamaño y relleno de círculos y formas, trazo de líneas/polígonos/mano alzada, tipografía básica, tamaño de imágenes, radio y estructura de marcadores, geometría 3D, aumento y borde de lupa, y parámetros del arrastrador. También se añadió giro y visibilidad. Cada control valida su rango, previsualiza sin guardar y registra un solo cambio al terminar; Escape cancela. La lupa se puede redimensionar desde cuatro esquinas del lienzo. Al terminar cualquier dibujo, la herramienta vuelve a selección para evitar duplicados accidentales.
 
 La organización se inspira en los layouts por tipo de `features/options/models` de Metrica, pero los campos y el flujo son propios de Tobby. Quedan para una ampliación posterior los editores completos de transiciones, tracking y propiedades de grupos con intervalos sincronizados; el tracking sigue aplazado. El panel y el cambio de tamaño requieren prueba manual con un video real. Verificación de código: 37 archivos y 495 pruebas de Angular aprobadas; prueba específica del inspector: 32 de 32; build aprobado con el aviso de tamaño inicial ya conocido.
+
+### Organizador igual que Metrica (15 de noviembre)
+
+El panel `features/organizer/organizer-panel.component.ts` ya existía (hecho el 12 de noviembre) y cubría árbol, carpetas, columnas, edición en la fila, color, ojo, menús, atajos, arrastre, convertir, recortar, enlazar y mostrar en carpeta. Se completó lo que faltaba frente a Metrica:
+
+| Qué | Cómo quedó |
+|---|---|
+| Zoom de la tabla | Deslizador como en Metrica (1 a 3); fila y letra crecen con la misma fórmula; se guarda en preferencias 300 ms después de soltar |
+| Reproducir en pantalla completa | Botón en la barra, entrada del menú y atajos (pantalla completa y presentación): abre la secuencia y entra en presentación (`ShowcaseService.requestStart`) |
+| Exportar como vídeo | Deja elegidas en Exportar las secuencias con video (también las de dentro de carpetas) y muestra el panel (`ExportVideoService.requestedTimelineIds`) |
+| Nueva secuencia de codificación | Como en Metrica: pide el video y nace violeta (`#A000C7`) |
+| Filas a la vista | Se avisan al servicio para «anterior/siguiente»; las secuencias en captura quedan desactivadas |
+| Menús | Muestran los atajos configurados (no texto fijo) |
+| Columnas | Duración en H:MM:SS, FPS con decimal, ojo en el encabezado |
+| Soltar videos desde Windows | Sobre una carpeta, van dentro; sobre una secuencia, junto a ella; en otro lugar, a la carpeta abierta |
+
+Correcciones encontradas al hacerlo:
+- El chroma key se guardaba directo en la base y el organizador quedaba con su copia vieja de la secuencia; ahora pasa por el organizador.
+- Una secuencia de codificación sin video ya no se marca con error.
+- El ejecutable de desarrollo (`target/debug/app.exe`) estaba compilado con la interfaz incrustada vieja; se recompiló apuntando al servidor de desarrollo.
+
+Comprobado en la app real: carpeta nueva y renombrar, mover una secuencia adentro, entrar con doble clic (`/Jugadas`) y subir, zoom (letra 14 → 16,8 px), menú con atajos, Exportar con la secuencia elegida, pantalla completa (entra y sale), carpeta destino al soltar con escalado de pantalla al 150 %. Pruebas: 40 archivos y 604 pruebas de Angular aprobadas.
+
+Lo de Metrica que sigue sin hacerse en el organizador:
+- Importar imagen, nueva diapositiva y tablero táctico: deshabilitados porque el reproductor todavía no dibuja esos tipos.
+- Exportar como contenedor e importar listas `.pl3container`: son formatos de Metrica.
+- Compartir a Nexus Mobile y reproducir en segunda pantalla: no existen todavía en Tobby.
+- El color se elige con el selector de Windows, sin transparencia (Metrica tiene su propio selector).
