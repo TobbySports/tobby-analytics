@@ -317,3 +317,14 @@ Probado en la app real con el vídeo de «Prueba Beta» (copia del proyecto):
 - Menú ≡ del vídeo con las opciones de la referencia.
 
 Pendiente: «Ajustes de Descripción del Clip…», renderizado directo en GPU y lo que depende del tracking.
+
+## Línea de tiempo de codificación como Metrica (2026-11-15)
+
+Probado en la app real con ratón y teclado reales (secuencia «PSG v BARCELONA»):
+
+- Una **fila por código** (nombre a la izquierda, también los códigos sin eventos); los eventos que se solapan bajan de fila.
+- Clic derecho en el fondo: código nuevo, ordenar, ocultar códigos vacíos. Clic derecho en un código: renombrar, duplicar, eliminar, código nuevo arriba/abajo, mover al principio/final, ordenar (A-Z, Z-A, eventos, color, original).
+- F2 / Ctrl+D / Supr actúan sobre los códigos elegidos; Supr, I y O sobre los eventos elegidos.
+- Eventos: sincronizar con la aguja (todos o a partir de uno), alinear inicios/fines, eliminar (con confirmación desde el menú). Todo se deshace en un paso.
+
+Pendiente de la línea de codificación: plantillas de códigos, exportar CSV/XML, exportar eventos como vídeo/contenedor, Nexus Mobile, mover un código antes/después de otro y «reasignar orden».

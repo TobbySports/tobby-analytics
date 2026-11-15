@@ -1,6 +1,6 @@
 import { Component, computed, inject, input, OnDestroy, OnInit, signal } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { TimelineComponent, timelineShortcutLabel, type TimelineStrip, type TimelineCommand, type TimelineIntervalEdit, type TimelineItem, type TimelineMenuEvent, type TimelineView } from '../../core/components/timeline/timeline.component';
+import { TimelineComponent, timelineShortcutLabel, type TimelineLane, type TimelineLaneEvent, type TimelineLaneMenuEvent, type TimelineStrip, type TimelineCommand, type TimelineIntervalEdit, type TimelineItem, type TimelineMenuEvent, type TimelineView } from '../../core/components/timeline/timeline.component';
 import type { RenamePopupData } from '../../core/components/blocking-popup/blocking-popup.component';
 import { ActionPopupType, ComponentPopupType } from '../../core/models/blocking-popup/blocking-popup.model';
 import { BlockingPopupService } from '../../core/services/blocking-popup.service';
@@ -29,7 +29,7 @@ import { containerActionOfMenuId, flashStatus, saveAsClipMenuItems, saveEventsAs
   template: `
     <app-timeline [items]="items()" [start]="range().start" [end]="range().end" [time]="time()" [fps]="playback().fps" [playing]="playing()"
       [focusStart]="focus().start" [focusEnd]="focus().end" [focusMax]="baseRange().end"
-      [showMedia]="!!media()" [recordingStart]="clips.state()?.recordingStartTime ?? null"
+      [showMedia]="!!media()" [recordingStart]="clips.state()?.recordingStartTime ?? null" [lanes]="lanes()" (laneChoose)="chooseLane($event)" (laneMenu)="openLaneMenu($event)"
       (seek)="seek($event)" (scrub)="seek($event)" (focusEdit)="editFocus($event)" (choose)="choose($event)" (toggle)="toggle($event)"
       (clearSelection)="clearSelection()" (toggleExpand)="toggleExpand($event)" (menu)="openMenu($event)" (command)="runCommand($event)" [strips]="strips()" (stripMenu)="openStripMenu($event)" [mediaLabel]="mediaLabel()" [mediaTitle]="drawings.target()?.timeline?.name ?? ''" [codingTitle]="codingTitle()" (edit)="edit($event)" (editMany)="editMany($event)" (viewChange)="view.set($event)" />
     @if (error() || clips.error()) { <p role="alert">{{ error() || clips.error() }}</p> }
@@ -68,6 +68,17 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       { id: 'clip-tracking', label: 'Tracking de clip completo', color: '#ffd84d', active: false, disabled: true, hint: 'Próximamente' },
     ];
   });
+  /** Ocultar los códigos sin eventos (como «Ocultar códigos vacíos» de la referencia). */
+  protected readonly hideEmptyCodes = signal(false);
+  /** Una fila por código, en el orden de la secuencia. */
+  protected readonly lanes = computed<readonly TimelineLane[]>(() => {
+    const used = new Set(this.coding.events().map((event) => event.codeId));
+    const selected = new Set(this.coding.selectedCodeIds());
+    const hideEmpty = this.hideEmptyCodes();
+    return this.coding.codes().filter((code) => !hideEmpty || used.has(code._id)).map((code) => ({
+      id: code._id, label: code.name, color: String((code.options as Record<string, any>)['color']?.color ?? '#2e4580'), selected: selected.has(code._id),
+    }));
+  });
   private readonly subscriptions = new Subscription();
   protected readonly time = signal(0);
   protected readonly playing = signal(false);
@@ -94,8 +105,8 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const parents = new Set(all.map((item) => item.parentId).filter((id): id is string => !!id));
     return [
       ...this.coding.events().map((event) => ({
-        id: event._id, kind: 'event' as const, label: names.get(event.codeId) ?? 'Evento',
-        start: event.startTime, end: event.endTime, color: '#08788a', selected: selectedEvents.has(event._id),
+        id: event._id, kind: 'event' as const, label: names.get(event.codeId) ?? 'Evento', laneId: event.codeId,
+        start: event.startTime, end: event.endTime, color: event.options.color?.color || '#08788a', selected: selectedEvents.has(event._id),
       })),
       // Pausas: no se arrastran (correrían todo lo de después); se agregan o se quitan.
       ...(target ? this.editor.pauses(target) : []).map((pause) => ({
@@ -154,6 +165,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   protected clearSelection(): void {
     this.drawings.select([]);
     this.coding.selectEvents([]);
+    this.coding.selectCodes([]);
   }
 
   ngOnDestroy(): void {
@@ -172,6 +184,11 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     this.focus.set({ start: this.playback().startFocus, end: this.playback().endFocus });
   }
 
+  protected chooseLane({ lane, additive }: TimelineLaneEvent): void {
+    const current = this.coding.selectedCodeIds();
+    this.coding.selectCodes(additive ? (current.includes(lane.id) ? current.filter((id) => id !== lane.id) : [...current, lane.id]) : [lane.id]);
+  }
+
   protected choose(item: TimelineItem): void {
     if (item.kind === 'drawing') {
       this.drawings.select([item.id]);
@@ -184,7 +201,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
 
   // -- Clic derecho y atajos (como Metrica) ---------------------------------------------
 
-  protected openMenu({ item, time, x, y }: TimelineMenuEvent): void {
+  protected openMenu({ item, time, x, y, track }: TimelineMenuEvent): void {
     const key = (command: TimelineCommand) => timelineShortcutLabel(command);
     if (item?.kind === 'pause') {
       this.contextMenu.open(x, y, { id: 'pause', label: item.label, children: [
@@ -203,13 +220,26 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
         { id: 'seek', label: 'Ir al inicio', icon: '⏱', shortcutLabel: 'Doble clic' },
         { id: ContextMenuSeparator, label: '' },
         ...saveAsClipMenuItems(this.coding, this.coding.selectedEventIds().length),
-        { id: 'snapIn', label: 'Ajustar inicio a la aguja' },
-        { id: 'snapOut', label: 'Ajustar fin a la aguja' },
+        { id: 'syncAll', label: 'Sincronizar eventos elegidos con la aguja' },
+        { id: 'syncClicked', label: 'Sincronizar con la aguja a partir de este evento', disabled: this.coding.selectedEventIds().length < 2 },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'snapIn', label: 'Ajustar inicio a la aguja', shortcutLabel: key('snapIn') },
+        { id: 'snapOut', label: 'Ajustar fin a la aguja', shortcutLabel: key('snapOut') },
+        { id: 'alignIn', label: 'Alinear inicios con el primero', disabled: this.coding.selectedEventIds().length < 2 },
+        { id: 'alignOut', label: 'Alinear fines con el primero', disabled: this.coding.selectedEventIds().length < 2 },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'delete', label: this.coding.selectedEventIds().length > 1 ? `Eliminar ${this.coding.selectedEventIds().length} eventos` : 'Eliminar evento', color: '#b42318', shortcutLabel: key('delete') },
       ] }, (id) => {
         const action = containerActionOfMenuId(id);
         if (action) void this.saveEvents(action);
+        else if (id === 'delete') void this.deleteSelectedEvents(true);
         else this.run(() => this.eventAction(id, item));
       });
+      return;
+    }
+    if (!item && track === 'event') {
+      this.contextMenu.open(x, y, { id: 'coding', label: 'Secuencia de codificación', children: this.codingMenu(null) },
+        (id) => void this.codeAction(id, null));
       return;
     }
     if (!item) {
@@ -252,6 +282,84 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     this.contextMenu.open(x, y, menu, (id) => void this.menuAction(id, time, item, locked));
   }
 
+  /** Opciones sobre la secuencia de codificación; con `lane` también las del código. */
+  private codingMenu(lane: TimelineLane | null): ContextMenuElement[] {
+    const codes = this.coding.codes();
+    const selected = this.coding.selectedCodeIds();
+    const many = selected.length > 1;
+    return [
+      ...(lane ? [
+        { id: 'rename', label: 'Renombrar…', disabled: many, shortcutLabel: timelineShortcutLabel('rename') },
+        { id: 'duplicate', label: many ? `Duplicar ${selected.length} códigos` : 'Duplicar', shortcutLabel: timelineShortcutLabel('duplicate') },
+        { id: 'delete', label: many ? `Eliminar ${selected.length} códigos` : 'Eliminar', color: '#b42318', shortcutLabel: timelineShortcutLabel('delete') },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'new-above', label: 'Código nuevo arriba' },
+        { id: 'new-below', label: 'Código nuevo abajo' },
+        { id: 'move', label: 'Mover', disabled: codes.length < 2, children: [
+          { id: 'move-top', label: 'Al principio' },
+          { id: 'move-bottom', label: 'Al final' },
+        ] },
+      ] : [{ id: 'new-element', label: 'Código nuevo' }]),
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'sort', label: 'Ordenar códigos', disabled: codes.length < 2, children: [
+        { id: 'sort-a-z', label: 'Alfabéticamente (A-Z)' },
+        { id: 'sort-z-a', label: 'Alfabéticamente (Z-A)' },
+        { id: 'sort-events', label: 'Por número de eventos (más primero)' },
+        { id: 'sort-events-reverse', label: 'Por número de eventos (menos primero)' },
+        { id: 'sort-color', label: 'Por color' },
+        { id: 'sort-color-reverse', label: 'Por color (al revés)' },
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'sort-reset', label: 'Orden original' },
+      ] },
+      { id: 'toggle-view-empty-codes', label: 'Ocultar códigos vacíos', checked: this.hideEmptyCodes() },
+    ];
+  }
+
+  protected openLaneMenu({ lane, x, y }: TimelineLaneMenuEvent): void {
+    this.contextMenu.open(x, y, { id: 'code', label: lane.label, children: this.codingMenu(lane) }, (id) => void this.codeAction(id, lane));
+  }
+
+  private async codeAction(id: string, lane: TimelineLane | null): Promise<void> {
+    const codes = this.coding.codes();
+    const selected = this.coding.selectedCodeIds();
+    const index = lane ? codes.findIndex((code) => code._id === lane.id) : -1;
+    const askName = async (title: string, name: string): Promise<string | null> => {
+      const data: RenamePopupData = { title, name };
+      const result = await this.popups.showComponentPopup<string>(ComponentPopupType.Rename, data);
+      return result.actionType === 'ok' && result.returnData?.trim() ? result.returnData.trim() : null;
+    };
+    switch (id) {
+      case 'new-element':
+      case 'new-above':
+      case 'new-below': {
+        const name = await askName('Código nuevo', '');
+        if (!name) return;
+        return this.run(() => { this.coding.selectCodes([this.coding.addCodeAt(name, id === 'new-element' || index < 0 ? null : id === 'new-above' ? index : index + 1)]); });
+      }
+      case 'rename': {
+        const code = codes.find((item) => item._id === (lane?.id ?? selected[0]));
+        const name = code ? await askName('Renombrar código', code.name) : null;
+        if (code && name) this.run(() => this.coding.renameCode(code._id, name));
+        return;
+      }
+      case 'duplicate': return this.run(() => { this.coding.selectCodes(this.coding.duplicateCodes()); });
+      case 'delete': {
+        if ((await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement)).actionType !== 'ok') return;
+        return this.run(() => void this.coding.removeCodes());
+      }
+      case 'move-top': return this.run(() => this.coding.moveCodes(selected, 'top'));
+      case 'move-bottom': return this.run(() => this.coding.moveCodes(selected, 'bottom'));
+      case 'sort-a-z': return this.run(() => this.coding.sortCodes('name', 'asc'));
+      case 'sort-z-a': return this.run(() => this.coding.sortCodes('name', 'desc'));
+      case 'sort-events': return this.run(() => this.coding.sortCodes('events', 'desc'));
+      case 'sort-events-reverse': return this.run(() => this.coding.sortCodes('events', 'asc'));
+      case 'sort-color': return this.run(() => this.coding.sortCodes('color', 'asc'));
+      case 'sort-color-reverse': return this.run(() => this.coding.sortCodes('color', 'desc'));
+      case 'sort-reset': return this.run(() => this.coding.resetCodeOrder());
+      case 'toggle-view-empty-codes': this.hideEmptyCodes.update((value) => !value);
+    }
+  }
+
   protected openStripMenu({ strip, x, y }: { strip: TimelineStrip; x: number; y: number }): void {
     if (strip.id === 'chroma') {
       this.contextMenu.open(x, y, { id: 'chroma', label: 'Croma', children: [
@@ -280,6 +388,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   }
 
   private async menuAction(id: string, time: number, item: TimelineItem | null = null, locked = false, fromKeyboard = false): Promise<void> {
+    if (this.eventCommand(id) || this.codeCommand(id)) return;
     const target = this.drawings.target();
     if (!target) return;
     const ids = this.drawings.selection();
@@ -341,9 +450,44 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** Elimina los eventos elegidos (desde el menú se confirma; con la tecla, directo y se puede deshacer). */
+  private async deleteSelectedEvents(confirm: boolean): Promise<void> {
+    const ids = this.coding.selectedEventIds();
+    if (!ids.length) return;
+    if (confirm && (await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement)).actionType !== 'ok') return;
+    this.run(() => void this.coding.removeEvents(ids));
+  }
+
+  /** Atajos con eventos elegidos: eliminar, ajustar a la aguja y alinear actúan sobre ellos. */
+  private eventCommand(command: string): boolean {
+    const ids = this.coding.selectedEventIds();
+    if (!ids.length || this.drawings.selection().length) return false;
+    const now = Math.round(this.time());
+    switch (command) {
+      case 'delete': void this.deleteSelectedEvents(false); return true;
+      case 'snapIn': this.run(() => void this.coding.setEventsEdges(ids, now, null)); return true;
+      case 'snapOut': this.run(() => void this.coding.setEventsEdges(ids, null, now)); return true;
+      default: return false;
+    }
+  }
+
+  /** Con códigos elegidos (y nada más): F2 renombra, Ctrl+D duplica, Supr elimina. */
+  private codeCommand(command: string): boolean {
+    if (!this.coding.selectedCodeIds().length || this.coding.selectedEventIds().length || this.drawings.selection().length) return false;
+    if (command !== 'rename' && command !== 'duplicate' && command !== 'delete') return false;
+    void this.codeAction(command, null);
+    return true;
+  }
+
   private eventAction(id: string, item: TimelineItem): void {
     const now = Math.round(this.time());
-    if (id === 'seek') this.seek(item.start);
+    const ids = this.coding.selectedEventIds();
+    const first = this.coding.events().find((event) => event._id === ids[0]);
+    if (id === 'syncAll') this.coding.syncEventsToTime(now);
+    else if (id === 'syncClicked') this.coding.syncEventsToTime(now, item.id);
+    else if (id === 'alignIn' && first) this.coding.setEventsEdges(ids, first.startTime, null);
+    else if (id === 'alignOut' && first) this.coding.setEventsEdges(ids, null, first.endTime);
+    else if (id === 'seek') this.seek(item.start);
     else if (id === 'snapIn') {
       if (now >= item.end) throw new Error('La aguja está después del fin del evento');
       this.coding.setEventInterval(item.id, now, item.end);

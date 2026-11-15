@@ -457,3 +457,49 @@ describe('línea de tiempo: barra de zoom inferior', () => {
     expect(fixture.componentInstance.zoom()).toBeGreaterThan(zoom);
   });
 });
+
+describe('línea de tiempo: una fila por código (como Metrica)', () => {
+  @Component({
+    imports: [TimelineComponent],
+    template: `<app-timeline [items]="items()" [lanes]="lanes()" [showTrackTabs]="false" [start]="0" [end]="10000" (laneChoose)="chosen.push($event.lane.id + ':' + $event.additive)" (laneMenu)="menus.push($event.lane.id)" />`,
+  })
+  class LanesHost {
+    readonly items = signal<readonly TimelineItem[]>([
+      { id: 'e1', kind: 'event', label: 'Tiro', start: 1000, end: 2000, color: '#08788a', laneId: 'c-tiro' },
+      { id: 'e2', kind: 'event', label: 'Tiro', start: 1500, end: 2500, color: '#08788a', laneId: 'c-tiro' },
+      { id: 'e3', kind: 'event', label: 'Pase', start: 3000, end: 4000, color: '#08788a', laneId: 'c-pase' },
+    ]);
+    readonly lanes = signal([
+      { id: 'c-pase', label: 'Pase', color: '#2e4580' },
+      { id: 'c-vacio', label: 'Sin eventos', color: '#aa0000' },
+      { id: 'c-tiro', label: 'Tiro', color: '#00aa00', selected: true },
+    ]);
+    chosen: string[] = [];
+    menus: string[] = [];
+  }
+
+  it('cada código es una fila, en el orden dado, también los vacíos; los eventos solapados bajan', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const labels = [...root.querySelectorAll('.lane-label')].map((el) => el.textContent?.trim());
+    expect(labels).toEqual(['Pase', 'Sin eventos', 'Tiro']);
+    // Pase (1) + Sin eventos (1) + Tiro (2 filas por solaparse, la etiqueta solo en la primera).
+    expect(root.querySelectorAll('.lane').length).toBe(4);
+    expect(root.querySelectorAll('.bar').length).toBe(3);
+    expect(root.querySelector('.group-heading')).toBeNull();
+    expect(root.querySelector('.lane-label.selected')?.textContent?.trim()).toBe('Tiro');
+  });
+
+  it('clic en el nombre elige el código (Mayús suma) y el clic derecho pide su menú', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.detectChanges();
+    const host = fixture.componentInstance;
+    const label = (fixture.nativeElement as HTMLElement).querySelectorAll('.lane-label')[0] as HTMLElement;
+    label.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    label.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    label.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(host.chosen).toEqual(['c-pase:false', 'c-pase:true', 'c-pase:false']);
+    expect(host.menus).toEqual(['c-pase']);
+  });
+});

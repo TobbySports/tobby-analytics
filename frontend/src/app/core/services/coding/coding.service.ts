@@ -10,6 +10,7 @@ import { CodingLinkType } from '../../models/rendering/coding-pad-link-options.m
 import { TextMatchMode } from '../../models/coding/search-query.model';
 import { DatabaseType } from '../../models/database/database-type.model';
 import { CodingTagInsertionMode } from '../../models/database/coding-tag.model';
+import type { CodingCodeDocument } from '../database/coding-databases';
 import { OrganizerService, type Cutout } from '../organizer/organizer.service';
 import { getUndoRedoId } from '../../utils/undo-redo.utils';
 import { ContainerActionType } from './models/container-action.model';
@@ -60,6 +61,7 @@ export class CodingService {
     this.lastEventId = null;
     this.recording.set(null);
     this.selectedEvents.set([]);
+    this.selectedCodes.set([]);
     this.filter.set(null);
     this.target.set(timeline);
   }
@@ -229,6 +231,165 @@ export class CodingService {
 
   importFile(path: string, mode = CodingImportActionType.MergeLocal, allowDuplicates = false): Promise<number> {
     return importCodingFile(this.elements, this.active(), path, mode, allowDuplicates);
+  }
+
+  // -- Códigos y eventos desde la línea de tiempo (como la referencia) -------
+
+  private readonly selectedCodes = signal<readonly string[]>([]);
+  /** Códigos elegidos en la línea de tiempo (sobre ellos actúan renombrar, duplicar, mover y eliminar). */
+  readonly selectedCodeIds = this.selectedCodes.asReadonly();
+
+  selectCodes(ids: readonly string[]): void {
+    const current = this.selectedCodes();
+    if (ids.length !== current.length || ids.some((id, index) => id !== current[index])) this.selectedCodes.set([...ids]);
+  }
+
+  /** Guarda el orden dado (los que cambian de lugar), en un paso de deshacer. */
+  private saveCodeOrder(ordered: readonly CodingCodeDocument[], extra: readonly CodingCodeDocument[] = []): void {
+    const ref = this.active();
+    const extraIds = new Set(extra.map((code) => code._id));
+    const changed = ordered.flatMap((code, order) => (code.order === order && !extraIds.has(code._id) ? [] : [{ ...code, order }]));
+    this.elements.save(ref.workspaceId, changed);
+  }
+
+  /** Código nuevo en esa posición (`null`: al final). Devuelve su id. */
+  addCodeAt(name: string, index: number | null = null): string {
+    const timeline = this.active();
+    if (!name.trim()) throw new Error('Escribe el nombre del codigo');
+    const ordered = [...this.codes()];
+    const position = index === null ? ordered.length : Math.max(0, Math.min(ordered.length, index));
+    const code = createCodingCode({ name: name.trim(), order: position }, timeline);
+    ordered.splice(position, 0, code);
+    this.saveCodeOrder(ordered, [code]);
+    return code._id;
+  }
+
+  renameCode(id: string, name: string): void {
+    const ref = this.active();
+    const code = this.codes().find((item) => item._id === id);
+    const text = name.trim();
+    if (!code || !text || code.name === text) return;
+    this.elements.save(ref.workspaceId, [{ ...code, name: text, options: { ...code.options, name: { ...(code.options as Record<string, any>)['name'], text } } }]);
+  }
+
+  /** Copia esos códigos (sin sus eventos), cada copia justo debajo del original. */
+  duplicateCodes(ids: readonly string[] = this.selectedCodes()): string[] {
+    const timeline = this.active();
+    const wanted = new Set(ids);
+    const ordered: CodingCodeDocument[] = [];
+    const copies: CodingCodeDocument[] = [];
+    for (const code of this.codes()) {
+      ordered.push(code);
+      if (!wanted.has(code._id)) continue;
+      const copy = createCodingCode({ name: `${code.name} copia`, order: 0, options: structuredClone(code.options) as CodingCodeDocument['options'] }, timeline);
+      (copy.options as Record<string, any>)['name'] = { ...(copy.options as Record<string, any>)['name'], text: copy.name };
+      ordered.push(copy);
+      copies.push(copy);
+    }
+    if (copies.length) this.saveCodeOrder(ordered, copies);
+    return copies.map((copy) => copy._id);
+  }
+
+  /** Borra esos códigos con sus eventos y vínculos (un paso de deshacer). */
+  removeCodes(ids: readonly string[] = this.selectedCodes()): number {
+    const ref = this.active();
+    const wanted = new Set(ids);
+    const codes = this.codes().filter((code) => wanted.has(code._id));
+    if (!codes.length) return 0;
+    const events = this.events().filter((event) => wanted.has(event.codeId));
+    const links = this.links().filter((link) => wanted.has(link.options?.['sourceId']?.selected));
+    const remaining = this.codes().filter((code) => !wanted.has(code._id));
+    const reordered = remaining.flatMap((code, order) => (code.order === order ? [] : [{ ...code, order }]));
+    this.elements.save(ref.workspaceId, reordered, [...codes, ...events, ...links]);
+    const removedEvents = new Set(events.map((event) => event._id));
+    this.selectedCodes.update((current) => current.filter((id) => !wanted.has(id)));
+    this.selectedEvents.update((current) => current.filter((id) => !removedEvents.has(id)));
+    if (this.lastEventId && removedEvents.has(this.lastEventId)) this.lastEventId = null;
+    return codes.length;
+  }
+
+  /** Deja los códigos en ese orden (los que falten quedan al final, como estaban). */
+  reorderCodes(orderedIds: readonly string[]): void {
+    const byId = new Map(this.codes().map((code) => [code._id, code]));
+    const first = orderedIds.flatMap((id) => { const code = byId.get(id); byId.delete(id); return code ? [code] : []; });
+    this.saveCodeOrder([...first, ...byId.values()]);
+  }
+
+  /** Ordena los códigos por nombre, número de eventos o color. */
+  sortCodes(by: 'name' | 'events' | 'color', direction: 'asc' | 'desc'): void {
+    const counts = new Map<string, number>();
+    for (const event of this.events()) counts.set(event.codeId, (counts.get(event.codeId) ?? 0) + 1);
+    const colorOf = (code: CodingCodeDocument) => String((code.options as Record<string, any>)['color']?.color ?? '');
+    const sign = direction === 'asc' ? 1 : -1;
+    const sorted = [...this.codes()].sort((a, b) => {
+      const result = by === 'name' ? a.name.localeCompare(b.name, 'es', { numeric: true, sensitivity: 'base' })
+        : by === 'events' ? (counts.get(a._id) ?? 0) - (counts.get(b._id) ?? 0)
+        : colorOf(a).localeCompare(colorOf(b));
+      return result * sign || a.order - b.order;
+    });
+    this.saveCodeOrder(sorted);
+  }
+
+  /** Vuelve al orden en que se crearon los códigos. */
+  resetCodeOrder(): void {
+    this.saveCodeOrder([...this.codes()].sort((a, b) => (a.originalOrder ?? a.order) - (b.originalOrder ?? b.order)));
+  }
+
+  /** Mueve esos códigos (juntos, en su orden) arriba, abajo, o antes/después de otro. */
+  moveCodes(ids: readonly string[], where: 'top' | 'bottom' | { before: string } | { after: string }): void {
+    const wanted = new Set(ids);
+    const moving = this.codes().filter((code) => wanted.has(code._id));
+    const rest = this.codes().filter((code) => !wanted.has(code._id));
+    if (!moving.length) return;
+    let index = where === 'top' ? 0 : rest.length;
+    if (typeof where === 'object') {
+      const target = 'before' in where ? where.before : where.after;
+      const at = rest.findIndex((code) => code._id === target);
+      if (at < 0) return;
+      index = 'before' in where ? at : at + 1;
+    }
+    rest.splice(index, 0, ...moving);
+    this.saveCodeOrder(rest);
+  }
+
+  /** Cambia varios eventos a la vez (un paso de deshacer); ignora los que quedarían inválidos. */
+  private updateEventTimes(changes: readonly { id: string; startTime: number; endTime: number }[]): number {
+    const ref = this.active();
+    const byId = new Map(this.events().map((event) => [event._id, event]));
+    const updated = changes.flatMap(({ id, startTime, endTime }) => {
+      const event = byId.get(id);
+      const start = Math.round(startTime);
+      const end = Math.round(endTime);
+      if (!event || start < 0 || end <= start || (event.startTime === start && event.endTime === end)) return [];
+      // El momento del evento conserva su distancia al inicio (dentro del intervalo nuevo).
+      const eventTime = Math.max(start, Math.min(end, event.eventTime + (start - event.startTime)));
+      return [{ ...event, startTime: start, endTime: end, eventTime }];
+    });
+    if (updated.length) this.elements.save(ref.workspaceId, updated);
+    return updated.length;
+  }
+
+  /**
+   * Lleva los eventos elegidos al momento `time` sin cambiar la distancia entre
+   * ellos: el de referencia (o el que empieza antes) queda empezando ahí.
+   */
+  syncEventsToTime(time: number, referenceId: string | null = null, ids: readonly string[] = this.selectedEvents()): number {
+    const wanted = new Set(ids);
+    const events = this.events().filter((event) => wanted.has(event._id));
+    if (!events.length) return 0;
+    const reference = events.find((event) => event._id === referenceId) ?? events[0];
+    const offset = Math.round(time) - reference.startTime;
+    if (!offset) return 0;
+    // Ninguno puede quedar antes del inicio.
+    const shift = Math.max(offset, -Math.min(...events.map((event) => event.startTime)));
+    return this.updateEventTimes(events.map((event) => ({ id: event._id, startTime: event.startTime + shift, endTime: event.endTime + shift })));
+  }
+
+  /** Pone el inicio y/o el fin de esos eventos en ese momento (`null`: no tocar). */
+  setEventsEdges(ids: readonly string[], startTime: number | null, endTime: number | null): number {
+    const wanted = new Set(ids);
+    return this.updateEventTimes(this.events().filter((event) => wanted.has(event._id))
+      .map((event) => ({ id: event._id, startTime: startTime ?? event.startTime, endTime: endTime ?? event.endTime })));
   }
 
   // -- Eventos → clips del organizador (como la referencia) -----------------

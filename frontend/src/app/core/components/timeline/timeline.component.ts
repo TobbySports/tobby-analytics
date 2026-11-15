@@ -15,13 +15,20 @@ export interface TimelineItem {
   /** Grupo con hijos: se pliega o despliega con ▸/▾. */
   hasChildren?: boolean;
   expanded?: boolean;
+  /** Fila de código a la que pertenece (eventos de codificación). */
+  laneId?: string;
 }
+
+/** Una fila de código de la secuencia de codificación (nombre a la izquierda, sus eventos en la fila). */
+export interface TimelineLane { id: string; label: string; color: string; selected?: boolean }
 
 /** Acciones de teclado de la línea de tiempo (las ejecuta el panel que la usa). */
 export type TimelineCommand = 'addPause' | 'delete' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'selectAll' | 'deselect' | 'rename'
   | 'group' | 'ungroup' | 'snapIn' | 'snapOut' | 'bringFront' | 'sendBack';
 /** Clic derecho: sobre una barra (`item`) o en un espacio vacío (`time`). */
-export interface TimelineMenuEvent { item: TimelineItem | null; time: number; x: number; y: number }
+export interface TimelineMenuEvent { item: TimelineItem | null; time: number; x: number; y: number; track?: TimelineTrack }
+export interface TimelineLaneEvent { lane: TimelineLane; additive: boolean }
+export interface TimelineLaneMenuEvent { lane: TimelineLane; x: number; y: number }
 
 /** Teclas → acción, como en Metrica. `ctrl` vale también para Cmd. */
 export const TimelineShortcuts: readonly { key: string; ctrl?: boolean; shift?: boolean; command: TimelineCommand; label: string }[] = [
@@ -59,7 +66,7 @@ export interface TimelineStrip {
 }
 
 /** Una fila: un encabezado o varias barras que no se superponen. */
-interface TimelineRow { key: string; heading?: 'event' | 'drawing' | 'pause'; items: TimelineItem[]; depth: number }
+interface TimelineRow { key: string; heading?: 'event' | 'drawing' | 'pause'; items: TimelineItem[]; depth: number; lane?: TimelineLane }
 
 /**
  * Filas como en Metrica: los hermanos que no se superponen comparten fila
@@ -234,8 +241,13 @@ const WheelZoomStep = 0.1;
           }
           @for (row of visibleRows(); track row.key) {
             @if (!row.heading) {
-            <div class="lane" [style.top.px]="32 + mediaHeight() + row.index * 32" [class.drawing]="row.items[0].kind === 'drawing'" [class.pause]="row.items[0].kind === 'pause'"
+            <div class="lane" [style.top.px]="32 + mediaHeight() + row.index * 32" [class.drawing]="row.items[0]?.kind === 'drawing'" [class.pause]="row.items[0]?.kind === 'pause'"
               [style.--depth]="row.depth" [class.nested]="row.depth > 0">
+              @if (row.lane; as lane) {
+                <button type="button" class="lane-label" [class.selected]="lane.selected" [style.left.px]="scrollLeftPx()" [style.--lane-color]="lane.color"
+                  [attr.title]="'Código ' + lane.label" (pointerdown)="$event.stopPropagation()" (click)="laneChoose.emit({ lane, additive: $event.shiftKey || $event.ctrlKey })"
+                  (contextmenu)="onLaneMenu($event, lane)">{{ lane.label }}</button>
+              }
               @for (item of row.items; track item.id) {
               <div class="bar" [class.selected]="item.selected" [class.locked]="item.locked"
                 [style.left.px]="x(displayInterval(item).start)" [style.width.px]="barWidth(item)"
@@ -323,6 +335,9 @@ const WheelZoomStep = 0.1;
     .media-lane { position: absolute; left: 0; right: 0; height: 22px; overflow: hidden; background: var(--tl-lane); }
     .media-bar { position: absolute; top: 0; height: 20px; background: #2f4f8f; z-index: 1; }
     .media-label { position: absolute; top: 1px; padding: 0 .5rem; font-size: .9rem; color: #fff; white-space: nowrap; pointer-events: none; }
+    .lane-label { position: absolute; top: 3px; z-index: 3; max-width: 9rem; height: calc(2rem - 7px); padding: 0 .5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: .8rem; color: #fff; background: var(--lane-color, #2e4580); border: 1px solid #ffffff55; border-radius: 3px; cursor: pointer; }
+    .lane-label.selected { outline: 2px solid var(--tl-accent); }
     .lane { position: absolute; left: 0; right: 0; height: 2rem; border-top: 1px solid #172238; }
     .lane.pause { background: #2a1f12; }
     /* Hijos de un grupo: una franja a la izquierda por nivel (no corre las barras en el tiempo). */
@@ -385,6 +400,10 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   readonly stripMenu = output<{ strip: TimelineStrip; x: number; y: number }>();
   /** ▸/▾ de un grupo. */
   readonly toggleExpand = output<TimelineItem>();
+  /** Códigos de la secuencia, en orden: cada uno es una fila (aunque no tenga eventos). */
+  readonly lanes = input<readonly TimelineLane[]>([]);
+  readonly laneChoose = output<TimelineLaneEvent>();
+  readonly laneMenu = output<TimelineLaneMenuEvent>();
   /** Nombre que se muestra sobre las miniaturas del video. */
   readonly mediaLabel = input('');
   /** Mientras se arrastra: el tiempo que conviene mostrar en el video (sin guardar nada). */
@@ -429,8 +448,18 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   protected readonly rows = computed(() => {
     const items = this.filteredItems();
     const rows: TimelineRow[] = [];
+    const lanes = this.lanes();
     for (const kind of ['pause', 'event', 'drawing'] as const) {
       const group = items.filter(item => item.kind === kind);
+      if (kind === 'event' && lanes.length) {
+        // Como Metrica: una fila por código (los que no se solapan comparten fila; si se solapan, bajan).
+        for (const lane of lanes) {
+          const packed = packTimelineRows(group.filter(item => item.laneId === lane.id), 'event');
+          if (!packed.length) rows.push({ key: `lane:${lane.id}`, items: [], depth: 0, lane });
+          else rows.push(...packed.map((row, index) => (index === 0 ? { ...row, key: `lane:${lane.id}:${row.key}`, lane } : row)));
+        }
+        continue;
+      }
       if (group.length) rows.push({ key: `group:${kind}`, heading: kind, items: [], depth: 0 }, ...packTimelineRows(group, kind));
     }
     return rows;
@@ -570,7 +599,14 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     if (item && !item.selected) this.choose.emit(item);
     const rect = this.content()?.nativeElement.getBoundingClientRect();
     const time = rect ? this.clamp(this.snap(this.start() + (event.clientX - rect.left) / this.zoom() * 1000), this.start(), this.end()) : this.start();
-    this.menu.emit({ item, time, x: event.clientX, y: event.clientY });
+    this.menu.emit({ item, time, x: event.clientX, y: event.clientY, track: this.showTrackTabs() ? this.track() : 'all' });
+  }
+
+  protected onLaneMenu(event: MouseEvent, lane: TimelineLane): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!lane.selected) this.laneChoose.emit({ lane, additive: false });
+    this.laneMenu.emit({ lane, x: event.clientX, y: event.clientY });
   }
 
   protected toggleMenu(track: TimelineTrack): void {
