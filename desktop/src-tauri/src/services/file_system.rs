@@ -29,6 +29,39 @@ pub fn ensure_dir(path: String) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(err)
 }
 
+/// Tope de lo que se lee de un archivo de texto (plantillas, exportaciones).
+const MAX_TEXT_FILE: u64 = 64 * 1024 * 1024;
+
+/// Metrica: `Fs.writeFile(path, data, 'utf8')`. Escribe en un temporal y lo renombra:
+/// si algo falla, no queda un archivo a medias donde ya habia uno.
+#[tauri::command]
+pub fn write_text_file(path: String, content: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(err)?;
+    }
+    let mut temp = path.clone().into_os_string();
+    temp.push(".tmp-write");
+    let temp = PathBuf::from(temp);
+    std::fs::write(&temp, content).map_err(err)?;
+    std::fs::rename(&temp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        err(e)
+    })
+}
+
+/// Metrica: `Fs.readFile(path, 'utf8')`. Quita la marca BOM si la hay.
+#[tauri::command]
+pub fn read_text_file(path: String) -> Result<String, String> {
+    let path = PathBuf::from(path);
+    let size = std::fs::metadata(&path).map_err(err)?.len();
+    if size > MAX_TEXT_FILE {
+        return Err(format!("El archivo pesa {} MB; el máximo es {} MB", size / 1024 / 1024, MAX_TEXT_FILE / 1024 / 1024));
+    }
+    let text = std::fs::read_to_string(&path).map_err(err)?;
+    Ok(text.trim_start_matches('\u{feff}').to_owned())
+}
+
 /// Copia un archivo creando las carpetas del destino. `false` si el origen no existe.
 pub fn copy_file_inner(from: &Path, to: &Path) -> Result<bool, String> {
     if !from.is_file() {
@@ -135,6 +168,26 @@ pub fn reveal_in_folder(path: String) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::state::test_support;
+
+    #[test]
+    fn escribe_y_lee_texto_creando_carpetas_sin_dejar_temporales() {
+        let dir = test_support::temp_dir();
+        let file = dir.join("a").join("b").join("plantilla.coding");
+        write_text_file(file.to_string_lossy().into_owned(), "{\"codes\":[\"Tiro ñ\"]}".into()).unwrap();
+        assert_eq!(read_text_file(file.to_string_lossy().into_owned()).unwrap(), "{\"codes\":[\"Tiro ñ\"]}");
+        // Sobrescribe, y no queda el temporal.
+        write_text_file(file.to_string_lossy().into_owned(), "nuevo".into()).unwrap();
+        assert_eq!(read_text_file(file.to_string_lossy().into_owned()).unwrap(), "nuevo");
+        assert!(!file.with_file_name("plantilla.coding.tmp-write").exists());
+    }
+
+    #[test]
+    fn leer_texto_quita_el_bom_y_falla_si_no_existe() {
+        let file = test_support::temp_dir().join("bom.xml");
+        std::fs::write(&file, "\u{feff}<file/>").unwrap();
+        assert_eq!(read_text_file(file.to_string_lossy().into_owned()).unwrap(), "<file/>");
+        assert!(read_text_file(file.with_file_name("no-existe.xml").to_string_lossy().into_owned()).is_err());
+    }
 
     #[test]
     fn mostrar_en_carpeta_marca_el_archivo() {

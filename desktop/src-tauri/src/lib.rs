@@ -99,6 +99,8 @@ pub fn run() {
             file_system::path_exists,
             file_system::remove_path,
             file_system::ensure_dir,
+            file_system::write_text_file,
+            file_system::read_text_file,
             file_system::copy_file,
             file_system::move_path,
             file_system::open_folder,
