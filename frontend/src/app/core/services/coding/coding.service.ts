@@ -1,3 +1,4 @@
+import type { TimelineDocument } from '../database/timeline-database';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { filterEvents, type SearchExpression } from '../../../features/coding-search/utils/event-matcher.utils';
 import { createCodingCode } from '../../factories/coding/coding-code.factory';
@@ -9,7 +10,9 @@ import { CodingLinkType } from '../../models/rendering/coding-pad-link-options.m
 import { TextMatchMode } from '../../models/coding/search-query.model';
 import { DatabaseType } from '../../models/database/database-type.model';
 import { CodingTagInsertionMode } from '../../models/database/coding-tag.model';
-import { OrganizerService } from '../organizer/organizer.service';
+import { OrganizerService, type Cutout } from '../organizer/organizer.service';
+import { getUndoRedoId } from '../../utils/undo-redo.utils';
+import { ContainerActionType } from './models/container-action.model';
 import { CodingElementsService } from './coding-elements.service';
 import { importCodingFile } from './coding-import';
 import { CodingImportActionType } from './models/import-action.model';
@@ -56,6 +59,7 @@ export class CodingService {
     this.pendingTags.set(new Set());
     this.lastEventId = null;
     this.recording.set(null);
+    this.selectedEvents.set([]);
     this.filter.set(null);
     this.target.set(timeline);
   }
@@ -123,6 +127,7 @@ export class CodingService {
     const wanted = new Set(ids);
     const removed = this.events().filter((event) => wanted.has(event._id));
     if (removed.length) this.elements.save(ref.workspaceId, [], removed);
+    this.selectedEvents.update((current) => current.filter((id) => !wanted.has(id)));
     if (this.lastEventId && wanted.has(this.lastEventId)) this.lastEventId = null;
     return removed.length;
   }
@@ -226,20 +231,141 @@ export class CodingService {
     return importCodingFile(this.elements, this.active(), path, mode, allowDuplicates);
   }
 
-  async exportEventTimelines(ids: readonly string[], containerId: string | null = null): Promise<number> {
-    const ref = this.active();
-    const timeline = this.elements.workspace(ref.workspaceId).getById(DatabaseType.Timeline, ref._id)!;
+  // -- Eventos → clips del organizador (como la referencia) -----------------
+
+  private readonly selectedEvents = signal<readonly string[]>([]);
+  /** Eventos elegidos (en la línea de tiempo o en la tabla): sobre ellos actúan Shift+C y compañía. */
+  readonly selectedEventIds = this.selectedEvents.asReadonly();
+  private readonly lastUsedContainerIds = new Map<string, string>();
+
+  selectEvents(ids: readonly string[]): void {
+    const current = this.selectedEvents();
+    if (ids.length !== current.length || ids.some((id, index) => id !== current[index])) this.selectedEvents.set([...ids]);
+  }
+
+  /** Número del evento dentro de su código (por inicio; a igual inicio, por id), desde 1. */
+  eventOrder(eventId: string): number {
+    const event = this.events().find((item) => item._id === eventId);
+    if (!event) return 0;
+    const sameCode = this.events().filter((item) => item.codeId === event.codeId)
+      .sort((a, b) => a.startTime - b.startTime || (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+    return sameCode.findIndex((item) => item._id === eventId) + 1;
+  }
+
+  /** Recortes de esos eventos: «<código> - <n>», con notas, etiquetas y color, ordenados por inicio. */
+  private buildCutouts(ids: readonly string[]): { timeline: TimelineDocument; cutouts: Cutout[]; name: string | null } | null {
+    const ref = this.target();
+    const timeline = ref ? this.elements.workspace(ref.workspaceId).getById(DatabaseType.Timeline, ref._id) : null;
+    if (!timeline) return null;
+    const wanted = new Set(ids);
+    const events = this.events().filter((event) => wanted.has(event._id));
+    if (!events.length) return null;
     if (!timeline.medias.some(media => media.video.filePath)) throw new Error('Los recortes necesitan una secuencia con vídeo');
-    const selected = new Set(ids);
-    const codes = this.codeNames();
-    const tags = new Map(this.tags().map(tag => [tag._id, tag.name]));
-    const cutouts = this.events().filter(event => selected.has(event._id)).map(event => ({
-      name: codes.get(event.codeId) ?? event.codeId,
-      startTime: Math.max(timeline.start + timeline.startOffset, event.startTime),
-      endTime: Math.min(timeline.end - timeline.endOffset, event.endTime),
-      notes: event.options.notes.text, color: event.options.color.color,
-      tags: event.tagIds.flatMap(id => tags.get(id) ?? []),
-    })).filter(cutout => cutout.startTime <= cutout.endTime);
-    return (await this.organizer.saveCutoutsIntoContainerId(timeline, cutouts, containerId)).length;
+    const codes = new Map(this.codes().map((code) => [code._id, code]));
+    const tags = new Map(this.tags().map((tag) => [tag._id, tag.name]));
+    const cutouts = events.flatMap((event) => {
+      const code = codes.get(event.codeId);
+      if (!code) return [];
+      const eventColor = event.options.color.color;
+      const codeOptions = code.options as { eventColor?: { color: string }; color: { color: string } };
+      return [{
+        name: `${code.name} - ${this.eventOrder(event._id)}`,
+        startTime: Math.max(timeline.start + timeline.startOffset, event.startTime),
+        endTime: Math.min(timeline.end - timeline.endOffset, event.endTime),
+        notes: event.options.notes.text,
+        tags: event.tagIds.flatMap((id) => tags.get(id) ?? []),
+        // El color propio del evento si lo cambiaron; si no, el del código.
+        color: eventColor !== codeOptions.eventColor?.color ? eventColor : codeOptions.color.color,
+      }];
+    }).filter((cutout) => cutout.startTime <= cutout.endTime).sort((a, b) => a.startTime - b.startTime);
+    if (!cutouts.length) return null;
+    // Si todos son del mismo código, ese nombre se propone para la carpeta nueva.
+    const codeIds = new Set(events.map((event) => event.codeId));
+    const name = codeIds.size === 1 ? (codes.get(events[0].codeId)?.name ?? null) : null;
+    return { timeline, cutouts, name };
+  }
+
+  /** Nombre que se propone para la lista nueva de esos eventos (vacío si son de varios códigos). */
+  suggestedContainerName(ids: readonly string[] = this.selectedEvents()): string {
+    return this.buildCutouts(ids)?.name ?? '';
+  }
+
+  /** La última carpeta donde se guardaron clips de eventos (si todavía existe). */
+  getLastUsedContainerId(workspaceId: string | undefined = this.target()?.workspaceId): string | null {
+    if (!workspaceId) return null;
+    const containerId = this.lastUsedContainerIds.get(workspaceId);
+    if (!containerId) return null;
+    if (!this.organizer.getContainersByWorkspaceId(workspaceId).has(containerId)) {
+      this.lastUsedContainerIds.delete(workspaceId);
+      return null;
+    }
+    return containerId;
+  }
+
+  private trackLastUsedContainer(workspaceId: string, containerId: string | null): void {
+    // La raíz del proyecto nunca cuenta como «última carpeta».
+    if (containerId) this.lastUsedContainerIds.set(workspaceId, containerId);
+  }
+
+  /**
+   * Guarda los eventos elegidos como clips (Shift+C y compañía):
+   * - Current / Selected: en la carpeta abierta / la seleccionada del organizador.
+   * - Last: en la última carpeta usada (nada si no hay).
+   * - New: en una carpeta nueva `newContainerName`, al nivel de la actual.
+   * Devuelve cuántos clips creó.
+   */
+  async saveSelectedItemsIntoOrganizer(action: ContainerActionType, ids: readonly string[] = this.selectedEvents(), newContainerName = ''): Promise<number> {
+    const built = this.buildCutouts(ids);
+    if (!built) return 0;
+    const { timeline, cutouts } = built;
+    const workspaceId = timeline.workspaceId;
+    switch (action) {
+      case ContainerActionType.Current:
+      case ContainerActionType.Selected: {
+        const toSelected = action === ContainerActionType.Selected;
+        const destination = this.organizer.getDestinationContainerIdByWorkspaceId(workspaceId, timeline.parentId ?? null, toSelected);
+        const created = await this.organizer.saveCutouts(timeline, cutouts, toSelected);
+        this.trackLastUsedContainer(workspaceId, destination);
+        return created.length;
+      }
+      case ContainerActionType.Last: {
+        const containerId = this.getLastUsedContainerId(workspaceId);
+        if (!containerId) return 0;
+        return (await this.organizer.saveCutoutsIntoContainerId(timeline, cutouts, containerId, workspaceId)).length;
+      }
+      case ContainerActionType.New: {
+        const name = newContainerName.trim();
+        if (!name) return 0;
+        const parentId = this.organizer.getDestinationContainerIdByWorkspaceId(workspaceId, timeline.parentId ?? null, false);
+        // La carpeta y sus clips: un solo paso de deshacer.
+        const undoRedoId = getUndoRedoId('save-selected-items-into-organizer');
+        const container = this.organizer.addContainers(workspaceId, [{ parentId, name }], undoRedoId, true)[0];
+        const created = await this.organizer.saveCutoutsIntoContainerId(timeline, cutouts, container._id, workspaceId, undoRedoId);
+        this.trackLastUsedContainer(workspaceId, container._id);
+        return created.length;
+      }
+    }
+  }
+
+  /** Recortes de esos eventos en una carpeta dada (`null`: la de la secuencia). */
+  async exportEventTimelines(ids: readonly string[], containerId: string | null = null): Promise<number> {
+    this.active();
+    const built = this.buildCutouts(ids);
+    if (!built) return 0;
+    const created = await this.organizer.saveCutoutsIntoContainerId(built.timeline, built.cutouts, containerId);
+    this.trackLastUsedContainer(built.timeline.workspaceId, containerId);
+    return created.length;
+  }
+
+  /**
+   * Como la referencia (saveFocusedClip): guarda como clip el evento de
+   * codificación que se está viendo (el que contiene `time`; si hay varios,
+   * el que empezó último). `null` si no hay ninguno.
+   */
+  async saveFocusedClip(time: number, toSelectedContainer = false): Promise<TimelineDocument | null> {
+    const event = [...this.events()].reverse().find((e) => e.startTime <= time && time <= e.endTime);
+    const built = event ? this.buildCutouts([event._id]) : null;
+    if (!built) return null;
+    return (await this.organizer.saveCutouts(built.timeline, built.cutouts, toSelectedContainer))[0] ?? null;
   }
 }

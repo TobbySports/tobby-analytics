@@ -23,6 +23,12 @@ export interface RenamePopupData {
   name: string;
 }
 
+/** Datos de «Ajustes de guardar clip» (`ComponentPopupType.SaveClipSettings`), en ms; devuelve `('ok', { preTime, postTime })`. */
+export interface SaveClipSettingsPopupData {
+  preTime: number;
+  postTime: number;
+}
+
 /** Contenido de las ventanas personalizadas (icono, título subrayado, descripciones con formato). */
 interface CustomContent extends ActionPopupContent {
   icon?: string;
@@ -86,6 +92,17 @@ interface CustomContent extends ActionPopupContent {
                 </div>
               </form>
             }
+            @case ('clip-settings') {
+              <h2 id="blocking-title">Ajustes de guardar clip</h2>
+              <form id="blocking-body" class="clip-settings" (submit)="$event.preventDefault(); confirmClipSettings(p)">
+                <label>Segundos antes <input type="number" min="0" max="600" step="1" data-default aria-label="Segundos antes" [value]="clipPre()" (input)="clipPre.set(+$any($event.target).value)"></label>
+                <label>Segundos después <input type="number" min="0" max="600" step="1" aria-label="Segundos después" [value]="clipPost()" (input)="clipPost.set(+$any($event.target).value)"></label>
+                <div class="buttons">
+                  <button type="button" (click)="p.dismiss()">Cancelar</button>
+                  <button type="submit" class="primary" [disabled]="!clipSettingsValid()">Aceptar</button>
+                </div>
+              </form>
+            }
           }
         </div>
       </div>
@@ -109,6 +126,7 @@ interface CustomContent extends ActionPopupContent {
     progress { width: 100%; }
     .percent { font-variant-numeric: tabular-nums; }
     input { margin: 0; width: 100%; box-sizing: border-box; }
+    .clip-settings label { display: block; margin: .4rem 0; }
     .spinner { display: block; width: 2rem; height: 2rem; margin: .75rem auto; border: 3px solid #cbd4d7; border-top-color: #164c44; border-radius: 50%; animation: spin .9s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
@@ -127,16 +145,20 @@ export class BlockingPopupComponent {
   protected readonly customType = BlockingPopupType.Custom;
   protected readonly renameValue = signal('');
   protected readonly progress = signal(0);
+  protected readonly clipPre = signal(0);
+  protected readonly clipPost = signal(0);
+  protected readonly clipSettingsValid = computed(() => [this.clipPre(), this.clipPost()].every((v) => Number.isFinite(v) && v >= 0));
   private _previousFocus: HTMLElement | null = null;
   private _shown: BlockingPopupData | null = null;
   private _progressSubscription: Subscription | null = null;
 
-  protected readonly kind = computed<'action' | 'progress' | 'rename' | null>(() => {
+  protected readonly kind = computed<'action' | 'progress' | 'rename' | 'clip-settings' | null>(() => {
     const p = this.popup();
     if (!p) return null;
     if (p.type !== BlockingPopupType.Component) return 'action';
     if (p.innerType === ComponentPopupType.BlockingProgress) return 'progress';
     if (p.innerType === ComponentPopupType.Rename) return 'rename';
+    if (p.innerType === ComponentPopupType.SaveClipSettings) return 'clip-settings';
     return null;
   });
   protected readonly content = computed(() => (this.kind() === 'action' ? (this.popup()!.content as CustomContent) : null));
@@ -182,6 +204,11 @@ export class BlockingPopupComponent {
         this._progressSubscription = progress$.subscribe({ next: (v) => this.progress.set(Math.min(1, Math.max(0, v))), complete: () => popup.dismiss() });
       }
       this.renameValue.set(this.renameData()?.name ?? '');
+      if (this.kind() === 'clip-settings') {
+        const data = popup.data as SaveClipSettingsPopupData;
+        this.clipPre.set(data.preTime / 1000);
+        this.clipPost.set(data.postTime / 1000);
+      }
       // Después de dibujarse.
       setTimeout(() => {
         if (this._shown !== popup) return;
@@ -204,6 +231,10 @@ export class BlockingPopupComponent {
   protected confirmRename(popup: BlockingPopupData): void {
     const value = this.renameValue().trim();
     if (value) popup.dismiss('ok', value);
+  }
+
+  protected confirmClipSettings(popup: BlockingPopupData): void {
+    if (this.clipSettingsValid()) popup.dismiss('ok', { preTime: this.clipPre() * 1000, postTime: this.clipPost() * 1000 });
   }
 
   protected onKey(event: KeyboardEvent): void {

@@ -217,7 +217,11 @@ const WheelZoomStep = 0.1;
             <div class="strip-bar" [style.top.px]="32 + i * 4" [style.left.px]="x(start())" [style.width.px]="x(end()) - x(start())"
               [style.background]="strip.color" [attr.title]="strip.label" aria-hidden="true"></div>
           }
-          <div class="playhead" [style.left.px]="x(time())" role="slider" aria-label="Aguja de reproducción"
+          @if (recordingStart() !== null) {
+            <!-- Como Metrica: el tramo que se está grabando, en rojo, desde donde se pulsó R hasta la aguja. -->
+            <div class="recording-overlay" aria-hidden="true" [style.left.px]="x(recordingLeft())" [style.width.px]="recordingWidth()"></div>
+          }
+          <div class="playhead" [class.recording]="recordingStart() !== null" [style.left.px]="x(time())" role="slider" aria-label="Aguja de reproducción"
             [attr.aria-valuenow]="time()" (pointerdown)="beginNeedle($event)" (pointermove)="moveRulerPointer($event)"
             (pointerup)="endRulerPointer($event)" (pointercancel)="endRulerPointer($event)"><span class="needle-cap" aria-hidden="true"></span></div>
           @if (showMedia()) {
@@ -305,6 +309,8 @@ const WheelZoomStep = 0.1;
       clip-path: polygon(0 0, 100% 50%, 0 100%); }
     .focus-handle.end { transform: translateX(-100%); clip-path: polygon(100% 0, 0 50%, 100% 100%); }
     .focus-handle:focus-visible { outline: 2px solid #fff; }
+    .recording-overlay { position: absolute; top: 0; bottom: 0; background: #ff2d2d33; border-left: 2px solid #ff2d2d; z-index: 4; pointer-events: none; }
+    .playhead.recording { background: #ff2d2d; }
     .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--tl-needle); z-index: 5; cursor: ew-resize; touch-action: none; }
     /* Zona más ancha para agarrar la aguja sin tener que apuntar al píxel. */
     .playhead::before { content: ''; position: absolute; top: 0; bottom: 0; left: -5px; right: -5px; }
@@ -356,6 +362,10 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   readonly focusMax = input<number | null>(null);
   /** Reproduciendo: la vista sigue a la aguja. */
   readonly playing = input(false);
+  /** Inicio (ms) del clip que se está grabando; `null` si no se graba. */
+  readonly recordingStart = input<number | null>(null);
+  protected readonly recordingLeft = computed(() => Math.min(this.recordingStart() ?? 0, this.time()));
+  protected readonly recordingWidth = computed(() => Math.abs(this.time() - (this.recordingStart() ?? this.time())) / 1000 * this.zoom());
   readonly seek = output<number>();
   readonly focusEdit = output<{ start: number; end: number }>();
   readonly edit = output<TimelineIntervalEdit>();

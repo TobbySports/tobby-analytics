@@ -10,6 +10,7 @@ import { CodingService } from '../../core/services/coding/coding.service';
 import { ContextMenuSeparator, ContextMenuService } from '../../core/services/context-menu.service';
 import { StatusBarService } from '../../core/services/status-bar.service';
 import { formatSequenceTime } from '../../core/utils/time.utils';
+import { containerActionOfMenuId, flashStatus, saveAsClipMenuItems, saveEventsAsClips } from './save-events-as-clips';
 
 /** Una fila de la tabla de eventos. */
 export interface CodingEventRow {
@@ -28,7 +29,7 @@ const time = (ms: unknown) => formatSequenceTime(Number(ms));
  * Eventos codificados de la secuencia en la tabla general: se ordenan por
  * columna, se eligen varios (Ctrl/Mayús, teclado), doble clic o Enter va
  * al evento, las notas se editan en el lugar y el clic derecho ofrece ir,
- * crear recortes y eliminar.
+ * guardar como clips (carpeta actual, última o lista nueva) y eliminar.
  */
 @Component({
   selector: 'app-coding-events-table',
@@ -55,14 +56,11 @@ export class CodingEventsTableComponent {
   readonly codeId = input('');
   /** Pide llevar el reproductor a ese momento (ms). */
   readonly seek = output<number>();
-  /** Pide crear recortes de esos eventos. */
-  readonly createClips = output<string[]>();
 
   protected readonly coding = inject(CodingService);
   private readonly _menu = inject(ContextMenuService);
   private readonly _popups = inject(BlockingPopupService);
   private readonly _statusBar = inject(StatusBarService);
-  private readonly _selected = signal<CodingEventRow[]>([]);
   protected readonly getId = (row: CodingEventRow) => row.id;
   protected readonly columns: TableColumn<CodingEventRow>[] = [
     { id: 'code', label: 'Código', type: ColumnType.Text, width: 150 },
@@ -90,16 +88,18 @@ export class CodingEventsTableComponent {
         tags: event.tagIds.map((id) => tags.get(id) ?? '').filter(Boolean).join(', '),
       }));
   });
-  protected readonly selectedIds = computed(() => new Set(this._selected().map((r) => r.id)));
+  /** La selección es la misma que la de la línea de tiempo. */
+  protected readonly selectedIds = computed(() => new Set(this.coding.selectedEventIds()));
   protected readonly summary = computed(() => {
     const rows = this.rows();
-    const selected = this._selected().filter((r) => rows.some((row) => row.id === r.id));
+    const chosen = this.selectedIds();
+    const selected = rows.filter((row) => chosen.has(row.id));
     const total = rows.reduce((sum, r) => sum + r.duration, 0);
     return `${rows.length} evento${rows.length === 1 ? '' : 's'} · ${time(total)} en total` + (selected.length ? ` · ${selected.length} elegido${selected.length === 1 ? '' : 's'}` : '');
   });
 
   protected onSelect(rows: CodingEventRow[]): void {
-    this._selected.set(rows);
+    this.coding.selectEvents(rows.map((row) => row.id));
   }
 
   protected onOpen(event: OpenElementEvent<CodingEventRow>): void {
@@ -119,14 +119,23 @@ export class CodingEventsTableComponent {
         { id: 'seek', label: 'Ir al evento', icon: '⏱', disabled: many, shortcutLabel: 'Enter' },
         { id: 'notes', label: 'Editar notas…', disabled: many },
         { id: ContextMenuSeparator, label: '' },
-        { id: 'clips', label: many ? `Crear ${elements.length} recortes` : 'Crear recorte' },
-        { id: ContextMenuSeparator, label: '' },
+        ...saveAsClipMenuItems(this.coding, elements.length),
         { id: 'delete', label: many ? `Eliminar ${elements.length} eventos` : 'Eliminar evento', color: '#b42318' },
       ],
     }, (id) => void this._onMenu(id, elements));
   }
 
   private async _onMenu(id: string, rows: CodingEventRow[]): Promise<void> {
+    const clipAction = containerActionOfMenuId(id);
+    if (clipAction) {
+      try {
+        const created = await saveEventsAsClips(this.coding, this._popups, clipAction, rows.map((r) => r.id));
+        if (created) flashStatus(this._statusBar, `${created} clip${created === 1 ? '' : 's'} guardado${created === 1 ? '' : 's'} en el organizador`, 4000);
+      } catch (error) {
+        flashStatus(this._statusBar, error instanceof Error ? error.message : String(error), 6000);
+      }
+      return;
+    }
     switch (id) {
       case 'seek':
         this.seek.emit(rows[0].start);
@@ -137,9 +146,6 @@ export class CodingEventsTableComponent {
         if (result.actionType === 'ok') this.coding.setEventNotes(rows[0].id, result.returnData ?? '');
         return;
       }
-      case 'clips':
-        this.createClips.emit(rows.map((r) => r.id));
-        return;
       case 'delete': {
         const result = await this._popups.showActionPopup(ActionPopupType.ConfirmDeleteElement);
         if (result.actionType === 'ok') this.coding.removeEvents(rows.map((r) => r.id));

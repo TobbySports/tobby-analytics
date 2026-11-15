@@ -73,7 +73,7 @@
           @for (code of coding.codes(); track code._id) { <option [value]="code._id">{{ code.name }}</option> }
         </select></label>
         @defer (on immediate) {
-          <app-coding-events-table [codeId]="selectedCode" (seek)="seekToEvent($event)" (createClips)="run(() => clipsOf($event))" />
+          <app-coding-events-table [codeId]="selectedCode" (seek)="seekToEvent($event)" />
         }
       </fieldset>
         </ng-template>

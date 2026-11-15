@@ -1,3 +1,4 @@
+import { ClipRecorderService } from './core/services/recording/clip-recorder.service';
 import { Component, inject, Injector, OnDestroy, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ComponentType } from './core/models/flexible-layout/component-type.model';
@@ -115,6 +116,8 @@ export class App implements OnInit, OnDestroy {
       await this.storage.setup(true);
       await this.language.setup(true);
       this.shortcuts.setup();
+      // Atajos de clips (R, S...), como la referencia.
+      this.injector.get(ClipRecorderService).setup();
       this.playbacks.setup(true);
       this.playbacks.focusPlaybackById(this.playback.id);
       this.shortcuts.enableScopes([ComponentType.CodingCanvas, ComponentType.CodingTimeline, ComponentType.CodingPad], true);
@@ -336,10 +339,6 @@ export class App implements OnInit, OnDestroy {
   }
 
   /** Recortes de los eventos elegidos en la tabla. */
-  protected async clipsOf(ids: string[]): Promise<void> {
-    this.status.set(`${await this.coding.exportEventTimelines(ids)} recortes creados.`);
-  }
-
   /** Lleva el reproductor al inicio del evento. */
   protected seekToEvent(startTime: number): void {
     this.playback.pause(false);

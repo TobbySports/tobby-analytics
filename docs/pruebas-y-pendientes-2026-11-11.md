@@ -303,3 +303,17 @@ Lo de Metrica que sigue sin hacerse en el organizador:
 - Exportar como contenedor e importar listas `.pl3container`: son formatos de Metrica.
 - Compartir a Nexus Mobile y reproducir en segunda pantalla: no existen todavía en Tobby.
 - El color se elige con el selector de Windows, sin transparencia (Metrica tiene su propio selector).
+
+## Clips como en Metrica (2026-11-15)
+
+Probado en la app real con el vídeo de «Prueba Beta» (copia del proyecto):
+
+- **R** graba: reproduce, franja y aguja rojas en la línea de tiempo; otra tecla, clic, rueda o pausa lo cierra → «Recording N» (20,0–22,8 s).
+- **S** guarda al instante antes/después del momento actual → «VideoCut N» (50–70 s con 10 s/10 s; 297–304 s con 3 s/4 s).
+- **S** con la aguja sobre un evento de codificación guarda ese evento («Tiro - 2»).
+- **Ctrl+Alt+Mayús+S** abre «Ajustes de guardar clip» y guarda los segundos.
+- **Mayús+C** guarda los eventos elegidos como «<código> - <n>» con etiquetas; **Alt+Mayús+C** va a la última carpeta; **Ctrl+Mayús+C** crea la lista.
+- Los eventos se eligen en la línea de tiempo (Mayús+clic suma) y en la tabla; es la misma selección.
+- Menú ≡ del vídeo con las opciones de la referencia.
+
+Pendiente: «Ajustes de Descripción del Clip…», renderizado directo en GPU y lo que depende del tracking.

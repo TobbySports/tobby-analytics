@@ -14,6 +14,13 @@ import { CodingService } from '../../core/services/coding/coding.service';
 import type { Playback } from '../../core/services/playback/playback.class';
 import { AnnotationEditorService } from '../../core/services/rendering/annotation-editor.service';
 import { DrawingSessionService } from '../../core/services/rendering/drawing-session.service';
+import { ComponentType } from '../../core/models/flexible-layout/component-type.model';
+import { CodingTimelineShortcutAction } from '../../core/models/shortcuts/shortcut-actions.model';
+import { ContainerActionType } from '../../core/services/coding/models/container-action.model';
+import { ClipRecorderService } from '../../core/services/recording/clip-recorder.service';
+import { ShortcutService } from '../../core/services/shortcut.service';
+import { StatusBarService } from '../../core/services/status-bar.service';
+import { containerActionOfMenuId, flashStatus, saveAsClipMenuItems, saveEventsAsClips } from '../coding-events/save-events-as-clips';
 
 /** Conecta los carriles reutilizables con la secuencia abierta y su reproductor. */
 @Component({
@@ -22,10 +29,10 @@ import { DrawingSessionService } from '../../core/services/rendering/drawing-ses
   template: `
     <app-timeline [items]="items()" [start]="range().start" [end]="range().end" [time]="time()" [fps]="playback().fps" [playing]="playing()"
       [focusStart]="focus().start" [focusEnd]="focus().end" [focusMax]="baseRange().end"
-      [showMedia]="!!media()"
+      [showMedia]="!!media()" [recordingStart]="clips.state()?.recordingStartTime ?? null"
       (seek)="seek($event)" (scrub)="seek($event)" (focusEdit)="editFocus($event)" (choose)="choose($event)" (toggle)="toggle($event)"
-      (clearSelection)="drawings.select([])" (toggleExpand)="toggleExpand($event)" (menu)="openMenu($event)" (command)="runCommand($event)" [strips]="strips()" (stripMenu)="openStripMenu($event)" [mediaLabel]="mediaLabel()" [mediaTitle]="drawings.target()?.timeline?.name ?? ''" [codingTitle]="codingTitle()" (edit)="edit($event)" (editMany)="editMany($event)" (viewChange)="view.set($event)" />
-    @if (error()) { <p role="alert">{{ error() }}</p> }
+      (clearSelection)="clearSelection()" (toggleExpand)="toggleExpand($event)" (menu)="openMenu($event)" (command)="runCommand($event)" [strips]="strips()" (stripMenu)="openStripMenu($event)" [mediaLabel]="mediaLabel()" [mediaTitle]="drawings.target()?.timeline?.name ?? ''" [codingTitle]="codingTitle()" (edit)="edit($event)" (editMany)="editMany($event)" (viewChange)="view.set($event)" />
+    @if (error() || clips.error()) { <p role="alert">{{ error() || clips.error() }}</p> }
   `,
 })
 export class TimelinePanelComponent implements OnInit, OnDestroy {
@@ -38,6 +45,10 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   private readonly visualizations = inject(VisualizationService);
   private readonly layout = inject(FlexibleLayoutService);
   private readonly databases = inject(DatabaseService);
+  protected readonly clips = inject(ClipRecorderService);
+  private readonly shortcuts = inject(ShortcutService);
+  private readonly statusBar = inject(StatusBarService);
+  private addedShortcuts: ReturnType<ShortcutService['addByScopes']> | null = null;
   /** Nombre de la secuencia de codificación abierta (para su pestaña). */
   protected readonly codingTitle = computed(() => {
     const ref = this.coding.timeline();
@@ -75,6 +86,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   protected readonly media = computed(() => !!this.drawings.target()?.timeline.medias.some((item) => item.type === MediaType.Video && item.video.filePath));
   protected readonly items = computed<readonly TimelineItem[]>(() => {
     const names = this.coding.codeNames();
+    const selectedEvents = new Set(this.coding.selectedEventIds());
     const selection = new Set(this.drawings.selection());
     const target = this.drawings.target();
     const expanded = this.expanded();
@@ -83,7 +95,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     return [
       ...this.coding.events().map((event) => ({
         id: event._id, kind: 'event' as const, label: names.get(event.codeId) ?? 'Evento',
-        start: event.startTime, end: event.endTime, color: '#08788a',
+        start: event.startTime, end: event.endTime, color: '#08788a', selected: selectedEvents.has(event._id),
       })),
       // Pausas: no se arrastran (correrían todo lo de después); se agregan o se quitan.
       ...(target ? this.editor.pauses(target) : []).map((pause) => ({
@@ -119,9 +131,35 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     this.subscriptions.add(playback.update$.subscribe(sync));
     this.subscriptions.add(playback.seek$.subscribe(sync));
     this.subscriptions.add(playback.times$.subscribe(sync));
+    // Como Metrica: los eventos elegidos se guardan como clips con Shift+C (carpeta actual),
+    // Alt+Shift+C (última carpeta) y Ctrl+Shift+C (lista nueva).
+    this.addedShortcuts = this.shortcuts.addByScopes([ComponentType.CodingTimeline], [
+      { shortcut: CodingTimelineShortcutAction.SaveAsClipToCurrentContainer, handler: () => void this.saveEvents(ContainerActionType.Current) },
+      { shortcut: CodingTimelineShortcutAction.SaveAsClipToLastContainer, handler: () => void this.saveEvents(ContainerActionType.Last) },
+      { shortcut: CodingTimelineShortcutAction.SaveAsClipToNewContainer, handler: () => void this.saveEvents(ContainerActionType.New) },
+    ]);
   }
 
-  ngOnDestroy(): void { this.subscriptions.unsubscribe(); }
+  /** Guarda los eventos elegidos como clips del organizador y avisa cuántos. */
+  private async saveEvents(action: ContainerActionType): Promise<void> {
+    try {
+      const created = await saveEventsAsClips(this.coding, this.popups, action);
+      this.error.set('');
+      if (created) flashStatus(this.statusBar, `${created} clip${created === 1 ? '' : 's'} guardado${created === 1 ? '' : 's'} en el organizador`, 4000);
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  protected clearSelection(): void {
+    this.drawings.select([]);
+    this.coding.selectEvents([]);
+  }
+
+  ngOnDestroy(): void {
+    this.subscriptions.unsubscribe();
+    if (this.addedShortcuts) this.shortcuts.removeByScopes(this.addedShortcuts);
+  }
 
   protected seek(time: number): void {
     this.playback().pause(false);
@@ -135,7 +173,13 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   }
 
   protected choose(item: TimelineItem): void {
-    if (item.kind === 'drawing') this.drawings.select([item.id]);
+    if (item.kind === 'drawing') {
+      this.drawings.select([item.id]);
+      this.coding.selectEvents([]);
+    } else if (item.kind === 'event') {
+      this.coding.selectEvents([item.id]);
+      this.drawings.select([]);
+    }
   }
 
   // -- Clic derecho y atajos (como Metrica) ---------------------------------------------
@@ -158,9 +202,14 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       this.contextMenu.open(x, y, { id: 'event', label: item.label, children: [
         { id: 'seek', label: 'Ir al inicio', icon: '⏱', shortcutLabel: 'Doble clic' },
         { id: ContextMenuSeparator, label: '' },
+        ...saveAsClipMenuItems(this.coding, this.coding.selectedEventIds().length),
         { id: 'snapIn', label: 'Ajustar inicio a la aguja' },
         { id: 'snapOut', label: 'Ajustar fin a la aguja' },
-      ] }, (id) => this.run(() => this.eventAction(id, item)));
+      ] }, (id) => {
+        const action = containerActionOfMenuId(id);
+        if (action) void this.saveEvents(action);
+        else this.run(() => this.eventAction(id, item));
+      });
       return;
     }
     if (!item) {
@@ -319,9 +368,15 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     this.expanded.set(next);
   }
 
-  /** Shift+clic: suma o quita el dibujo de la selección (la codificación no se selecciona en grupo). */
+  /** Shift+clic: suma o quita la barra de la selección (dibujos con dibujos, eventos con eventos). */
   protected toggle(item: TimelineItem): void {
+    if (item.kind === 'event') {
+      const events = this.coding.selectedEventIds();
+      this.drawings.select([]);
+      return this.coding.selectEvents(events.includes(item.id) ? events.filter((id) => id !== item.id) : [...events, item.id]);
+    }
     if (item.kind !== 'drawing') return this.choose(item);
+    this.coding.selectEvents([]);
     const selection = this.drawings.selection();
     this.drawings.select(selection.includes(item.id) ? selection.filter((id) => id !== item.id) : [...selection, item.id]);
   }

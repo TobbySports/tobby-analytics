@@ -29,6 +29,7 @@ export enum ComponentPopupType {
   BlockingProgress = 'blocking-progress',
   Login = 'login',
   Rename = 'rename',
+  SaveClipSettings = 'save-clip-settings',
 }
 // Whether Escape / the close button dismisses each component popup. Unlike Action/Custom popups,
 // component popups have no content definition to carry this, so closability lives here per type.
@@ -36,4 +37,5 @@ export const ComponentPopupIsClosable = {
   [ComponentPopupType.BlockingProgress]: false,
   [ComponentPopupType.Login]: false,
   [ComponentPopupType.Rename]: true,
+  [ComponentPopupType.SaveClipSettings]: true,
 };
