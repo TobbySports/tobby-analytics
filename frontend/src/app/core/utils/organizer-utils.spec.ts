@@ -87,12 +87,14 @@ describe('arbol y orden', () => {
 
   it('navega al timeline vecino saltando carpetas, errores y codificacion', () => {
     const tl = (id: string, extra: any = {}) => ({ _id: id, type: DatabaseType.Timeline, timelineType: TimelineType.Video, medias: [{ video: { exists: true } }], ...extra }) as any;
-    const els = [tl('t1'), el('c', null, 0), tl('t2', { medias: [{ video: { exists: false, isCapturing: false } }] }), tl('t3', { timelineType: TimelineType.Coding }), tl('t4')];
+    const els = [tl('t1'), el('c', null, 0), tl('t2', { medias: [{ video: { filePath: 'falta.mp4', exists: false, isCapturing: false } }] }), tl('t3', { timelineType: TimelineType.Coding }), tl('t4')];
     expect(findAdjacentTimelineElement(els, 0, NavigationDirection.Next)?._id).toBe('t4');
     expect(findAdjacentTimelineElement(els, 0, NavigationDirection.Next, false)?._id).toBe('t3');
     expect(findAdjacentTimelineElement(els, 0, NavigationDirection.Previous)?._id).toBe('t4');
     expect(findAdjacentTimelineElement([tl('solo')], 0, NavigationDirection.Next)).toBeNull();
     expect(hasError(els[2])).toBe(true);
+    // Una secuencia de codificación sin video no es un error.
+    expect(hasError(tl('vacia', { medias: [{ video: { filePath: '', exists: false } }] }))).toBe(false);
     expect(hasWarning(tl('w', { medias: [{ video: { needsConversion: 'pts', warnConversion: true, isConverted: false } }] }))).toBe(true);
     expect(isDisabled(tl('x', { medias: [{ video: { isCapturing: true } }] }))).toBe(true);
   });

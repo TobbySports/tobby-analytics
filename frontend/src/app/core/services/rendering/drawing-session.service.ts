@@ -9,6 +9,8 @@ import type { ChromaKeyColor } from './effects/chroma-key.renderer';
 import { DatabaseType } from '../../models/database/database-type.model';
 import { DatabaseService } from '../database/database-service/database.service';
 import { UndoRedoService } from '../undo-redo.service';
+import { OrganizerService } from '../organizer/organizer.service';
+import type { OrganizerElement } from '../../utils/organizer/organizer-item.utils';
 
 /**
  * Estado compartido de la edición de dibujos de la secuencia abierta: lo
@@ -20,6 +22,7 @@ export class DrawingSessionService {
   private readonly _editor = inject(AnnotationEditorService);
   private readonly _databases = inject(DatabaseService);
   private readonly _history = inject(UndoRedoService);
+  private readonly _organizer = inject(OrganizerService);
   private readonly _chromaRevision = signal(0);
   private _controller: PlaybackCanvasController | null = null;
   private _playback: Playback | null = null;
@@ -87,7 +90,10 @@ export class DrawingSessionService {
     const after = structuredClone(timeline);
     after.medias[0].chromaKey = { ...after.medias[0].chromaKey, colors: { values: [...colors] } };
     const apply = (document: typeof timeline) => {
-      this._databases.get(target.workspace.id)?.applyChanges([{ dbType: DatabaseType.Timeline, id: document._id, document: structuredClone(document) }]);
+      // Por el organizador (si tiene el proyecto cargado), para que su copia de la secuencia no quede vieja.
+      const element = this._organizer.getElementsByWorkspaceId(target.workspace.id).find((e) => e._id === document._id);
+      if (element) this._organizer.updateElements([element], [{ medias: structuredClone(document.medias) } as Partial<OrganizerElement>], true, null);
+      else this._databases.get(target.workspace.id)?.applyChanges([{ dbType: DatabaseType.Timeline, id: document._id, document: structuredClone(document) }]);
       this._chromaRevision.update((v) => v + 1);
     };
     apply(after);

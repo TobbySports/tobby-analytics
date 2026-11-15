@@ -31,7 +31,8 @@ export function hasError(element: OrganizerElement): boolean {
     return false;
   }
   const media = element.medias[0];
-  return !!media && !media.video.exists && !media.video.isCapturing;
+  // Una secuencia de codificación sin video (ruta vacía) no es un error.
+  return !!media && !!media.video.filePath && !media.video.exists && !media.video.isCapturing;
 }
 
 /** Timeline con video que conviene convertir y todavia no se convirtio. */
