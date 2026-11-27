@@ -13,9 +13,15 @@ const EXE_SUFFIX: &str = "";
 /// `binaries/` del proyecto (para los tests, que no corren al lado del .exe).
 fn project_binary(name: &str) -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
-    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
-        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("{name}-")) && n.ends_with(EXE_SUFFIX))
-    })
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&format!("{name}-")) && n.ends_with(EXE_SUFFIX))
+        })
 }
 
 /// Ruta de `ffmpeg` o `ffprobe`: variable de entorno, al lado del ejecutable,
@@ -25,7 +31,10 @@ pub fn tool_path(name: &str) -> PathBuf {
     if let Some(path) = std::env::var_os(env) {
         return PathBuf::from(path);
     }
-    let beside_exe = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(format!("{name}{EXE_SUFFIX}"))));
+    let beside_exe = std::env::current_exe().ok().and_then(|exe| {
+        exe.parent()
+            .map(|dir| dir.join(format!("{name}{EXE_SUFFIX}")))
+    });
     if let Some(path) = beside_exe.filter(|p| p.is_file()) {
         return path;
     }
@@ -50,7 +59,11 @@ pub fn command(name: &str) -> Command {
 pub fn parse_progress_line(line: &str) -> Option<f64> {
     let (key, value) = line.trim().split_once('=')?;
     match key {
-        "out_time_us" | "out_time_ms" => value.parse::<f64>().ok().filter(|v| *v >= 0.0).map(|us| us / 1000.0),
+        "out_time_us" | "out_time_ms" => value
+            .parse::<f64>()
+            .ok()
+            .filter(|v| *v >= 0.0)
+            .map(|us| us / 1000.0),
         _ => None,
     }
 }

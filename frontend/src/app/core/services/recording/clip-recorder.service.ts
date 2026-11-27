@@ -145,7 +145,9 @@ export class ClipRecorderService {
     const { preTime, postTime } = this._storage.app.data;
     const now = playback.time;
     const startTime = now - Math.min(Math.max(preTime, 0), now);
-    const endTime = now + Math.min(Math.max(postTime, 0), Math.max(0, timeline.end - now));
+    // Como la referencia: en Live el vídeo sigue creciendo, así que el fin no se recorta al momento actual.
+    const capturing = !!timeline.medias[0]?.video?.isCapturing;
+    const endTime = capturing ? now + Math.max(postTime, 0) : now + Math.min(Math.max(postTime, 0), Math.max(0, timeline.end - now));
     return this._save(timeline, startTime, endTime, toSelectedContainer, 'instant');
   }
 
@@ -171,7 +173,10 @@ export class ClipRecorderService {
     try {
       const cutout = { name: this._cutoutName(timeline, toSelectedContainer, type), startTime, endTime, notes: timeline.notes, tags: [...(timeline.tags ?? [])] };
       const created = await this._organizer.saveCutouts(timeline, [cutout], toSelectedContainer);
-      return created[0] ?? null;
+      const clip = created[0] ?? null;
+      // Live: el fin pedido se cierra al terminar la captura (ver LiveCaptureService).
+      if (clip && timeline.medias[0]?.video?.isCapturing) this._storage.ongoingMetadata.setCaptureTimeline(clip._id, { requestedEnd: endTime });
+      return clip;
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : String(error));
       return null;

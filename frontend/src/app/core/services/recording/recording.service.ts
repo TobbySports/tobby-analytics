@@ -2,7 +2,7 @@ import { Injectable, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { generateObjectId } from '../../utils/object-id.utils';
 
-type RecordingState = 'idle' | 'recording' | 'saving' | 'error';
+type RecordingState = 'idle' | 'recording' | 'paused' | 'saving' | 'error';
 
 interface Session {
   id: string;
@@ -112,6 +112,21 @@ export class RecordingService {
       this._error.set(String(error));
       throw error;
     }
+  }
+
+  /** Pausa la grabación sin cerrar el archivo: lo que se graba mientras está en pausa no se escribe (como Metrica). */
+  pause(): void {
+    const session = this._session;
+    if (!session || session.recorder.state !== 'recording') return;
+    session.recorder.pause();
+    this._state.set('paused');
+  }
+
+  resume(): void {
+    const session = this._session;
+    if (!session || session.recorder.state !== 'paused') return;
+    session.recorder.resume();
+    this._state.set('recording');
   }
 
   stop(): Promise<string | null> {

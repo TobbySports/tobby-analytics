@@ -56,19 +56,38 @@ impl MediaProcesses {
     }
 
     /// Arranca FFmpeg con esos argumentos y avisa el progreso sobre `total_ms`.
-    pub fn spawn<R: Runtime>(self: &Arc<Self>, app: AppHandle<R>, id: String, args: Vec<String>, total_ms: f64, output_path: PathBuf, with_stdin: bool) -> Result<(), String> {
+    pub fn spawn<R: Runtime>(
+        self: &Arc<Self>,
+        app: AppHandle<R>,
+        id: String,
+        args: Vec<String>,
+        total_ms: f64,
+        output_path: PathBuf,
+        with_stdin: bool,
+    ) -> Result<(), String> {
         let mut jobs = self.lock()?;
         if jobs.contains_key(&id) {
             return Err(format!("el proceso '{id}' ya esta en curso"));
         }
         if output_path.exists() {
-            return Err(format!("ya existe '{}'; elige otra carpeta o nombre para no reemplazarlo", output_path.display()));
+            return Err(format!(
+                "ya existe '{}'; elige otra carpeta o nombre para no reemplazarlo",
+                output_path.display()
+            ));
         }
         if let Some(dir) = output_path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("no se pudo crear '{}': {e}", dir.display()))?;
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("no se pudo crear '{}': {e}", dir.display()))?;
         }
         let mut command: Command = ffmpeg::command("ffmpeg");
-        command.args(["-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats"]);
+        command.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+        ]);
         // Sin cuadros por la entrada, FFmpeg no debe leerla (`-nostdin`).
         if !with_stdin {
             command.arg("-nostdin");
@@ -77,14 +96,28 @@ impl MediaProcesses {
             .args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .stdin(if with_stdin { Stdio::piped() } else { Stdio::null() });
-        let mut child = command.spawn().map_err(|e| format!("no se pudo ejecutar FFmpeg: {e}"))?;
+            .stdin(if with_stdin {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("no se pudo ejecutar FFmpeg: {e}"))?;
         let stdout = child.stdout.take().ok_or("FFmpeg sin salida")?;
         let stderr = child.stderr.take().ok_or("FFmpeg sin salida de errores")?;
         let stdin = child.stdin.take();
         let child = Arc::new(Mutex::new(child));
         let canceled = Arc::new(AtomicBool::new(false));
-        jobs.insert(id.clone(), Job { child: child.clone(), stdin, last_frame: Vec::new(), canceled: canceled.clone() });
+        jobs.insert(
+            id.clone(),
+            Job {
+                child: child.clone(),
+                stdin,
+                last_frame: Vec::new(),
+                canceled: canceled.clone(),
+            },
+        );
         drop(jobs);
 
         let output = output_path.to_string_lossy().to_string();
@@ -93,7 +126,16 @@ impl MediaProcesses {
             let id = id.clone();
             let output = output.clone();
             move |status: ProcessStatus, progress: f64, message: Option<String>| {
-                let _ = app.emit(PROGRESS_EVENT, ProcessEvent { id: id.clone(), status, progress, output_path: output.clone(), message });
+                let _ = app.emit(
+                    PROGRESS_EVENT,
+                    ProcessEvent {
+                        id: id.clone(),
+                        status,
+                        progress,
+                        output_path: output.clone(),
+                        message,
+                    },
+                );
             }
         };
         emit(ProcessStatus::Running, 0.0, None);
@@ -106,7 +148,14 @@ impl MediaProcesses {
                 let mut text = String::new();
                 let _ = BufReader::new(stderr).read_to_string(&mut text);
                 if let Ok(mut e) = errors.lock() {
-                    *e = text.chars().rev().take(2000).collect::<Vec<_>>().into_iter().rev().collect();
+                    *e = text
+                        .chars()
+                        .rev()
+                        .take(2000)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
                 }
             })
         };
@@ -115,7 +164,11 @@ impl MediaProcesses {
             let mut last = -1.0;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Some(done) = ffmpeg::parse_progress_line(&line) {
-                    let progress = if total_ms > 0.0 { (done / total_ms).clamp(0.0, 0.999) } else { 0.0 };
+                    let progress = if total_ms > 0.0 {
+                        (done / total_ms).clamp(0.0, 0.999)
+                    } else {
+                        0.0
+                    };
                     // Avisa cada 1 % como mucho.
                     if progress - last >= 0.01 {
                         last = progress;
@@ -147,8 +200,19 @@ impl MediaProcesses {
                 }
             } else {
                 let _ = std::fs::remove_file(&output_path);
-                let message = errors.lock().map(|e| e.trim().to_string()).unwrap_or_default();
-                emit(ProcessStatus::Error, 0.0, Some(if message.is_empty() { "FFmpeg termino con error".into() } else { message }));
+                let message = errors
+                    .lock()
+                    .map(|e| e.trim().to_string())
+                    .unwrap_or_default();
+                emit(
+                    ProcessStatus::Error,
+                    0.0,
+                    Some(if message.is_empty() {
+                        "FFmpeg termino con error".into()
+                    } else {
+                        message
+                    }),
+                );
             }
         });
         Ok(())
@@ -159,11 +223,18 @@ impl MediaProcesses {
         // Se saca la entrada del mapa para no bloquear a los demas mientras se escribe.
         let (mut stdin, previous) = {
             let mut jobs = self.lock()?;
-            let job = jobs.get_mut(id).ok_or_else(|| format!("el proceso '{id}' no esta en curso"))?;
-            (job.stdin.take().ok_or("el proceso no recibe cuadros")?, std::mem::take(&mut job.last_frame))
+            let job = jobs
+                .get_mut(id)
+                .ok_or_else(|| format!("el proceso '{id}' no esta en curso"))?;
+            (
+                job.stdin.take().ok_or("el proceso no recibe cuadros")?,
+                std::mem::take(&mut job.last_frame),
+            )
         };
         let data = if frame.is_empty() { previous } else { frame };
-        let result = stdin.write_all(&data).map_err(|e| format!("FFmpeg dejo de recibir cuadros: {e}"));
+        let result = stdin
+            .write_all(&data)
+            .map_err(|e| format!("FFmpeg dejo de recibir cuadros: {e}"));
         let mut jobs = self.lock()?;
         if let Some(job) = jobs.get_mut(id) {
             job.stdin = Some(stdin);
@@ -184,7 +255,9 @@ impl MediaProcesses {
 
     pub fn cancel(&self, id: &str) -> Result<bool, String> {
         let mut jobs = self.lock()?;
-        let Some(job) = jobs.get_mut(id) else { return Ok(false) };
+        let Some(job) = jobs.get_mut(id) else {
+            return Ok(false);
+        };
         job.canceled.store(true, Ordering::SeqCst);
         job.stdin = None;
         if let Ok(mut child) = job.child.lock() {
@@ -196,6 +269,9 @@ impl MediaProcesses {
 
 /// Cancela un export o una conversion en curso.
 #[tauri::command]
-pub fn media_process_cancel(id: String, processes: tauri::State<'_, Arc<MediaProcesses>>) -> Result<bool, String> {
+pub fn media_process_cancel(
+    id: String,
+    processes: tauri::State<'_, Arc<MediaProcesses>>,
+) -> Result<bool, String> {
     processes.cancel(&id)
 }

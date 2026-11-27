@@ -35,7 +35,7 @@ describe('Grabador de clips (R, S) como la referencia', () => {
   let playback: { id: string; type: PlaybackKind; time: number; isPlaying: boolean; isPlayingReverse: boolean; play: ReturnType<typeof vi.fn>; pause$: Subject<unknown> };
   let organizer: ReturnType<typeof organizerMock>;
   let coding: { saveFocusedClip: ReturnType<typeof vi.fn> };
-  let storage: { app: { data: { preTime: number; postTime: number }; setEventSettings: ReturnType<typeof vi.fn> } };
+  let storage: { app: { data: { preTime: number; postTime: number }; setEventSettings: ReturnType<typeof vi.fn> }; ongoingMetadata: { setCaptureTimeline: ReturnType<typeof vi.fn> } };
   let service: ClipRecorderService;
 
   function setup(elements: Parameters<typeof organizerMock>[0] = [], destination: string | null = null, doc: object | null = timeline) {
@@ -43,7 +43,7 @@ describe('Grabador de clips (R, S) como la referencia', () => {
     playback = { id: 'p1', type: PlaybackKind.Annotation, time: 5_000, isPlaying: false, isPlayingReverse: false, play: vi.fn(), pause$ };
     organizer = organizerMock(elements, destination);
     coding = { saveFocusedClip: vi.fn(async () => null) };
-    storage = { app: { data: { preTime: 10_000, postTime: 10_000 }, setEventSettings: vi.fn() } };
+    storage = { app: { data: { preTime: 10_000, postTime: 10_000 }, setEventSettings: vi.fn() }, ongoingMetadata: { setCaptureTimeline: vi.fn() } };
     TestBed.configureTestingModule({
       providers: [
         { provide: MetaPlaybackService, useValue: { getFocusedPlayback: () => playback, getPlaybackById: () => playback, getBridge: () => (doc ? { workspaceTimeline: { timeline: doc } } : null) } },
@@ -108,6 +108,14 @@ describe('Grabador de clips (R, S) como la referencia', () => {
     setup([], null, null);
     service.startRecording();
     expect(service.state()).toBeNull();
+  });
+
+  it('en Live el clip no se recorta al momento actual y su fin pedido queda guardado para cerrarlo al terminar', async () => {
+    setup([], null, { ...timeline, end: 8000, medias: [{ video: { filePath: '/proyecto/partido.mp4', isCapturing: true } }] } as never);
+    playback.time = 5000;
+    await service.saveClip();
+    expect(organizer.saveCutouts).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ startTime: 0, endTime: 15000 })], false);
+    expect(storage.ongoingMetadata.setCaptureTimeline).toHaveBeenCalledWith('clip-VideoCut 1', { requestedEnd: 15000 });
   });
 
   it('S guarda al instante antes/después del momento actual, sin salirse de la secuencia', async () => {
