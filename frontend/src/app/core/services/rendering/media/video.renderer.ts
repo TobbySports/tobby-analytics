@@ -15,10 +15,16 @@ const degreesToRadians = (degrees: number) => (degrees * Math.PI) / 180;
  */
 export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOptions> {
   private readonly _mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  private _texture: THREE.VideoTexture | null = null;
+  private _texture: THREE.Texture | null = null;
+  /** Sin renderizado directo en GPU (como la referencia): el cuadro se copia por la CPU a este lienzo. */
+  private _copy: HTMLCanvasElement | null = null;
+  private _directGpu = true;
   private _element: HTMLVideoElement | null = null;
   private _frameCallbackId: number | null = null;
-  private readonly _onElementEvent = () => this.markRenderAsDirty();
+  private readonly _onElementEvent = () => {
+    this._copyFrame();
+    this.markRenderAsDirty();
+  };
 
   constructor(context: RenderingContext, rendererId: string, options: AnnotationBaseRendererOptions, type = VideoComponentType.Video, renderingType = RenderingType.Annotation) {
     super(context, rendererId, options, type, renderingType);
@@ -35,7 +41,7 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
     return this._mesh;
   }
 
-  get texture(): THREE.VideoTexture | null {
+  get texture(): THREE.Texture | null {
     return this._texture;
   }
 
@@ -139,7 +145,14 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
     if (!element) {
       return;
     }
-    const texture = new THREE.VideoTexture(element);
+    let texture: THREE.Texture;
+    if (this._directGpu) {
+      texture = new THREE.VideoTexture(element);
+    } else {
+      this._copy = document.createElement('canvas');
+      texture = new THREE.CanvasTexture(this._copy);
+      this._copyFrame();
+    }
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.minFilter = THREE.LinearFilter;
     texture.magFilter = THREE.LinearFilter;
@@ -170,9 +183,38 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
     this._element = null;
     this._texture?.dispose();
     this._texture = null;
+    this._copy = null;
     this._mesh.material.map = null;
     this._mesh.material.color.set(0x000000);
     this._mesh.material.needsUpdate = true;
+  }
+
+  /** Elige si el cuadro va directo a la GPU (por defecto) o se copia por la CPU; se aplica al tomar el video. */
+  setDirectGpuRendering(enabled: boolean): void {
+    if (this._directGpu === enabled) return;
+    this._directGpu = enabled;
+    const element = this._element;
+    if (element) {
+      this._detachElement();
+      this._attachElement();
+    }
+  }
+
+  get directGpuRendering(): boolean {
+    return this._directGpu;
+  }
+
+  /** Copia el cuadro actual al lienzo de la CPU (sólo sin renderizado directo). */
+  private _copyFrame(): void {
+    const element = this._element;
+    const copy = this._copy;
+    if (!element || !copy || !element.videoWidth) return;
+    if (copy.width !== element.videoWidth || copy.height !== element.videoHeight) {
+      copy.width = element.videoWidth;
+      copy.height = element.videoHeight;
+    }
+    copy.getContext('2d')?.drawImage(element, 0, 0);
+    if (this._texture) this._texture.needsUpdate = true;
   }
 
   /** Redibuja con cada cuadro que presenta el video (si el navegador lo avisa). */
@@ -185,6 +227,7 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
       if (this._element !== element) {
         return;
       }
+      this._copyFrame();
       this.markRenderAsDirty();
       this._frameCallbackId = element.requestVideoFrameCallback(onFrame);
     };

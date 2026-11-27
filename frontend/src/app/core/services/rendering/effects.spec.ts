@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { TimeCode } from '../../classes/time-code.class';
 import { createTraceOptions, createFutureTrailOptions } from '../../factories/rendering/line-options.factory';
@@ -165,6 +165,30 @@ describe('marcadores', () => {
     expect(ring.ringMesh.scale.x).toBeCloseTo(0.3);
     expect(((ring.ringMesh.material as THREE.ShaderMaterial).uniforms['color'].value as THREE.Color).getHexString()).toBe('ff0000');
   });
+
+  it('la forma 3D conserva volumen, profundidad y escalado en cubo, esfera y cilindro', () => {
+    const { add, rendering, engine } = setup();
+    const options = createShape3dOptions({
+      type: { selected: 'cube' },
+      size: { x: { value: 0.4 }, y: { value: 0.2 }, z: { value: 0.3 } },
+    } as any, null, 's', null) as any;
+    const shape = add<Shape3dRenderer>('s', VideoComponentType.Shape3d, options);
+    expect(shape.mesh.geometry).toBeInstanceOf(THREE.BoxGeometry);
+    expect(shape.mesh.scale.toArray()).toEqual([0.4, 0.2, 0.3]);
+    expect(shape.mesh.material.depthTest).toBe(true);
+    expect(shape.mesh.material.depthWrite).toBe(true);
+    expect(shape.mesh.userData['is3d']).toBe(true);
+    const sphere = structuredClone(options);
+    sphere.type.selected = 'sphere';
+    rendering.updateRenderer('s', VideoComponentType.Shape3d, options, sphere);
+    expect(shape.mesh.geometry).toBeInstanceOf(THREE.SphereGeometry);
+    const cylinder = structuredClone(sphere);
+    cylinder.type.selected = 'cylinder';
+    rendering.updateRenderer('s', VideoComponentType.Shape3d, sphere, cylinder);
+    expect(shape.mesh.geometry).toBeInstanceOf(THREE.CylinderGeometry);
+    expect(engine.getCamera3d()).toBeInstanceOf(THREE.PerspectiveCamera);
+    expect(engine.getCamera3d().near).toBeGreaterThan(0);
+  });
 });
 
 describe('transiciones propias de cada tipo (como la referencia)', () => {
@@ -266,8 +290,33 @@ describe('chroma key', () => {
     expect(chroma.frameMesh.scale.x).toBeCloseTo(16 / 9);
     chroma.setMaskType('mono');
     expect(chroma.maskType).toBe('mono');
+    chroma.setMaskType('color');
+    expect((chroma.frameMesh.material as THREE.ShaderMaterial).uniforms['maskType'].value).toBe(2);
     chroma.setColors([]);
     expect(chroma.frameMesh.visible).toBe(false);
+  });
+
+  it('calcula la mascara a resolución reducida y sólo cuando hay un cuadro visible', () => {
+    const video = createFakeVideo();
+    const { add, engine } = setup({
+      getMedia: () => ({ chromaKey: { colors: { values: [] }, blurRadius: { value: 1 }, resolutionFactor: { value: 0.5 } } }) as any,
+    });
+    engine.getImageMediaRenderer = (() => video) as any;
+    const renderTarget = vi.spyOn(engine, 'renderToTarget');
+    const chroma = add<ChromaKeyRenderer>('ck', VideoComponentType.ChromaKey, createMagnifierOptions({ mediaId: 'm' }, null, 'ck', null, null));
+    expect(chroma.maskResolution).toEqual([640, 360]);
+    engine.render();
+    expect(renderTarget).not.toHaveBeenCalled();
+    chroma.setColors([{ r: 0.1, g: 0.5, b: 0.1, threshold: 0.2, smoothing: 0.05 }]);
+    engine.render();
+    expect(renderTarget).toHaveBeenCalledTimes(1);
+    // Un 4K al tercio procesa 1280x720 píxeles, no 3840x2160 por cada color.
+    const image = video.getTexture()!.image as { width: number; height: number };
+    image.width = 3840;
+    image.height = 2160;
+    chroma.setResolutionFactor(1 / 3);
+    chroma.update(null);
+    expect(chroma.maskResolution).toEqual([1280, 720]);
   });
 });
 

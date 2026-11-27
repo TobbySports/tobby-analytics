@@ -141,5 +141,9 @@ export function createShape3dOptions(payload: object = {}, media: AnnotationMedi
     type: { selected: 'cube' } as SelectedField,
     size: { x: { value: 0.1 }, y: { value: 0.1 }, z: { value: 0.1 } },
     ...createAnnotationBaseRendererOptions(payload, media, annotationId, annotationStorageType),
+    // Una forma con volumen siempre pertenece a la escena y cámara 3D. Antes
+    // sólo tenía geometría 3D, pero podía ordenarse y proyectarse como 2D.
+    is3d: { checked: true },
+    is3dLocked: { checked: true },
   };
 }

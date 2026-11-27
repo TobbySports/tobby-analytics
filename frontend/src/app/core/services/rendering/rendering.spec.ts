@@ -213,7 +213,7 @@ describe('RenderEngine', () => {
     for (let i = 0; i < 100; i++) {
       engine.zoomIn();
     }
-    expect(engine.getCamera2dZoom()).toBe(4);
+    expect(engine.getCamera2dZoom()).toBe(10);
     engine.resetZoom();
     expect(engine.getCamera2dZoom()).toBe(1);
     expect(zooms.length).toBeGreaterThan(0);
@@ -331,6 +331,17 @@ describe('VideoRenderer', () => {
     expect(video.texture!.flipY).toBe(false);
     expect(video.texture!.colorSpace).toBe(THREE.SRGBColorSpace);
     expect(video.areResourcesReady).toBe(true);
+  });
+
+  it('como la referencia: sin renderizado directo en GPU el cuadro se copia por la CPU antes de dibujarse', () => {
+    const element = document.createElement('video');
+    const { video } = createVideo(media(1920, 1080), element);
+    expect(video.directGpuRendering).toBe(true);
+    video.setDirectGpuRendering(false);
+    expect(video.texture).toBeInstanceOf(THREE.CanvasTexture);
+    expect(video.texture!.flipY).toBe(false);
+    video.setDirectGpuRendering(true);
+    expect(video.texture).toBeInstanceOf(THREE.VideoTexture);
   });
 
   it('entra centrado en el lienzo y respeta la rotacion del archivo', () => {

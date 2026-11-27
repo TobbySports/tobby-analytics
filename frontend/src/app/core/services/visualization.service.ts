@@ -16,8 +16,9 @@ import { createFreehandOptions, createFutureTrailOptions, createLineOptions, cre
 import { createTextAnnotationOptions } from '../factories/rendering/text-options.factory';
 import { createDraggerOptions, createMagnifierOptions, createOffsideOptions, createTeamSizeOptions } from '../factories/rendering/tracking-options.factory';
 import { createFieldRadarOptions } from '../factories/rendering/field-options.factory';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { FileDialogService } from './file-dialog.service';
+import { buildPresetFile, packPresetAssets, PresetFileExtension, readPresetFile, unpackPresetAssets } from './visualization-preset-file';
 import { VideoComponentType } from '../models/rendering/video-component-type.model';
 
 /** Un grupo de herramientas del catálogo. */
@@ -246,6 +247,24 @@ export class VisualizationService {
 
   /** Guarda los dibujos (con sus hijos) como preset; devuelve su id. */
   savePreset(name: string, documents: readonly AnnotationDocument[], groupId: string | null = null): string {
+    const preset = this.presetFromDocuments(`preset|${crypto.randomUUID()}`, name, groupId, documents, Date.now());
+    this._update({ customPresets: [...this.presets(), preset] });
+    return preset.id;
+  }
+
+  /**
+   * Como la referencia (updatePreset): reemplaza el contenido de un preset guardado
+   * por los dibujos dados, con el mismo id, nombre, grupo y fecha. Los presets de
+   * fábrica no se pueden actualizar.
+   */
+  updatePreset(presetId: string, documents: readonly AnnotationDocument[]): void {
+    const old = this.presets().find((p) => p.id === presetId);
+    if (!old) throw new Error('Solo se pueden actualizar los presets guardados');
+    const preset = this.presetFromDocuments(presetId, old.name, old.groupId ?? null, documents, old.createdAt);
+    this._update({ customPresets: this.presets().map((p) => (p.id === presetId ? preset : p)) });
+  }
+
+  private presetFromDocuments(id: string, name: string, groupId: string | null, documents: readonly AnnotationDocument[], createdAt: number): VisualizationPreset {
     const trimmed = name.trim();
     if (!trimmed) throw new Error('Ponle un nombre al preset');
     const items = documents.filter((item) => item.options);
@@ -253,10 +272,10 @@ export class VisualizationService {
     const start = Math.min(...items.map((item) => item.startTime));
     const keys = new Map(items.map((item, i) => [item._id, `item-${i}`]));
     const preset: VisualizationPreset = {
-      id: `preset|${crypto.randomUUID()}`,
+      id,
       name: trimmed,
       groupId,
-      createdAt: Date.now(),
+      createdAt,
       items: items.map((item) => {
         const options = structuredClone(item.options!) as Record<string, any>;
         for (const key of IdOptionKeys) delete options[key];
@@ -274,8 +293,7 @@ export class VisualizationService {
         };
       }),
     };
-    this._update({ customPresets: [...this.presets(), preset] });
-    return preset.id;
+    return preset;
   }
 
   renamePreset(id: string, name: string): void {
@@ -312,6 +330,36 @@ export class VisualizationService {
   renameGroup(id: string, name: string): void {
     if (!name.trim()) throw new Error('El nombre no puede quedar vacío');
     this._update({ customGroups: this.groups().map((g) => (g.id === id ? { ...g, name: name.trim() } : g)) });
+  }
+
+  /**
+   * Exporta presets a un archivo: un grupo con los suyos, o todos. Devuelve cuántos presets
+   * lleva (0 si se canceló). Los archivos son de Tobby: no usan la forma de los de Metrica.
+   */
+  async exportPresets(groupId: string | null = null): Promise<number> {
+    let file = buildPresetFile(this.groups(), this.presets(), groupId);
+    if (!file.presets.length) throw new Error(groupId ? 'El grupo no tiene presets' : 'No hay presets guardados');
+    const name = groupId ? (this.groups().find((group) => group.id === groupId)?.name ?? 'presets') : 'presets';
+    const path = await this._dialogs.showSaveDialog('Exportar presets', [{ name: 'Presets', extensions: [PresetFileExtension] }], `${name}.${PresetFileExtension}`);
+    if (!path) return 0;
+    file = await packPresetAssets(file, (imagePath) => invoke<string>('read_binary_file_base64', { path: imagePath }));
+    const content = JSON.stringify(file);
+    // Rust limita la lectura a 64 MB; no crear un archivo que Tobby no podría volver a importar.
+    if (new TextEncoder().encode(content).byteLength > 64 * 1024 * 1024)
+      throw new Error('El preset supera 64 MB. Reduce el tamaño o la cantidad de imágenes.');
+    await invoke('write_text_file', { path, content });
+    return file.presets.length;
+  }
+
+  /** Importa presets de un archivo, con sus grupos. Devuelve cuántos presets entraron (0 si se canceló). */
+  async importPresets(path: string | null = null): Promise<number> {
+    path ??= await this._dialogs.showOpenDialog('Importar presets', [{ name: 'Presets', extensions: [PresetFileExtension] }]);
+    if (!path) return 0;
+    const imported = readPresetFile<VisualizationPreset>(await invoke<string>('read_text_file', { path }), () => crypto.randomUUID());
+    const presets = await unpackPresetAssets(imported.presets, imported.assets, (name, contentBase64) =>
+      invoke<string>('write_preset_asset', { name, contentBase64 }));
+    this._update({ customGroups: [...this.groups(), ...imported.groups], customPresets: [...this.presets(), ...presets] });
+    return imported.presets.length;
   }
 
   /** Quita el grupo; sus presets quedan sin grupo. */
@@ -575,13 +623,29 @@ export class VisualizationService {
    * se elige (si se cancela no se agrega nada, como en la referencia).
    */
   async insertPresetInteractive(presetId: string, target: WorkspaceTimeline, time: number, aspect: number, at: { x: number; y: number } | null = null): Promise<string[]> {
-    let image: ChosenImage | null = null;
-    if (this.needsImage(presetId)) {
-      const path = await this._dialogs.showOpenDialog('Elegir imagen', [{ name: 'Imágenes', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'apng', 'bmp', 'svg'] }]);
-      if (!path) return [];
-      image = { path, ...(await imageDimensions(path)) };
-    }
+    const image = await this._chooseImageIfNeeded(presetId);
+    if (image === false) return [];
     return this.insertPreset(presetId, target, time, aspect, at, image);
+  }
+
+  /**
+   * Como `insertPresetInteractive` pero sin guardar: los dibujos del preset para
+   * la capa temporal del Showcase (vacío si se cancela la imagen).
+   */
+  async buildPresetInteractive(presetId: string, target: WorkspaceTimeline, time: number, aspect: number, at: { x: number; y: number } | null = null): Promise<AnnotationDocument[]> {
+    const reason = this.unavailableReason(presetId, target);
+    if (reason) throw new Error(`${reason}: todavía no se puede insertar`);
+    const image = await this._chooseImageIfNeeded(presetId);
+    if (image === false) return [];
+    return this.buildPreset(presetId, target, time, aspect, at, image);
+  }
+
+  /** La imagen que pide el preset (`null` si no pide; `false` si se canceló). */
+  private async _chooseImageIfNeeded(presetId: string): Promise<ChosenImage | null | false> {
+    if (!this.needsImage(presetId)) return null;
+    const path = await this._dialogs.showOpenDialog('Elegir imagen', [{ name: 'Imágenes', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'apng', 'bmp', 'svg'] }]);
+    if (!path) return false;
+    return { path, ...(await imageDimensions(path)) };
   }
 
   /** Inserta el preset en la secuencia (un solo paso de deshacer); devuelve los ids de arriba. */

@@ -52,7 +52,8 @@ export interface Camera2dFrustum {
 }
 
 export const MinCameraZoom = 0.025;
-export const MaxCameraZoom = 4.0;
+/** Metrica llega hasta 1000 %; conservar el mismo techo evita perder detalle al inspeccionar vídeo. */
+export const MaxCameraZoom = 10.0;
 export const CameraZoomStep = 0.125;
 
 /** De pixeles de pantalla a unidades del lienzo. */

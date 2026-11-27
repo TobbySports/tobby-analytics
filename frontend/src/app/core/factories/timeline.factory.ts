@@ -44,6 +44,7 @@ export function createTimeline(name: string, type: TimelineType, timelineId: str
     medias: [media],
     backgroundColor: DefaultBackground,
     codingPadBackgroundColor: DefaultBackground,
+    codingPadZoom: 1,
     cameraCenter: { x: (media.video.width / media.video.height) * 0.5, y: 0.5 },
     cameraZoom: 1.0,
     cameraLockScale: false,

@@ -310,6 +310,12 @@ export function layoutKey(item: Pick<AnnotationDocument, 'innerType' | 'type'>):
   switch (item.innerType) {
     case VideoComponentType.Group:
       return 'Group';
+    // Diapositiva e imagen importada (la referencia oculta las pestañas de la secuencia sin imagen;
+    // Tobby no las pone en este panel, así que queda sólo «Componentes»).
+    case VideoComponentType.Slide:
+      return 'Slide';
+    case VideoComponentType.TacticalBoard:
+      return 'TacticalBoard';
     case VideoComponentType.ShapePlanar:
       return 'ShapePlanar';
     case VideoComponentType.Shape3d:

@@ -525,8 +525,15 @@ export class Playback {
   readonly seekBackward15Seconds = () => this.seekTime(this._time - 15000);
   readonly seekForward15Seconds = () => this.seekTime(this._time + 15000);
 
-  readonly previousElement = () => this._previousElement$.next();
-  readonly nextElement = () => this._nextElement$.next();
+  /** Elemento anterior / siguiente; se avisa a las otras ventanas (ej. desde la segunda pantalla navega la principal). */
+  readonly previousElement = (broadcast: unknown = true) => {
+    this._previousElement$.next();
+    if (broadcast !== false) this._publish({ type: 'element', timelineType: this._timelineType, direction: 'previous' });
+  };
+  readonly nextElement = (broadcast: unknown = true) => {
+    this._nextElement$.next();
+    if (broadcast !== false) this._publish({ type: 'element', timelineType: this._timelineType, direction: 'next' });
+  };
 
   // -- Tiempos del timeline ---------------------------------------------------
 
@@ -924,7 +931,7 @@ export class Playback {
   }
 
   private _publish(message: PlaybackSyncMessage): void {
-    this._channel?.publish(message);
+    this._channel?.publish({ ...message, playbackId: this.id });
   }
 
   /** Guarda preferencias solo desde el reproductor principal de la ventana principal. */
@@ -936,7 +943,7 @@ export class Playback {
   }
 
   private readonly _onSyncMessage = (message: PlaybackSyncMessage): void => {
-    if (!shouldProcessSyncMessage(this.type, message.timelineType)) {
+    if (message.playbackId !== this.id && !shouldProcessSyncMessage(this.type, message.timelineType)) {
       return;
     }
     switch (message.type) {
@@ -951,11 +958,14 @@ export class Playback {
         this._timeCode.set(message.timeCode);
         this._timeCodeEnd.set(message.timeCodeEnd);
         this.pause(message.sync, false);
+        // El time-code ya se puso arriba, así que no cuenta como cambio: se avisa igual.
+        this._timeCode$.next(this._timeCodeState);
         break;
       case 'seek':
         this._timeCode.set(message.timeCode);
         this._timeCodeEnd.set(message.timeCodeEnd);
         this.seekTime(this._timeCode.timeCount, message.isSeeking, false, message.force);
+        this._timeCode$.next(this._timeCodeState);
         break;
       case 'times':
         this.setTimes(message.timelineId, message.times, false);
@@ -974,6 +984,10 @@ export class Playback {
         break;
       case 'can-navigate':
         this.setCanNavigate(message.canNavigate, false);
+        break;
+      case 'element':
+        if (message.direction === 'next') this.nextElement(false);
+        else this.previousElement(false);
         break;
     }
   };

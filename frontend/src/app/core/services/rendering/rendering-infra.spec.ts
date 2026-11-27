@@ -311,6 +311,55 @@ describe('transiciones', () => {
     expect([root.position.x, root.scale.x, root.rotation.z]).toEqual([1, 2, 0]);
   });
 
+  it('combina transiciones distintas y las del grupo se heredan en sus hijos', () => {
+    const engine = createEngine();
+    const animations = new RendererAnimationEngine();
+    const context = createContext(engine, animations);
+    const transitions = {
+      hasTransitionIn: { checked: true },
+      transitionsIn: { values: [
+        fade(AnimationType.In),
+        { id: 'scale-in', type: AnimationType.In, duration: 1000, targetParams: [{ container: 'scale', from: 0, to: 1 }] },
+      ] },
+    };
+    const parent = new Box(context, 'parent', transitions);
+    const child = new Box(context, 'child', { hasTransitionIn: { checked: true }, transitionsIn: { values: [fade(AnimationType.In)] } });
+    parent.create();
+    child.create();
+    parent.markAsReady();
+    child.setParentId('parent', VideoComponentType.ShapePlanar);
+    child.markAsReady();
+    animations.seek(1500, 0);
+    parent.update(null);
+    child.update(null);
+    expect(parent.opacity).toBeCloseTo(0.5);
+    // La opacidad propia del hijo (0,5) se multiplica por la del grupo (0,5).
+    expect(child.opacity).toBeCloseTo(0.25);
+    expect(parent.rootGroupObject.scale.x).toBeCloseTo(0.5);
+    child.rootGroupObject.updateWorldMatrix(true, false);
+    expect(new THREE.Vector3().setFromMatrixScale(child.rootGroupObject.matrixWorld).x).toBeCloseTo(0.5);
+  });
+
+  it('respeta el retraso de entrada y conserva el bucle hasta que la entrada termina', () => {
+    const animations = new RendererAnimationEngine();
+    const box = new Box(createContext(createEngine(), animations), 'delayed', {
+      hasTransitionIn: { checked: true },
+      transitionsIn: { values: [fade(AnimationType.In, 1000, { delay: 300 })] },
+      hasTransitionLoop: { checked: true },
+      transitionsLoop: { values: [fade(AnimationType.Loop, 1000)] },
+    });
+    box.create();
+    box.markAsReady();
+    animations.seek(1200, 0);
+    expect(box.opacity).toBe(0);
+    animations.seek(1800, 0);
+    // 500 ms después del retraso: la entrada tiene prioridad sobre el bucle.
+    expect(box.opacity).toBeCloseTo(0.5);
+    animations.seek(2500, 0);
+    // Terminada la entrada vuelve a mandar el bucle.
+    expect(box.opacity).toBeCloseTo(0.5);
+  });
+
   it('las animaciones de movimiento quedan como datos y piden actualizar', () => {
     const animations = new RendererAnimationEngine();
     const box = new Box(createContext(createEngine(), animations), 'b', {

@@ -11,6 +11,8 @@ import {
   computeCamera2dFrustum,
   computeCanvasZoom,
   fitBoxZoom,
+  MaxCameraZoom,
+  MinCameraZoom,
   nextZoomIn,
   nextZoomOut,
   zoomAroundPoint,
@@ -464,6 +466,11 @@ export class RenderEngine {
 
   zoomOut(screen: Point2 | null = null): void {
     this._setZoom(nextZoomOut(this._camera.zoom), screen);
+  }
+
+  /** Zoom de la cámara 2D (1 = lienzo entero), centrado en `screen` o en el centro. */
+  setZoom(zoom: number, screen: Point2 | null = null): void {
+    this._setZoom(Math.min(MaxCameraZoom, Math.max(MinCameraZoom, zoom)), screen);
   }
 
   resetZoom(): void {

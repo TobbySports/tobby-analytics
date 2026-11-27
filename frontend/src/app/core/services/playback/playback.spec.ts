@@ -294,6 +294,36 @@ describe('Playback: ventanas y preferencias', () => {
     annotation.tearDown();
   });
 
+  it('segunda pantalla: el mismo reproductor en otra ventana sigue cualquier secuencia (también una diapositiva)', () => {
+    const hub = createChannelHub();
+    const main = new Playback(PlaybackIds.mainCoding, PlaybackKind.Coding, { channel: hub() });
+    const second = new Playback(PlaybackIds.mainCoding, PlaybackKind.Coding, { channel: hub() });
+    const annotation = new Playback(PlaybackIds.mainAnnotation, PlaybackKind.Annotation, { channel: hub() });
+    for (const p of [main, second, annotation]) p.setup(true);
+    main.setTimelineType(TimelineType.Slide);
+    main.setTimes('s1', TIMES);
+    const shown: number[] = [];
+    const sub = second.timeCodeState$.subscribe((s) => shown.push(s.timeCode.timeCount));
+    main.seekTime(2000);
+    expect([second.timelineId, second.time]).toEqual(['s1', 2000]);
+    // La pantalla de la otra ventana se entera del salto (el reloj del panel lo muestra).
+    expect(shown.at(-1)).toBe(2000);
+    sub.unsubscribe();
+    // Y al revés: los controles de la segunda pantalla mueven la principal.
+    second.play();
+    expect(main.isPlaying).toBe(true);
+    second.pause();
+    expect(main.isPlaying).toBe(false);
+    // Elemento anterior / siguiente desde la segunda pantalla: navega la principal.
+    const nav: string[] = [];
+    main.nextElement$.subscribe(() => nav.push('next'));
+    main.previousElement$.subscribe(() => nav.push('previous'));
+    second.nextElement();
+    second.previousElement();
+    expect(nav).toEqual(['next', 'previous']);
+    for (const p of [main, second, annotation]) p.tearDown();
+  });
+
   it('que reproductor atiende que timeline', () => {
     expect(shouldProcessSyncMessage(PlaybackKind.Annotation, TimelineType.Video)).toBe(true);
     expect(shouldProcessSyncMessage(PlaybackKind.Annotation, TimelineType.Coding)).toBe(false);

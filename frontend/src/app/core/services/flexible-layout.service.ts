@@ -30,6 +30,54 @@ export const DefaultLayout: LayoutState = {
   ],
 };
 
+export interface LayoutPreset {
+  name: string;
+  description: string;
+  layout: LayoutState;
+}
+
+const panel = (id: string, collapsed = false) => ({ id, collapsed });
+
+/**
+ * Nueve espacios de trabajo propios. Conservan la idea de Metrica de cambiar
+ * rápidamente de tarea, pero usan los módulos y los flujos reales de Tobby.
+ */
+export const LayoutPresets: readonly LayoutPreset[] = [
+  { name: 'Análisis', description: 'Reproductor, línea de tiempo y dibujos.', layout: DefaultLayout },
+  { name: 'Codificación', description: 'Panel de codificación grande y eventos al lado.', layout: { columns: [
+    { width: .7, panels: [panel('coding'), panel('timeline')] },
+    { width: .3, panels: [panel('events'), panel('organizer'), panel('player', true), panel('annotations', true), panel('inspector', true), panel('presets', true), panel('canvas-options', true), panel('export', true), panel('capture', true), panel('communication', true)] },
+  ] } },
+  { name: 'Vídeo y dibujos', description: 'Reproductor amplio con catálogo y propiedades.', layout: { columns: [
+    { width: .72, panels: [panel('player'), panel('timeline')] },
+    { width: .28, panels: [panel('annotations'), panel('inspector'), panel('presets'), panel('canvas-options'), panel('organizer', true), panel('coding', true), panel('events', true), panel('export', true), panel('capture', true), panel('communication', true)] },
+  ] } },
+  { name: 'Presentación', description: 'Reproductor protagonista y controles secundarios plegados.', layout: { columns: [
+    { width: 1, panels: [panel('player'), panel('timeline'), panel('annotations', true), panel('inspector', true), panel('presets', true), panel('canvas-options', true), panel('organizer', true), panel('coding', true), panel('events', true), panel('export', true), panel('capture', true), panel('communication', true)] },
+  ] } },
+  { name: 'Secuencia', description: 'Eventos y línea de tiempo para revisar una codificación.', layout: { columns: [
+    { width: .58, panels: [panel('timeline'), panel('events'), panel('coding', true)] },
+    { width: .42, panels: [panel('player'), panel('organizer'), panel('annotations', true), panel('inspector', true), panel('presets', true), panel('canvas-options', true), panel('export', true), panel('capture', true), panel('communication', true)] },
+  ] } },
+  { name: 'Live', description: 'Captura, codificación y comunicación en primer plano.', layout: { columns: [
+    { width: .65, panels: [panel('player'), panel('coding'), panel('timeline')] },
+    { width: .35, panels: [panel('capture'), panel('communication'), panel('events'), panel('organizer', true), panel('annotations', true), panel('inspector', true), panel('presets', true), panel('canvas-options', true), panel('export', true)] },
+  ] } },
+  { name: 'Exportación', description: 'Revisión y cola de exportación.', layout: { columns: [
+    { width: .62, panels: [panel('player'), panel('timeline'), panel('events', true)] },
+    { width: .38, panels: [panel('export'), panel('organizer'), panel('coding', true), panel('annotations', true), panel('inspector', true), panel('presets', true), panel('canvas-options', true), panel('capture', true), panel('communication', true)] },
+  ] } },
+  { name: 'Organización', description: 'Proyecto y eventos con previsualización.', layout: { columns: [
+    { width: .35, panels: [panel('organizer'), panel('events'), panel('coding', true)] },
+    { width: .65, panels: [panel('player'), panel('timeline'), panel('annotations', true), panel('inspector', true), panel('presets', true), panel('canvas-options', true), panel('export', true), panel('capture', true), panel('communication', true)] },
+  ] } },
+  { name: 'Revisión completa', description: 'Tres columnas para vídeo, datos y dibujos.', layout: { columns: [
+    { width: .5, panels: [panel('player'), panel('timeline')] },
+    { width: .25, panels: [panel('coding'), panel('events'), panel('organizer', true)] },
+    { width: .25, panels: [panel('annotations'), panel('inspector'), panel('presets'), panel('canvas-options', true), panel('export', true), panel('capture', true), panel('communication', true)] },
+  ] } },
+];
+
 /**
  * Paneles acoplables: en qué columna y orden va cada panel, el ancho de las
  * columnas y cuáles están plegados. Se guarda en las preferencias del
@@ -42,8 +90,11 @@ export class FlexibleLayoutService {
   private readonly _local = signal<LayoutState | null>(null);
   private readonly _panels = signal<readonly LayoutPanelDefinition[]>([]);
   private readonly _titles = signal<Readonly<Record<string, string>>>({});
+  private readonly _focusedPanelId = signal<string | null>(null);
 
   readonly panels = this._panels.asReadonly();
+  readonly focusedPanelId = this._focusedPanelId.asReadonly();
+  readonly presets = LayoutPresets;
   readonly layout = computed<LayoutState>(() => {
     const ids = this._panels().map((p) => p.id);
     return normalizeLayout(this._local() ?? this._saved()?.layout ?? null, ids, DefaultLayout);
@@ -87,6 +138,26 @@ export class FlexibleLayoutService {
 
   toggle(id: string): void {
     this._set(toggleCollapsed(this.layout(), id));
+  }
+
+  focus(id: string): void {
+    if (this._panels().some((panel) => panel.id === id)) this._focusedPanelId.set(id);
+  }
+
+  /** El equivalente a cerrar el módulo seleccionado: lo pliega sin destruir su estado. */
+  closeFocused(): void {
+    const id = this._focusedPanelId();
+    if (!id) return;
+    const current = this.layout().columns.flatMap((column) => column.panels).find((p) => p.id === id);
+    if (current && !current.collapsed) this.toggle(id);
+  }
+
+  applyPreset(index: number): void {
+    const preset = LayoutPresets[index];
+    if (!preset) throw new Error('Disposición desconocida');
+    const ids = this._panels().map((p) => p.id);
+    this._set(normalizeLayout(preset.layout, ids, DefaultLayout));
+    this._focusedPanelId.set(null);
   }
 
   /** Despliega el panel (si estaba plegado) y lo lleva a la vista. */

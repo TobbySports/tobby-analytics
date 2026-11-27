@@ -21,7 +21,7 @@ import { ShapePlanarRenderer } from './shapes/shape.renderers';
 import { ClipDescriptionRenderer } from './text/clip-description.renderer';
 import { getFontUrl, loadSystemFonts, needsSystemFonts, setSystemFontLoader, TextMeshLike } from './text/text-mesh';
 import { TextRenderer, TextSizeFactor, toMaxWidth } from './text/text.renderer';
-import { formatTimer, parseTextVariables, replaceTextVariables, TextVariableType } from './text/text-variables';
+import { formatTimer, parseTextVariables, replaceTextVariables, TextVariableExamples, TextVariableType } from './text/text-variables';
 
 /** Texto simulado: alto = lineas x tamano, `sync` responde enseguida. */
 function createFakeText(): TextMeshLike {
@@ -84,6 +84,18 @@ describe('variables de texto', () => {
     expect(vars[1]).toMatchObject({ unit: DistanceType.Meters, trackId: '1', toTrackId: '2', decimals: 0, useDefault: true });
     expect(vars[2]).toMatchObject({ countdown: true, decimals: 1, startOffsetSeconds: 330 });
     expect(vars[3]).toMatchObject({ unit: DistanceType.Yards, dimension: 'width', team: 'away', decimals: 1 });
+  });
+
+  it('el catálogo inserta las nueve variables con los valores por defecto de la referencia', () => {
+    const examples = [
+      TextVariableExamples.name('7'), TextVariableExamples.speed('7'), TextVariableExamples.distance('1', '2'),
+      TextVariableExamples.distanceCovered('7'), TextVariableExamples.timer, TextVariableExamples.countdown,
+      TextVariableExamples.homeWidth, TextVariableExamples.homeLength, TextVariableExamples.awayWidth,
+      TextVariableExamples.awayLength, TextVariableExamples.title, TextVariableExamples.notes, TextVariableExamples.tags,
+    ];
+    expect(examples.every((value) => parseTextVariables(value).length === 1)).toBe(true);
+    expect(TextVariableExamples.distance('1', '2')).toBe('%distance.default-m.track-1.track-2.0%');
+    expect(new Set(examples.flatMap((value) => parseTextVariables(value).map((v) => v.type)))).toEqual(new Set(Object.values(TextVariableType)));
   });
 
   it('temporizador, cuenta regresiva y datos del clip', () => {

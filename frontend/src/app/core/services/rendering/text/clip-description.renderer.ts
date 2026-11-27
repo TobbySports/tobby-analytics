@@ -147,6 +147,8 @@ export class ClipDescriptionRenderer extends BaseObjectRenderer {
       // Alineado arriba a la izquierda: se apilan uno debajo del otro.
       renderer.textMesh.anchorX = 'left';
       renderer.textMesh.anchorY = 'top';
+      // Se rearma ya: si no, en un lienzo quieto (diapositiva, tablero) queda armado centrado hasta el próximo redibujo.
+      renderer.applyStyle();
       this._subscriptions.add(renderer.synced$.subscribe(() => this._layout()));
       this._textRenderers.set(part, renderer);
     }

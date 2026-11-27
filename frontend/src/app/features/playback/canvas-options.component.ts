@@ -5,6 +5,7 @@ import { DrawingSessionService } from '../../core/services/rendering/drawing-ses
 import type { ChromaKeyColor } from '../../core/services/rendering/effects/chroma-key.renderer';
 import { ShowcaseService } from '../../core/services/showcase.service';
 import { NumberFieldComponent, type EditEvent } from '../../core/components/controls';
+import { LayoutPosition } from '../../core/models/showcase.model';
 
 const toHex = (c: ChromaKeyColor) => `#${[c.r, c.g, c.b].map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('')}`;
 
@@ -20,6 +21,8 @@ const toHex = (c: ChromaKeyColor) => `#${[c.r, c.g, c.b].map((v) => Math.round(M
         <label><input type="checkbox" [checked]="canvas.showClipDescription()" (change)="canvas.toggleClipDescription()"> Descripción del clip (título, notas y etiquetas)</label>
         <label><input type="checkbox" [checked]="canvas.showCodingEventDescription()" (change)="canvas.toggleCodingEventDescription()"> Nombre del evento codificado</label>
         <label><input type="checkbox" [checked]="canvas.isAllHardwareAccelerationEnabled()" (change)="canvas.setAllHardwareAcceleration($any($event.target).checked)"> Aceleración por hardware (se aplica al abrir otra secuencia)</label>
+        <label><input type="checkbox" [checked]="canvas.isAllDirectGpuRenderingEnabled()" (change)="canvas.setAllDirectGpuRendering($any($event.target).checked)"> Renderizado directo en GPU (se aplica al abrir otra secuencia)</label>
+        <output>Estado: {{ canvas.isAllHardwareAccelerationEnabled() ? 'aceleración activa' : 'aceleración parcial o desactivada' }} · {{ canvas.isAllDirectGpuRenderingEnabled() ? 'GPU directa activa' : 'GPU directa parcial o desactivada' }}</output>
         <label>Distancias
           <select [value]="canvas.distanceUnit()" (change)="canvas.setDistanceUnit($any($event.target).value)">
             <option [value]="distance.Meters">metros</option><option [value]="distance.Yards">yardas</option>
@@ -48,9 +51,18 @@ const toHex = (c: ChromaKeyColor) => `#${[c.r, c.g, c.b].map((v) => Math.round(M
       </fieldset>
       <fieldset>
         <legend>Presentación</legend>
+        <label>Visualizar controles
+          <select [value]="showcase.layoutPosition()" (change)="showcase.setLayoutPosition($any($event.target).value)">
+            <option [value]="layout.Left">Izquierda</option><option [value]="layout.Right">Derecha</option>
+            <option [value]="layout.Both">Ambos</option><option [value]="layout.Hidden">Ninguno</option>
+          </select>
+        </label>
+        <label><input type="checkbox" [checked]="showcase.touchMode()" (change)="showcase.setTouchMode($any($event.target).checked)"> Modo táctil</label>
         <label><input type="checkbox" [checked]="showcase.autoPlayMedias()" (change)="showcase.setAutoPlayMedias($any($event.target).checked)"> Reproducir al entrar</label>
-        <label><input type="checkbox" [checked]="showcase.autoClearAnnotations()" (change)="showcase.setAutoClearAnnotations($any($event.target).checked)"> Borrar lo dibujado al salir</label>
-        <label><input type="checkbox" [checked]="showcase.touchMode()" (change)="showcase.setTouchMode($any($event.target).checked)"> Botones grandes (pantalla táctil)</label>
+        <label><input type="checkbox" [checked]="showcase.autoAdvance()" (change)="showcase.setAutoAdvance($any($event.target).checked)"> Auto-avanzar al siguiente elemento</label>
+        <label><input type="checkbox" [checked]="showcase.autoPlayPauses()" (change)="showcase.setAutoPlayPauses($any($event.target).checked)"> Reanudar después de pausas</label>
+        <label><input type="checkbox" [checked]="showcase.showPlayerTracks()" (change)="showcase.setShowPlayerTracks($any($event.target).checked)"> Mostrar tracks de jugadores</label>
+        <label><input type="checkbox" [checked]="showcase.autoClearAnnotations()" (change)="showcase.setAutoClearAnnotations($any($event.target).checked)"> Borrar visualizaciones al reproducir</label>
       </fieldset>
       @if (error()) { <p role="alert">{{ error() }}</p> }
     </section>
@@ -71,6 +83,7 @@ export class CanvasOptionsComponent {
   protected readonly showcase = inject(ShowcaseService);
   protected readonly distance = DistanceType;
   protected readonly speed = SpeedType;
+  protected readonly layout = LayoutPosition;
   protected readonly error = signal('');
   protected readonly hex = toHex;
   /** Colores al empezar el gesto. */

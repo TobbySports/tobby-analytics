@@ -825,6 +825,264 @@ export const ElementSettingsData: Readonly<Record<string, readonly SettingsTab[]
    ]
   }
  ],
+ "Slide": [
+  {
+   "type": "Components",
+   "label": "Componentes",
+   "groups": [
+    {
+     "id": "slide",
+     "label": "Diapositiva",
+     "hideMenu": true,
+     "components": [
+      {
+       "id": "color",
+       "label": "Color",
+       "type": "Color",
+       "hideMenu": true,
+       "values": {
+        "color": "#000000",
+        "disableAlpha": true
+       }
+      }
+     ],
+     "type": "Group"
+    }
+   ]
+  }
+ ],
+ "TacticalBoard": [
+  {
+   "type": "Components",
+   "label": "Componentes",
+   "groups": [
+    {
+     "id": "field",
+     "label": "Fondo",
+     "hideMenu": true,
+     "components": [
+      {
+       "id": "backgroundColor",
+       "label": "Color de Fondo",
+       "type": "Color",
+       "values": {
+        "color": "#000000",
+        "disableAlpha": true
+       }
+      },
+      {
+       "id": "fieldColor",
+       "label": "Color de Campo",
+       "type": "Color",
+       "values": {
+        "color": "#00ff00"
+       }
+      },
+      {
+       "id": "fieldLineColor",
+       "label": "Color de Línea",
+       "type": "Color",
+       "values": {
+        "color": "#ffffff"
+       }
+      },
+      {
+       "id": "fieldPadding",
+       "label": "Margen de Campo",
+       "type": "Slider",
+       "values": {
+        "unit": "NoUnit",
+        "min": 0,
+        "max": 0.1,
+        "step": 0.001,
+        "decimals": 3
+       }
+      }
+     ],
+     "type": "Group"
+    },
+    {
+     "id": "isVisible",
+     "showCheckbox": true,
+     "checked": true,
+     "checkboxBorderColor": "#171717",
+     "fillValues": {
+      "rule": "fillValuesComponentGroupBox"
+     },
+     "label": "Cámara 3D",
+     "components": [
+      {
+       "id": "camera3d.position.x",
+       "label": "Posición X",
+       "type": "Slider",
+       "values": {
+        "unit": "NoUnit",
+        "min": 0,
+        "max": 1,
+        "step": 0.001,
+        "decimals": 3
+       }
+      },
+      {
+       "id": "camera3d.position.y",
+       "label": "Posición Y",
+       "type": "Slider",
+       "values": {
+        "unit": "NoUnit",
+        "min": -0.5,
+        "max": 1,
+        "step": 0.001,
+        "decimals": 3
+       }
+      },
+      {
+       "id": "camera3d.position.z",
+       "label": "Posición Z",
+       "type": "Slider",
+       "values": {
+        "unit": "NoUnit",
+        "min": 0.01,
+        "max": 1,
+        "step": 0.001,
+        "decimals": 3
+       }
+      },
+      {
+       "id": "camera3d.lookAt.x",
+       "label": "Mira a X",
+       "type": "Slider",
+       "values": {
+        "unit": "NoUnit",
+        "min": 0,
+        "max": 1,
+        "step": 0.001,
+        "decimals": 3
+       }
+      },
+      {
+       "id": "camera3d.lookAt.y",
+       "label": "Mira a Y",
+       "type": "Slider",
+       "values": {
+        "unit": "NoUnit",
+        "min": -0.5,
+        "max": 1,
+        "step": 0.001,
+        "decimals": 3
+       }
+      },
+      {
+       "id": "camera3d.lookAt.z",
+       "label": "Mira a Z",
+       "type": "Slider",
+       "values": {
+        "unit": "NoUnit",
+        "min": -1,
+        "max": 1,
+        "step": 0.001,
+        "decimals": 3
+       }
+      },
+      {
+       "id": "camera3d.fov",
+       "label": "Campo de Visión",
+       "type": "Slider",
+       "values": {
+        "unit": "NoUnit",
+        "min": 10,
+        "max": 100,
+        "step": 0.1,
+        "decimals": 1
+       }
+      }
+     ],
+     "type": "Group"
+    }
+   ]
+  },
+  {
+   "type": "Effects",
+   "label": "Efectos",
+   "groups": [
+    {
+     "textColor": "#0C1221",
+     "backgroundColor": "#EEEEEE",
+     "checkboxBorderColor": "#171717",
+     "id": "hasTransitionIn",
+     "label": "Transiciones de Entrada",
+     "showCheckbox": true,
+     "components": [
+      {
+       "id": "transitionsIn",
+       "label": "Añadir Transición...",
+       "type": "List",
+       "values": {
+        "component": {
+         "id": "transitionsIn.values",
+         "label": "Transiciones de Entrada",
+         "type": "Custom",
+         "component": "EffectTransitionComponent",
+         "values": {
+          "type": "in"
+         }
+        },
+        "values": [],
+        "serviceType": "AnnotationTransition"
+       },
+       "menu": [
+        {
+         "id": "remove-transition",
+         "label": "Eliminar"
+        }
+       ],
+       "onClickMenu": {
+        "rule": "onClickMenuTransition"
+       }
+      }
+     ],
+     "type": "Group"
+    },
+    {
+     "textColor": "#0C1221",
+     "backgroundColor": "#EEEEEE",
+     "checkboxBorderColor": "#171717",
+     "id": "hasTransitionOut",
+     "label": "Transiciones de Salida",
+     "showCheckbox": true,
+     "components": [
+      {
+       "id": "transitionsOut",
+       "label": "Añadir Transición...",
+       "type": "List",
+       "values": {
+        "component": {
+         "id": "transitionsOut.values",
+         "label": "Transiciones de Salida",
+         "type": "Custom",
+         "component": "EffectTransitionComponent",
+         "values": {
+          "type": "out"
+         }
+        },
+        "values": [],
+        "serviceType": "AnnotationTransition"
+       },
+       "menu": [
+        {
+         "id": "remove-transition",
+         "label": "Eliminar"
+        }
+       ],
+       "onClickMenu": {
+        "rule": "onClickMenuTransition"
+       }
+      }
+     ],
+     "type": "Group"
+    }
+   ]
+  }
+ ],
  "ShapePlanar": [
   {
    "type": "Edit",

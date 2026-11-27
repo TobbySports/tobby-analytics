@@ -1,4 +1,6 @@
-import { Injectable, computed, inject } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { UndoRedoService } from './undo-redo.service';
+import { getUndoRedoId } from '../utils/undo-redo.utils';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { of, switchMap } from 'rxjs';
 import { DistanceType, SpeedType } from '../models/units.model';
@@ -27,7 +29,27 @@ export class CanvasService {
   readonly showCodingEventDescription = computed(() => this._app()?.showCodingEventDescription ?? false);
   readonly distanceUnit = computed(() => this._app()?.distanceUnit ?? DistanceType.Meters);
   readonly speedUnit = computed(() => this._app()?.speedUnit ?? SpeedType.Kmh);
-  readonly clipDescriptionSettings = computed<ClipDescriptionSettings | null>(() => this._clip() ?? null);
+  private readonly _history = inject(UndoRedoService);
+  /** Ajustes que se están probando en la ventana (todavía sin guardar). */
+  private readonly _clipPreview = signal<ClipDescriptionSettings | null>(null);
+  /** La ventana «Ajustes de Descripción del Clip» está abierta (el video muestra la descripción para verla). */
+  readonly editingClipDescription = signal(false);
+  readonly clipDescriptionSettings = computed<ClipDescriptionSettings | null>(() => this._clipPreview() ?? this._clip() ?? null);
+
+  /** Como la referencia: muestra un cambio sin guardarlo (`null` vuelve a lo guardado). */
+  previewClipDescription(settings: ClipDescriptionSettings | null): void {
+    this._clipPreview.set(settings);
+  }
+
+  /** Guarda los ajustes de la descripción del clip, con deshacer (como la referencia). */
+  updateClipDescription(settings: ClipDescriptionSettings): void {
+    const previous = this._clip();
+    this._clipPreview.set(null);
+    if (!previous || JSON.stringify(previous) === JSON.stringify(settings)) return;
+    const apply = (value: ClipDescriptionSettings) => this._storage.clipDescription.update(structuredClone(value));
+    apply(settings);
+    this._history.add({ groupId: getUndoRedoId('clip-description-settings-update'), undo: () => apply(previous), redo: () => apply(settings) });
+  }
 
   isHardwareAccelerationEnabled(kind: CanvasPlaybackKind): boolean {
     const app = this._app() as (AppSettings & Record<string, unknown>) | null;
@@ -56,6 +78,28 @@ export class CanvasService {
 
   setAllHardwareAcceleration(enabled: boolean): void {
     for (const kind of CanvasPlaybackKinds) this.setHardwareAcceleration(kind, enabled);
+  }
+
+  /**
+   * Como la referencia: con el renderizado directo en GPU el cuadro del video
+   * pasa a WebGL sin salir de la GPU; sin él, se copia antes por la CPU
+   * (más lento, pero evita fallas de algunos controladores). Se aplica al abrir otra secuencia.
+   */
+  isDirectGpuRenderingEnabled(kind: CanvasPlaybackKind): boolean {
+    const app = this._app() as (AppSettings & Record<string, unknown>) | null;
+    return (app?.[`isMain${kind}PlaybackDirectGpuRenderingEnabled`] as boolean | undefined) ?? true;
+  }
+
+  isAllDirectGpuRenderingEnabled(): boolean {
+    return CanvasPlaybackKinds.every((kind) => this.isDirectGpuRenderingEnabled(kind));
+  }
+
+  setDirectGpuRendering(kind: CanvasPlaybackKind, enabled: boolean): void {
+    this._app$()?.setPlaybackDirectGpuRenderingEnabled(kind, enabled);
+  }
+
+  setAllDirectGpuRendering(enabled: boolean): void {
+    for (const kind of CanvasPlaybackKinds) this.setDirectGpuRendering(kind, enabled);
   }
 
   setDistanceUnit(unit: DistanceType): void {

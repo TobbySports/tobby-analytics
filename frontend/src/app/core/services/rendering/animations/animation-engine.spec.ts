@@ -1,8 +1,26 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import gsap from 'gsap';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDisposableAnimation, createLoopAnimation } from '../../../factories/rendering/animation.factory';
-import { runAnimation } from './animation-engine';
+import { runAnimation as startAnimation, type RunningAnimation } from './animation-engine';
 
-describe('runAnimation', () => {
+/** Animaciones creadas en la prueba, para borrarlas al terminar y que no sigan corriendo en otras. */
+const started: RunningAnimation[] = [];
+const runAnimation: typeof startAnimation = (recipe) => {
+  const running = startAnimation(recipe);
+  started.push(running);
+  return running;
+};
+
+// Con el equipo muy cargado (p. ej. compilando Rust a la vez) la primera prueba llegó a 10 s solo por cargar GSAP.
+describe('runAnimation', { timeout: 30_000 }, () => {
+  // Las pruebas mueven la animación con seek(): el reloj real de GSAP queda en pausa para que
+  // ningún cuadro se cuele entre un seek y su comprobación cuando el equipo va cargado.
+  beforeEach(() => gsap.globalTimeline.pause());
+  afterEach(() => {
+    started.splice(0).forEach((running) => running.kill());
+    gsap.globalTimeline.resume();
+  });
+
   it('interpola de 0 a 100 de forma lineal con un valor simple (to)', () => {
     const valores: number[] = [];
     const recipe = createDisposableAnimation('test', 100, 1000, (v) => valores.push(v));

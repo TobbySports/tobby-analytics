@@ -84,6 +84,8 @@ export interface PlaybackCanvasOptions {
   gpuRendererFactory?: GpuRendererFactory;
   /** URL de un archivo del disco (habilitado por Rust); sin esto no se cargan imagenes. */
   resolveFileUrl?(path: string): Promise<string | null>;
+  /** Como la referencia: el video pasa directo a la GPU (por defecto) o copiado por la CPU. */
+  directGpuRendering?: boolean;
   /** Unidades de velocidad y distancia elegidas en los ajustes. */
   getUnits?: RenderingContext['getUnits'];
 }
@@ -222,7 +224,10 @@ export class PlaybackCanvasController {
       if (previous !== item) {
         if (previous) this._drawing.updateRenderer(item._id, item.innerType, previous.options as BaseRendererOptions, item.options as BaseRendererOptions);
         else {
-          this._drawing.addRenderer(item._id, item.innerType, item.options as BaseRendererOptions);
+          // Lo guardado se dibuja como guardado aunque sus opciones no lo digan (ej. fondos de diapositiva
+          // creados antes): si no, el motor lo pone encima de los dibujos, como a lo automático.
+          const options = (item.options?.['dataStorageType'] ? item.options : { ...item.options, dataStorageType: item.storageType ?? null }) as BaseRendererOptions;
+          this._drawing.addRenderer(item._id, item.innerType, options);
           this._drawing.markAsReady(item._id, item.innerType);
         }
         this._annotations.set(item._id, item);
@@ -789,6 +794,7 @@ export class PlaybackCanvasController {
   private _createVideoRenderer(media: TimelineMedia): VideoRenderer {
     const options = createVideoOptions({}, { id: media.id, timelineId: media.timelineId, workspaceId: media.workspaceId, width: media.video.width || 16, height: media.video.height || 9 }, `video|${media.id}`, 'db');
     const renderer = new VideoRenderer(this._context, `video|${media.id}`, options);
+    renderer.setDirectGpuRendering(this._options.directGpuRendering ?? true);
     renderer.create();
     renderer.markAsReady();
     return renderer;

@@ -21,6 +21,8 @@ export interface MediaElementSyncOptions {
   maxDrift?: number;
   /** Pausas de la secuencia: ahí el video queda quieto y después se corre. */
   pauses?: () => readonly SequencePause[];
+  /** Siempre sin sonido (la segunda pantalla: el sonido sale de la ventana principal). */
+  alwaysMuted?: boolean;
 }
 
 /** Rango de velocidades que los navegadores reproducen bien. */
@@ -56,9 +58,10 @@ export class MediaElementSync {
     this._maxDrift = options.maxDrift ?? DefaultMaxDrift;
     this._pauses = options.pauses ?? (() => []);
     this._element.addEventListener('seeked', this._onSeeked);
-    this._element.muted = _playback.mute;
+    const alwaysMuted = options.alwaysMuted ?? false;
+    this._element.muted = alwaysMuted || _playback.mute;
     this._seekElement(_playback.time);
-    this._subscriptions.add(_playback.mute$.subscribe((mute) => (this._element.muted = mute)));
+    this._subscriptions.add(_playback.mute$.subscribe((mute) => (this._element.muted = alwaysMuted || mute)));
     this._subscriptions.add(_playback.speed$.subscribe(() => this._applyPlayState()));
     this._subscriptions.add(_playback.play$.subscribe(() => this._applyPlayState()));
     this._subscriptions.add(

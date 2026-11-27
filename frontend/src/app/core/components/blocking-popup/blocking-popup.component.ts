@@ -21,12 +21,23 @@ export interface BlockingProgressData {
 export interface RenamePopupData {
   title?: Translation;
   name: string;
+  /** Texto del botón que confirma (por defecto «Renombrar»; «Crear» al crear algo nuevo). */
+  action?: string;
 }
 
 /** Datos de «Ajustes de guardar clip» (`ComponentPopupType.SaveClipSettings`), en ms; devuelve `('ok', { preTime, postTime })`. */
 export interface SaveClipSettingsPopupData {
   preTime: number;
   postTime: number;
+}
+
+/** Datos de «Ajustes de compartir clips» (`ComponentPopupType.SharingSettings`); devuelve `('ok', los mismos campos)`. */
+export interface SharingSettingsPopupData {
+  /** 'video' o 'video-annotations'. */
+  layers: string;
+  /** 'highest' … 'lowest'. */
+  quality: string;
+  hasAudio: boolean;
 }
 
 /** Contenido de las ventanas personalizadas (icono, título subrayado, descripciones con formato). */
@@ -88,7 +99,32 @@ interface CustomContent extends ActionPopupContent {
                 <input aria-label="Nombre nuevo" data-default [value]="renameData()?.name ?? ''" (input)="renameValue.set($any($event.target).value)">
                 <div class="buttons">
                   <button type="button" (click)="p.dismiss()">Cancelar</button>
-                  <button type="submit" class="primary" [disabled]="!renameValue().trim()">Renombrar</button>
+                  <button type="submit" class="primary" [disabled]="!renameValue().trim()">{{ renameData()?.action || 'Renombrar' }}</button>
+                </div>
+              </form>
+            }
+            @case ('sharing-settings') {
+              <h2 id="blocking-title">Ajustes de compartir clips</h2>
+              <form id="blocking-body" class="clip-settings" (submit)="$event.preventDefault(); p.dismiss('ok', sharing())">
+                <label>Qué se comparte
+                  <select data-default aria-label="Qué se comparte" [value]="sharing().layers" (change)="patchSharing({ layers: $any($event.target).value })">
+                    <option value="video-annotations">Vídeo con dibujos</option>
+                    <option value="video">Solo vídeo</option>
+                  </select>
+                </label>
+                <label>Calidad
+                  <select aria-label="Calidad" [value]="sharing().quality" (change)="patchSharing({ quality: $any($event.target).value })">
+                    <option value="highest">Máxima</option>
+                    <option value="high">Alta</option>
+                    <option value="medium">Media</option>
+                    <option value="low">Baja</option>
+                    <option value="lowest">Mínima</option>
+                  </select>
+                </label>
+                <label class="check"><input type="checkbox" aria-label="Incluir audio" [checked]="sharing().hasAudio" (change)="patchSharing({ hasAudio: $any($event.target).checked })"> Incluir audio</label>
+                <div class="buttons">
+                  <button type="button" (click)="p.dismiss()">Cancelar</button>
+                  <button type="submit" class="primary">Aceptar</button>
                 </div>
               </form>
             }
@@ -127,6 +163,8 @@ interface CustomContent extends ActionPopupContent {
     .percent { font-variant-numeric: tabular-nums; }
     input { margin: 0; width: 100%; box-sizing: border-box; }
     .clip-settings label { display: block; margin: .4rem 0; }
+    .clip-settings select { display: block; width: 100%; margin: 0; }
+    .clip-settings .check input { width: auto; margin-right: .4rem; }
     .spinner { display: block; width: 2rem; height: 2rem; margin: .75rem auto; border: 3px solid #cbd4d7; border-top-color: #164c44; border-radius: 50%; animation: spin .9s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
@@ -145,6 +183,8 @@ export class BlockingPopupComponent {
   protected readonly customType = BlockingPopupType.Custom;
   protected readonly renameValue = signal('');
   protected readonly progress = signal(0);
+  protected readonly sharing = signal<SharingSettingsPopupData>({ layers: 'video-annotations', quality: 'medium', hasAudio: false });
+  protected patchSharing(change: Partial<SharingSettingsPopupData>): void { this.sharing.update((value) => ({ ...value, ...change })); }
   protected readonly clipPre = signal(0);
   protected readonly clipPost = signal(0);
   protected readonly clipSettingsValid = computed(() => [this.clipPre(), this.clipPost()].every((v) => Number.isFinite(v) && v >= 0));
@@ -152,13 +192,14 @@ export class BlockingPopupComponent {
   private _shown: BlockingPopupData | null = null;
   private _progressSubscription: Subscription | null = null;
 
-  protected readonly kind = computed<'action' | 'progress' | 'rename' | 'clip-settings' | null>(() => {
+  protected readonly kind = computed<'action' | 'progress' | 'rename' | 'clip-settings' | 'sharing-settings' | null>(() => {
     const p = this.popup();
     if (!p) return null;
     if (p.type !== BlockingPopupType.Component) return 'action';
     if (p.innerType === ComponentPopupType.BlockingProgress) return 'progress';
     if (p.innerType === ComponentPopupType.Rename) return 'rename';
     if (p.innerType === ComponentPopupType.SaveClipSettings) return 'clip-settings';
+    if (p.innerType === ComponentPopupType.SharingSettings) return 'sharing-settings';
     return null;
   });
   protected readonly content = computed(() => (this.kind() === 'action' ? (this.popup()!.content as CustomContent) : null));
@@ -204,6 +245,7 @@ export class BlockingPopupComponent {
         this._progressSubscription = progress$.subscribe({ next: (v) => this.progress.set(Math.min(1, Math.max(0, v))), complete: () => popup.dismiss() });
       }
       this.renameValue.set(this.renameData()?.name ?? '');
+      if (this.kind() === 'sharing-settings') this.sharing.set({ ...(popup.data as SharingSettingsPopupData) });
       if (this.kind() === 'clip-settings') {
         const data = popup.data as SaveClipSettingsPopupData;
         this.clipPre.set(data.preTime / 1000);
@@ -260,7 +302,7 @@ export class BlockingPopupComponent {
     if (event.key !== 'Tab') return;
     const dialog = this._dialog()?.nativeElement;
     if (!dialog) return;
-    const items = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')];
+    const items = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled])')];
     if (!items.length) return;
     const first = items[0];
     const last = items[items.length - 1];

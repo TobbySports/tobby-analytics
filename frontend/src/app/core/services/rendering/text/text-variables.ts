@@ -59,7 +59,7 @@ export interface TextVariable {
 export const TextVariableExamples = {
   name: (trackId: string | null = null) => `%name${trackId !== null ? `.track-${trackId}` : ''}%`,
   speed: (trackId: string | null = null) => `%speed.default-kmh${trackId !== null ? `.track-${trackId}` : ''}.1%`,
-  distance: (from: string | null = null, to: string | null = null) => `%distance.default-m${from !== null && to !== null ? `.track-${from}.track-${to}` : ''}.1%`,
+  distance: (from: string | null = null, to: string | null = null) => `%distance.default-m${from !== null && to !== null ? `.track-${from}.track-${to}` : ''}.0%`,
   distanceCovered: (trackId: string | null = null) => `%distance-covered.default-m${trackId !== null ? `.track-${trackId}` : ''}.0%`,
   timer: '%timer%',
   countdown: '%countdown%',
