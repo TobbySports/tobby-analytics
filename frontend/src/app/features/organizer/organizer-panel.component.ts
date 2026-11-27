@@ -1,3 +1,6 @@
+import { NotificationType } from '../../core/components/notifications-center/notification-center.model';
+import { NotificationsCenterService } from '../../core/services/notifications-center.service';
+import { SecondScreenService } from '../../core/services/second-screen/second-screen.service';
 import { Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, viewChildren } from '@angular/core';
 import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { invoke } from '@tauri-apps/api/core';
@@ -16,8 +19,11 @@ import { GeneralShortcutAction, TableShortcutAction, TimelineShortcutAction, Wor
 import { BlockingPopupService } from '../../core/services/blocking-popup.service';
 import { ContextMenuSeparator, ContextMenuService, type ContextMenuElement } from '../../core/services/context-menu.service';
 import type { WorkspaceDatabases } from '../../core/services/database/workspace-databases';
+import type { ContainerDocument } from '../../core/services/database/container-database';
+import type { TimelineDocument } from '../../core/services/database/timeline-database';
 import { isSourceTimeline, VideoConversionService } from '../../core/services/export/video-conversion.service';
 import { ExportVideoService } from '../../core/services/export/export-video.service';
+import { ExportContainerService } from '../../core/services/export/export-container.service';
 import { ShowcaseService } from '../../core/services/showcase.service';
 import { FlexibleLayoutService } from '../../core/services/flexible-layout.service';
 import { LocalStorageService } from '../../core/services/local-storage/local-storage.service';
@@ -29,6 +35,7 @@ import { getAncestors, findAllDescendants } from '../../core/utils/organizer/org
 import { hasError, hasWarning, isContainerElement, isDisabled, isTimelineElement, isVisible, type OrganizerElement } from '../../core/utils/organizer/organizer-item.utils';
 import { resolveNestedMove } from '../../core/utils/tree.utils';
 import { getAbsolutePath } from '../../core/utils/workspace.utils';
+import { parseCssColor } from '../../core/utils/color.utils';
 
 /** Una fila del organizador: el elemento más lo que se calcula para mostrarlo. */
 export interface OrganizerRow {
@@ -83,6 +90,12 @@ export function organizerNothingToShow(rows: readonly Pick<OrganizerRow, 'visibl
 /** Etiquetas escritas en la celda: separadas por comas, sin vacías. */
 export function parseTagsText(text: string): string[] {
   return text.split(',').map((tag) => tag.trim()).filter(Boolean);
+}
+
+/** Une el color del selector nativo con su opacidad en un CSS hexadecimal portable. */
+export function organizerColorWithOpacity(color: string, opacity: number): string {
+  const alpha = Math.max(0, Math.min(100, Math.round(opacity)));
+  return `${color.slice(0, 7)}${Math.round(alpha / 100 * 255).toString(16).padStart(2, '0')}`;
 }
 
 const ComponentId = 'organizer-panel';
@@ -181,7 +194,14 @@ const Colors: readonly { color: string; label: string }[] = [
             (click)="$event.stopPropagation(); setVisible([$any(row).element], !row.visible)">{{ row.visible ? '👁' : '◌' }}</button>
         </ng-template>
       </app-table>
-      <input #colorInput class="color-input" type="color" tabindex="-1" aria-hidden="true" (change)="onColorPicked($any($event.target).value)">
+      @if (colorEditor(); as editor) {
+        <div class="color-editor" role="dialog" aria-label="Color del elemento" [style.left.px]="editor.x" [style.top.px]="editor.y" (pointerdown)="$event.stopPropagation()">
+          <label>Color <input type="color" [value]="editor.color" (input)="setDraftColor($any($event.target).value)"></label>
+          <label>Opacidad <input type="range" min="0" max="100" step="1" [value]="editor.opacity" (input)="setDraftOpacity(+$any($event.target).value)"></label>
+          <output>{{ editor.opacity }} %</output>
+          <div class="color-actions"><button type="button" (click)="cancelColor()">Cancelar</button><button type="button" (click)="applyColor()">Aplicar</button></div>
+        </div>
+      }
       @if (error()) { <p role="alert" class="error">{{ error() }}</p> }
     </section>
   `,
@@ -208,7 +228,11 @@ const Colors: readonly { color: string; label: string }[] = [
     .kind.error, .kind.warning { cursor: pointer; }
     .swatch { width: .8rem; height: .8rem; min-width: 0; padding: 0; border-radius: 50%; border: 1px solid #8a8f98; cursor: pointer; }
     .eye { padding: 0 .2rem; background: none; border: none; cursor: pointer; }
-    .color-input { position: fixed; left: -100px; width: 1px; height: 1px; opacity: 0; }
+    .color-editor { position: fixed; z-index: 1000; width: 13rem; padding: .65rem; display: grid; gap: .45rem; color: #e5edf7; background: #111a2b; border: 1px solid #4f6079; border-radius: .35rem; box-shadow: 0 .5rem 1.5rem #0008; }
+    .color-editor label { display: grid; grid-template-columns: 4.5rem 1fr; align-items: center; gap: .4rem; }
+    .color-editor input[type="color"] { width: 100%; min-height: 2rem; }
+    .color-editor output { text-align: right; font-variant-numeric: tabular-nums; }
+    .color-actions { display: flex; justify-content: flex-end; gap: .4rem; }
     .error { color: #b42318; margin: 0; }
   `,
 })
@@ -221,8 +245,13 @@ export class OrganizerPanelComponent {
   /** Cerrar la secuencia abierta. */
   readonly closeTimeline = output<void>();
   /** Pedidos al resto de la app (proyecto, importar video en una carpeta). */
-  readonly newWorkspace = output<void>();
-  readonly openWorkspace = output<void>();
+  /** Nuevo / abrir proyecto: `true` en una pestaña nueva (como la referencia). */
+  readonly newWorkspace = output<boolean>();
+  readonly openWorkspace = output<boolean>();
+  readonly closeWorkspace = output<void>();
+  readonly closeTab = output<void>();
+  /** Pestañas de proyecto abiertas («Cerrar pestaña» sólo con más de una). */
+  readonly tabCount = input(1);
   readonly importVideo = output<string | null>();
 
   private readonly organizer = inject(OrganizerService);
@@ -234,7 +263,10 @@ export class OrganizerPanelComponent {
   private readonly shortcuts = inject(ShortcutService);
   private readonly statusBar = inject(StatusBarService);
   private readonly exports = inject(ExportVideoService);
+  private readonly containerExports = inject(ExportContainerService);
   private readonly showcase = inject(ShowcaseService);
+  protected readonly secondScreens = inject(SecondScreenService);
+  private readonly notifications = inject(NotificationsCenterService);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly nameEditors = viewChildren(InlineTextEditComponent);
   private readonly nameEditorHosts = viewChildren(InlineTextEditComponent, { read: ElementRef });
@@ -253,6 +285,7 @@ export class OrganizerPanelComponent {
   private renderedIds: readonly string[] = [];
   protected readonly error = signal('');
   private colorTarget: OrganizerElement | null = null;
+  protected readonly colorEditor = signal<{ color: string; opacity: number; x: number; y: number } | null>(null);
   private pathMessageId: string | null = null;
 
   private readonly workspaceId$ = toObservable(computed(() => this.workspace()?.id ?? null));
@@ -399,7 +432,9 @@ export class OrganizerPanelComponent {
       { shortcut: WorkspaceShortcutAction.DuplicateIntoNewContainer, handler: when(() => this.duplicateIntoNewFolder(chosen())) },
       { shortcut: WorkspaceShortcutAction.ImportVideoFileAsClip, handler: when(() => this.importVideo.emit(this.target())) },
       { shortcut: WorkspaceShortcutAction.NewContainer, handler: when(() => this.newFolder()) },
+      { shortcut: WorkspaceShortcutAction.NewSlide, handler: when(() => void this.organizer.addTimelineWithType(this.db.id, TimelineType.Slide, this.target())) },
       { shortcut: WorkspaceShortcutAction.NewCodingSequence, handler: when(() => this.newCodingSequence()) },
+      { shortcut: WorkspaceShortcutAction.ImportContainerPlaylist, handler: when(() => void this.organizer.importContainer(this.db.id, this.target())) },
       { shortcut: WorkspaceShortcutAction.ViewShowHidden, handler: when(() => this.toggleShowHidden()) },
       { shortcut: WorkspaceShortcutAction.ExportAsVideo, handler: when(() => (this.canExport(chosen()) ? this.exportAsVideo(chosen()) : undefined)) },
       { shortcut: WorkspaceShortcutAction.ConvertVideo, handler: when(() => (chosen().length === 1 ? this.convertOrTrim(chosen()[0]) : undefined)) },
@@ -512,16 +547,19 @@ export class OrganizerPanelComponent {
     if (!isSelected()) return;
     event.stopPropagation();
     this.colorTarget = row.element;
-    const field = (this.host.nativeElement as HTMLElement).querySelector<HTMLInputElement>('.color-input');
-    if (!field) return;
-    field.value = row.color;
-    field.click();
+    const rgba = parseCssColor(row.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+    const color = `#${[rgba.r, rgba.g, rgba.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+    this.colorEditor.set({ color, opacity: Math.round(rgba.a * 100), x: Math.max(8, Math.min(event.clientX, window.innerWidth - 225)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 210)) });
   }
 
-  protected onColorPicked(color: string): void {
+  protected setDraftColor(color: string): void { this.colorEditor.update((value) => value ? { ...value, color } : value); }
+  protected setDraftOpacity(opacity: number): void { this.colorEditor.update((value) => value ? { ...value, opacity } : value); }
+  protected cancelColor(): void { this.colorTarget = null; this.colorEditor.set(null); }
+  protected applyColor(): void {
     const element = this.colorTarget;
-    this.colorTarget = null;
-    if (element && color) this.run(() => this.setColor([element], color));
+    const draft = this.colorEditor();
+    this.cancelColor();
+    if (element && draft) this.run(() => this.setColor([element], organizerColorWithOpacity(draft.color, draft.opacity)));
   }
 
   /** Empieza a renombrar en la celda (Ctrl+R o el menú), como al hacer clic sobre el nombre seleccionado. */
@@ -593,15 +631,35 @@ export class OrganizerPanelComponent {
     if (timeline) this.openTimeline.emit(timeline._id);
   }
 
-  /** Una sola secuencia que se pueda abrir (no carpeta, sin error, sin captura en curso). */
+  /** Una secuencia reproducible o una carpeta que contenga al menos una: Showcase carga la ruta completa. */
   protected canPlay(elements: readonly OrganizerElement[]): boolean {
-    return elements.length === 1 && isTimelineElement(elements[0]) && !hasError(elements[0]) && !isDisabled(elements[0]);
+    if (elements.length !== 1) return false;
+    return this.playableTimelines(elements[0]).length > 0;
+  }
+
+  private playableTimelines(element: OrganizerElement): OrganizerElement[] {
+    const candidates = isTimelineElement(element) ? [element] : findAllDescendants(this.all(), element._id);
+    return candidates.filter((candidate) => isTimelineElement(candidate) && !hasError(candidate) && !isDisabled(candidate));
+  }
+
+  /** Abre la secuencia y la muestra en la segunda pantalla (la abre si hace falta). */
+  protected async playInSecondScreen(element: OrganizerElement | undefined): Promise<void> {
+    if (!element || !this.canPlay([element])) return;
+    const first = this.playableTimelines(element)[0];
+    if (isContainerElement(element)) this.enter(element);
+    this.openTimeline.emit(first._id);
+    await this.secondScreens.openFocused();
   }
 
   /** Abre la secuencia y entra en presentación a pantalla completa. */
   protected playFullScreen(element: OrganizerElement | undefined): void {
     if (!element || !this.canPlay([element])) return;
-    this.openTimeline.emit(element._id);
+    const clips = this.playableTimelines(element);
+    if (isContainerElement(element)) {
+      this.enter(element);
+      this.organizer.setWorkspaceRenderedElements(this.db.id, clips.map((clip) => clip._id));
+    }
+    this.openTimeline.emit(clips[0]._id);
     this.showcase.requestStart();
   }
 
@@ -616,6 +674,26 @@ export class OrganizerPanelComponent {
     if (!ids.size) return;
     this.exports.requestedTimelineIds.set([...ids]);
     this.layout.reveal('export');
+  }
+
+  /** Exporta selecciones y carpetas completas conservando el árbol del proyecto. */
+  private exportAsContainer(elements: readonly OrganizerElement[]): void {
+    const all = this.all();
+    const timelines = new Map<string, TimelineDocument>();
+    const folders = new Map<string, ContainerDocument>();
+    for (const element of elements) {
+      const candidates = isTimelineElement(element) ? [element] : findAllDescendants(all, element._id);
+      if (isContainerElement(element)) folders.set(element._id, element);
+      for (const candidate of candidates) {
+        if (isTimelineElement(candidate)) timelines.set(candidate._id, candidate);
+        else if (isContainerElement(candidate)) folders.set(candidate._id, candidate);
+      }
+    }
+    const selected = [...timelines.values()];
+    if (!selected.length) return;
+    const name = elements.length === 1 ? elements[0].name : `Selección de ${elements.length} elementos`;
+    this.containerExports.prepareItems(selected.map((timeline) => ({ source: { workspace: this.db.workspace, timeline }, timeline })), name,
+      [...folders.values()].map((folder) => ({ workspaceId: this.db.workspace.id, folder })));
   }
 
   private setColor(elements: OrganizerElement[], color: string): void {
@@ -636,6 +714,12 @@ export class OrganizerPanelComponent {
     return elements.some((e) => (isTimelineElement(e) ? this.hasVideo(e) : findAllDescendants(all, e._id).some((d) => isTimelineElement(d) && this.hasVideo(d))));
   }
 
+  /** Un contenedor también puede guardar diapositivas, pizarras y sesiones sólo de codificación. */
+  private canExportContainer(elements: readonly OrganizerElement[]): boolean {
+    const all = this.all();
+    return elements.some((element) => isTimelineElement(element) || findAllDescendants(all, element._id).some(isTimelineElement));
+  }
+
   private hasVideo(element: OrganizerElement): boolean {
     return isTimelineElement(element) && element.medias.some((m) => m.type === MediaType.Video && !!m.video.filePath);
   }
@@ -644,7 +728,13 @@ export class OrganizerPanelComponent {
   private async showInFolder(element: OrganizerElement): Promise<void> {
     const media = isTimelineElement(element) ? element.medias.find((m) => m.type === MediaType.Video && m.video.filePath) : undefined;
     if (!media) return;
-    await invoke('reveal_in_folder', { path: getAbsolutePath(this.db.workspace, media.video) });
+    const path = getAbsolutePath(this.db.workspace, media.video);
+    // Como la referencia: si el archivo ya no está, se avisa en vez de abrir una carpeta vacía.
+    if (!(await invoke<boolean>('path_exists', { path }).catch(() => true))) {
+      this.notifications.notify('fileNoLongerExists', NotificationType.Warning, { path });
+      return;
+    }
+    await invoke('reveal_in_folder', { path });
   }
 
   /**
@@ -684,9 +774,9 @@ export class OrganizerPanelComponent {
   private newItems(): ContextMenuElement[] {
     return [
       { id: 'import-video', label: 'Importar archivo de vídeo como clip…', shortcut: WorkspaceShortcutAction.ImportVideoFileAsClip },
-      { id: 'import-image', label: 'Importar imagen…', disabled: true, shortcutLabel: 'próximamente' },
-      { id: 'new-slide', label: 'Nueva diapositiva', disabled: true, shortcutLabel: 'próximamente' },
-      { id: 'new-board', label: 'Nuevo tablero táctico', disabled: true, shortcutLabel: 'próximamente' },
+      { id: 'import-image', label: 'Importar imagen…' },
+      { id: 'new-slide', label: 'Nueva diapositiva', shortcut: WorkspaceShortcutAction.NewSlide },
+      { id: 'new-board', label: 'Nuevo tablero táctico' },
       { id: 'new-folder', label: 'Nueva carpeta', shortcut: WorkspaceShortcutAction.NewContainer },
       { id: 'new-coding', label: 'Nueva secuencia de codificación…', shortcut: WorkspaceShortcutAction.NewCodingSequence },
     ];
@@ -709,6 +799,12 @@ export class OrganizerPanelComponent {
     this.menus.open(event.clientX, event.clientY, { id: 'organizer-panel', label: 'Organizador', children: [
       { id: 'open-workspace', label: 'Abrir proyecto', shortcut: WorkspaceShortcutAction.OpenWorkspace },
       { id: 'new-workspace', label: 'Nuevo proyecto', shortcut: WorkspaceShortcutAction.NewWorkspace },
+      { id: 'close-workspace', label: 'Cerrar proyecto', disabled: !this.workspace() },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'new-workspace-tab', label: 'Nuevo proyecto en nueva pestaña', shortcut: WorkspaceShortcutAction.NewWorkspaceInNewTab },
+      { id: 'open-workspace-tab', label: 'Abrir proyecto en nueva pestaña', shortcut: WorkspaceShortcutAction.OpenWorkspaceInNewTab },
+      // Como la referencia, sólo con más de una pestaña.
+      ...(this.tabCount() > 1 ? [{ id: 'close-tab', label: 'Cerrar pestaña' }] : []),
       { id: ContextMenuSeparator, label: '' },
       { id: 'reveal-workspace', label: 'Mostrar proyecto en el explorador', disabled: !this.workspace() },
     ] }, (id) => this.run(() => this.action(id, [])));
@@ -720,7 +816,9 @@ export class OrganizerPanelComponent {
     if (!this.workspace()) return;
     const items: ContextMenuElement[] = [];
     if (this.hasClipboard()) items.push({ id: 'paste', label: 'Pegar', shortcut: GeneralShortcutAction.Paste }, { id: ContextMenuSeparator, label: '' });
-    items.push({ id: 'new', label: 'Nuevo elemento', children: this.newItems() }, { id: ContextMenuSeparator, label: '' }, this.showHiddenItem());
+    items.push({ id: 'new', label: 'Nuevo elemento', children: this.newItems() }, { id: ContextMenuSeparator, label: '' }, this.showHiddenItem(),
+      // Como la referencia: importar contenedor va en el menú del fondo, después de ver ocultos.
+      { id: 'import-container', label: 'Importar contenedor…', shortcut: WorkspaceShortcutAction.ImportContainerPlaylist });
     this.menus.open(event.clientX, event.clientY, { id: 'organizer-background', label: 'Organizador', children: items }, (id) => this.run(() => this.action(id, [])));
   }
 
@@ -749,8 +847,15 @@ export class OrganizerPanelComponent {
       { id: 'duplicate', label: 'Duplicar', shortcut: GeneralShortcutAction.Duplicate },
       { id: 'duplicate-folder', label: 'Duplicar en una nueva carpeta', shortcut: WorkspaceShortcutAction.DuplicateIntoNewContainer },
     );
-    if (this.canPlay(chosen)) items.push({ id: ContextMenuSeparator, label: '' }, { id: 'play-full-screen', label: 'Reproducir en pantalla completa', shortcut: GeneralShortcutAction.PlayInFullScreen });
-    if (this.canExport(chosen)) items.push({ id: ContextMenuSeparator, label: '' }, { id: 'export', label: 'Exportar como vídeo…', shortcut: WorkspaceShortcutAction.ExportAsVideo });
+    if (this.canPlay(chosen)) {
+      items.push({ id: ContextMenuSeparator, label: '' }, { id: 'play-full-screen', label: 'Reproducir en pantalla completa', shortcut: GeneralShortcutAction.PlayInFullScreen });
+      // Como la referencia: la abre en la ventana de la segunda pantalla.
+      if (this.secondScreens.available) items.push({ id: 'play-second-screen', label: 'Reproducir en Segunda Pantalla' });
+    }
+    const canExportVideo = this.canExport(chosen), canExportContainer = this.canExportContainer(chosen);
+    if (canExportVideo || canExportContainer) items.push({ id: ContextMenuSeparator, label: '' });
+    if (canExportVideo) items.push({ id: 'export', label: 'Exportar como vídeo…', shortcut: WorkspaceShortcutAction.ExportAsVideo });
+    if (canExportContainer) items.push({ id: 'export-container', label: 'Exportar como contenedor de Tobby…' });
     if (one && isTimelineElement(one) && one.medias[0]) {
       const media = one.medias[0];
       const withFile = this.hasVideo(one);
@@ -768,10 +873,19 @@ export class OrganizerPanelComponent {
 
   private async action(id: string, chosen: OrganizerElement[]): Promise<void> {
     switch (id) {
-      case 'open-workspace': return this.openWorkspace.emit();
-      case 'new-workspace': return this.newWorkspace.emit();
+      case 'open-workspace': return this.openWorkspace.emit(false);
+      case 'new-workspace': return this.newWorkspace.emit(false);
+      case 'open-workspace-tab': return this.openWorkspace.emit(true);
+      case 'new-workspace-tab': return this.newWorkspace.emit(true);
+      case 'close-workspace': return this.closeWorkspace.emit();
+      case 'close-tab': return this.closeTab.emit();
       case 'reveal-workspace': return void (await invoke('open_folder', { path: this.db.workspace.folderPath }));
       case 'import-video': return this.importVideo.emit(this.target());
+      case 'import-container': return void this.organizer.importContainer(this.db.id, this.target());
+      // Como la referencia: dentro de la carpeta elegida (o la abierta).
+      case 'import-image': return void this.organizer.addTimelinesFromImagePaths(this.db.id, { parentId: this.target() });
+      case 'new-slide': return void this.organizer.addTimelineWithType(this.db.id, TimelineType.Slide, this.target());
+      case 'new-board': return void this.organizer.addTimelineWithType(this.db.id, TimelineType.TacticalBoard, this.target());
       case 'new-folder': return this.newFolder();
       case 'new-coding': return this.newCodingSequence();
       case 'show-hidden': return this.toggleShowHidden();
@@ -784,7 +898,9 @@ export class OrganizerPanelComponent {
       case 'duplicate': return this.duplicate(chosen);
       case 'duplicate-folder': return this.duplicateIntoNewFolder(chosen);
       case 'export': return this.exportAsVideo(chosen);
+      case 'export-container': return this.exportAsContainer(chosen);
       case 'play-full-screen': return this.playFullScreen(chosen[0]);
+      case 'play-second-screen': return this.playInSecondScreen(chosen[0]);
       case 'convert': return chosen[0] ? this.convertOrTrim(chosen[0]) : undefined;
       case 'link-video': return chosen[0] ? this.linkVideo(chosen[0]) : undefined;
       case 'show-in-folder': return chosen[0] ? this.showInFolder(chosen[0]) : undefined;

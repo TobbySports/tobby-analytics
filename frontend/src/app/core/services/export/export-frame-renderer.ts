@@ -31,6 +31,8 @@ export interface FrameRenderOptions {
   pauses?: readonly SequencePause[];
   /** Unidades de velocidad y distancia de los ajustes (para los textos con `default-`). */
   getUnits?: PlaybackCanvasOptions['getUnits'];
+  /** Usa un Pixel Buffer Object y una valla para no bloquear la interfaz mientras la GPU termina. */
+  asynchronousGpuReadback?: boolean;
 }
 
 /** Espera un evento del elemento (o se rinde pasado `ms`). */
@@ -64,8 +66,8 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 class PixelReader {
   private readonly buffer: WebGLBuffer | null;
 
-  constructor(private readonly gl: WebGL2RenderingContext, private readonly width: number, private readonly height: number) {
-    this.buffer = gl.createBuffer();
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly width: number, private readonly height: number, asynchronous = true) {
+    this.buffer = asynchronous ? gl.createBuffer() : null;
     if (this.buffer) {
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.buffer);
       gl.bufferData(gl.PIXEL_PACK_BUFFER, width * height * 4, gl.STREAM_READ);
@@ -165,7 +167,7 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
     }
     const pixels = new Uint8Array(width * height * 4);
     const context = gl as WebGL2RenderingContext;
-    reader = new PixelReader(context, width, height);
+    reader = new PixelReader(context, width, height, options.asynchronousGpuReadback !== false);
     for (let i = 0; i < total; i++) {
       if (options.isCanceled()) break;
       const time = start + (i * 1000) / fps;
