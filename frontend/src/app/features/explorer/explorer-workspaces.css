@@ -1,0 +1,23 @@
+/* «Seleccionar Proyectos». */
+.explorer .drop {display: grid; justify-items: center; gap: .45rem; padding: 1.6rem; border: 1px solid var(--x-line); border-radius: .4rem; background: var(--x-panel); text-align: center;}
+.explorer .drop.over {border-color: var(--x-accent); background: #12303a;}
+.explorer .drop .glyph {font-size: 2rem; color: var(--x-accent);}
+.explorer .drop .details {color: var(--x-muted); font-size: .85rem;}
+.explorer .loaded-head {display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;}
+.explorer .loaded-head h3 {margin: 0; margin-right: auto; font-size: 1rem;}
+.explorer .loaded {display: flex; flex-direction: column; gap: .4rem;}
+.explorer .workspace {border: 1px solid var(--x-line); border-radius: .35rem; background: var(--x-panel);}
+.explorer .workspace.opening {padding: .6rem; color: var(--x-muted);}
+.explorer .workspace-row {display: flex; align-items: center; gap: .5rem; padding: .5rem .6rem; flex-wrap: wrap;}
+.explorer .workspace-row .name {font-weight: 600; margin-right: auto;}
+.explorer .chevron {background: none; border: 0; color: var(--x-muted); cursor: pointer; width: 1.2rem;}
+.explorer .folder {color: #6fb6ff;}
+.explorer .sequence {display: flex; align-items: center; gap: .5rem; padding: .3rem .6rem .3rem 2.4rem; border-top: 1px solid var(--x-line); cursor: pointer;}
+.explorer .seq-name {margin-right: auto;}
+.explorer .spinner {display: inline-block; width: .8rem; height: .8rem; border: 2px solid var(--x-muted); border-top-color: var(--x-accent); border-radius: 50%; animation: spin 1s linear infinite;}
+.explorer .recents {display: flex; flex-direction: column; gap: .25rem; min-height: 6rem;}
+.explorer .recent {display: flex; gap: .5rem; align-items: center; width: 100%; background: none; border: 0; color: var(--x-text); text-align: left; padding: .35rem; border-radius: .3rem; cursor: pointer;}
+.explorer .recent:hover:not(:disabled) {background: var(--x-panel-2);}
+.explorer .recent.is-loaded {opacity: .5; cursor: default;}
+.explorer .recent > span:last-child { display: grid; }
+.explorer .link.danger { color: #ff8a8e; }

@@ -22,7 +22,10 @@ pub struct SystemFont {
 
 /// "Arial Black" → "arial-black" (como la referencia).
 pub fn partial_id(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join("-").to_lowercase()
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
 }
 
 /// Familia y subfamilia de un archivo de fuente (nombres 1 y 2 de la tabla `name`).
@@ -34,12 +37,16 @@ pub fn read_font_names(data: &[u8]) -> Option<(String, String)> {
         if !name.is_unicode() {
             continue;
         }
-        let Some(text) = name.to_string() else { continue };
+        let Some(text) = name.to_string() else {
+            continue;
+        };
         // Se prefiere el nombre en inglés (Windows, en-US = 0x0409).
         let english = name.language_id == 0x0409;
         match name.name_id {
             ttf_parser::name_id::FAMILY if family.is_none() || english => family = Some(text),
-            ttf_parser::name_id::SUBFAMILY if subfamily.is_none() || english => subfamily = Some(text),
+            ttf_parser::name_id::SUBFAMILY if subfamily.is_none() || english => {
+                subfamily = Some(text)
+            }
             _ => {}
         }
     }
@@ -51,21 +58,38 @@ pub fn scan_fonts(dirs: &[PathBuf]) -> Vec<SystemFont> {
     let mut fonts: Vec<SystemFont> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
         let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
         paths.sort();
         for path in paths {
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
             if ext != "ttf" && ext != "otf" {
                 continue;
             }
-            let Ok(data) = std::fs::read(&path) else { continue };
-            let Some((family, subfamily)) = read_font_names(&data) else { continue };
+            let Ok(data) = std::fs::read(&path) else {
+                continue;
+            };
+            let Some((family, subfamily)) = read_font_names(&data) else {
+                continue;
+            };
             let family_id = partial_id(&family);
             let typeface_id = partial_id(&subfamily);
             let id = format!("{family_id}|{typeface_id}");
             if seen.insert(id.clone()) {
-                fonts.push(SystemFont { id, family_id, family_name: family, typeface_id, typeface_name: subfamily, path: path.to_string_lossy().into_owned() });
+                fonts.push(SystemFont {
+                    id,
+                    family_id,
+                    family_name: family,
+                    typeface_id,
+                    typeface_name: subfamily,
+                    path: path.to_string_lossy().into_owned(),
+                });
             }
         }
     }
@@ -76,7 +100,9 @@ pub fn scan_fonts(dirs: &[PathBuf]) -> Vec<SystemFont> {
 fn font_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if cfg!(target_os = "windows") {
-        let windir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let windir = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         dirs.push(windir.join("Fonts"));
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             dirs.push(Path::new(&local).join(r"Microsoft\Windows\Fonts"));
@@ -93,12 +119,16 @@ static FONTS: OnceLock<Vec<SystemFont>> = OnceLock::new();
 
 /// Lista las fuentes instaladas (una vez) y las habilita para el visor.
 #[tauri::command]
-pub async fn system_fonts<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Vec<SystemFont>, String> {
+pub async fn system_fonts<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Vec<SystemFont>, String> {
     use tauri::Manager;
     let fonts = match FONTS.get() {
         Some(fonts) => fonts.clone(),
         None => {
-            let scanned = tauri::async_runtime::spawn_blocking(|| scan_fonts(&font_dirs())).await.map_err(|e| e.to_string())?;
+            let scanned = tauri::async_runtime::spawn_blocking(|| scan_fonts(&font_dirs()))
+                .await
+                .map_err(|e| e.to_string())?;
             FONTS.get_or_init(|| scanned).clone()
         }
     };
@@ -124,7 +154,10 @@ mod tests {
     fn lee_la_familia_y_la_subfamilia_de_las_fuentes_del_sistema() {
         let fonts = scan_fonts(&font_dirs());
         if cfg!(target_os = "windows") {
-            let impact = fonts.iter().find(|f| f.id == "impact|regular").expect("Windows trae Impact");
+            let impact = fonts
+                .iter()
+                .find(|f| f.id == "impact|regular")
+                .expect("Windows trae Impact");
             assert!(impact.path.to_lowercase().ends_with("impact.ttf"));
             assert_eq!(impact.family_name, "Impact");
         }

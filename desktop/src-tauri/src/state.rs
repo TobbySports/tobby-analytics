@@ -1,9 +1,9 @@
 // Estado compartido por todos los comandos de Tauri. Equivale a lo que en
 // Metrica Nexus mantienen abierto `DatabaseService` (una base por workspace
 // abierto) y `LocalStorageService` (la base `storage`).
+use core_db::Db;
 use core_db::documents::DocumentStore;
 use core_db::local_storage::LocalStore;
-use core_db::Db;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
@@ -18,7 +18,11 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(db: Db, storage: LocalStore) -> Self {
-        Self { db: Mutex::new(db), storage: Mutex::new(storage), workspaces: Mutex::new(HashMap::new()) }
+        Self {
+            db: Mutex::new(db),
+            storage: Mutex::new(storage),
+            workspaces: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn db(&self) -> Result<MutexGuard<'_, Db>, String> {
@@ -42,17 +46,23 @@ pub fn err<E: ToString>(e: E) -> String {
 #[cfg(test)]
 pub mod test_support {
     use super::AppState;
-    use core_db::local_storage::LocalStore;
     use core_db::Db;
+    use core_db::local_storage::LocalStore;
     use std::path::PathBuf;
-    use tauri::test::{mock_app, MockRuntime};
     use tauri::App;
     pub use tauri::Manager;
+    use tauri::test::{MockRuntime, mock_app};
 
     /// Directorio temporal unico por test (sin sumar la dependencia tempfile).
     pub fn temp_dir() -> PathBuf {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("tobby-test-{unique}-{:?}", std::thread::current().id()));
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tobby-test-{unique}-{:?}",
+            std::thread::current().id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -61,7 +71,10 @@ pub mod test_support {
     /// directamente con `app.state::<AppState>()`.
     pub fn app() -> App<MockRuntime> {
         let app = mock_app();
-        app.manage(AppState::new(Db::open(":memory:").unwrap(), LocalStore::open_in_memory().unwrap()));
+        app.manage(AppState::new(
+            Db::open(":memory:").unwrap(),
+            LocalStore::open_in_memory().unwrap(),
+        ));
         app
     }
 }

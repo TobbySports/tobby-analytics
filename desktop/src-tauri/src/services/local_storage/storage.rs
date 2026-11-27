@@ -1,7 +1,7 @@
 // Persistencia del local-storage (preferencias de la app por usuario). Los
 // stores (`app`, `workspaces`, `coding`, ...) con sus defaults y setters viven
 // en TS (`core/services/local-storage/`); aca se guarda un documento JSON por store.
-use crate::state::{err, AppState};
+use crate::state::{AppState, err};
 use core_db::local_storage::StorageBackup;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -24,8 +24,13 @@ pub fn local_storage_remove(state: State<AppState>, id: String) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn local_storage_backup(state: State<AppState>, backup_path: Option<String>) -> Result<StorageBackup, String> {
-    state.storage()?.backup(backup_path.map(PathBuf::from).as_deref())
+pub fn local_storage_backup(
+    state: State<AppState>,
+    backup_path: Option<String>,
+) -> Result<StorageBackup, String> {
+    state
+        .storage()?
+        .backup(backup_path.map(PathBuf::from).as_deref())
 }
 
 #[tauri::command]
@@ -42,11 +47,25 @@ mod tests {
     #[test]
     fn get_put_remove() {
         let app = test_support::app();
-        assert_eq!(local_storage_get(app.state(), "app|u1".into()).unwrap(), None);
-        local_storage_put(app.state(), "app|u1".into(), json!({"languageLocale": "es"})).unwrap();
-        assert_eq!(local_storage_get(app.state(), "app|u1".into()).unwrap(), Some(json!({"languageLocale": "es"})));
+        assert_eq!(
+            local_storage_get(app.state(), "app|u1".into()).unwrap(),
+            None
+        );
+        local_storage_put(
+            app.state(),
+            "app|u1".into(),
+            json!({"languageLocale": "es"}),
+        )
+        .unwrap();
+        assert_eq!(
+            local_storage_get(app.state(), "app|u1".into()).unwrap(),
+            Some(json!({"languageLocale": "es"}))
+        );
         local_storage_remove(app.state(), "app|u1".into()).unwrap();
-        assert_eq!(local_storage_get(app.state(), "app|u1".into()).unwrap(), None);
+        assert_eq!(
+            local_storage_get(app.state(), "app|u1".into()).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -54,11 +73,15 @@ mod tests {
         let app = test_support::app();
         local_storage_put(app.state(), "coding|u1".into(), json!({"x": 1})).unwrap();
         let path = test_support::temp_dir().join("storage.json");
-        let backup = local_storage_backup(app.state(), Some(path.to_string_lossy().into())).unwrap();
+        let backup =
+            local_storage_backup(app.state(), Some(path.to_string_lossy().into())).unwrap();
         assert_eq!(backup.docs.len(), 1);
 
         local_storage_remove(app.state(), "coding|u1".into()).unwrap();
         local_storage_restore(app.state(), path.to_string_lossy().into()).unwrap();
-        assert_eq!(local_storage_get(app.state(), "coding|u1".into()).unwrap(), Some(json!({"x": 1})));
+        assert_eq!(
+            local_storage_get(app.state(), "coding|u1".into()).unwrap(),
+            Some(json!({"x": 1}))
+        );
     }
 }
