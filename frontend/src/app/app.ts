@@ -1,5 +1,7 @@
 import { ClipRecorderService } from './core/services/recording/clip-recorder.service';
-import { Component, inject, Injector, OnDestroy, OnInit, signal } from '@angular/core';
+import { Component, computed, effect, inject, Injector, OnDestroy, OnInit, signal, untracked } from '@angular/core';
+import { LiveCaptureService } from './core/services/capture/live-capture.service';
+import { LiveClockService } from './core/services/capture/live-clock.service';
 import { FormsModule } from '@angular/forms';
 import { ComponentType } from './core/models/flexible-layout/component-type.model';
 import { DatabaseType } from './core/models/database/database-type.model';
@@ -16,10 +18,13 @@ import { UndoRedoService } from './core/services/undo-redo.service';
 import { PlaybackKind } from './core/services/organizer/organizer-bridges';
 import { MetaPlaybackService } from './core/services/playback/meta-playback.service';
 import { ShortcutService } from './core/services/shortcut.service';
-import { GeneralShortcutAction } from './core/models/shortcuts/shortcut-actions.model';
+import { GeneralShortcutAction, WorkspaceShortcutAction } from './core/models/shortcuts/shortcut-actions.model';
 import { Scope } from './core/models/shortcuts/shortcut.model';
 import { CodingPadComponent } from './features/coding-pad/coding-pad.component';
 import { PlaybackPanelComponent } from './features/playback/playback-panel.component';
+import { ExplorerComponent } from './features/explorer/explorer.component';
+import { ExplorerService } from './features/explorer/core/explorer.service';
+import { ExplorerImportService } from './features/explorer/explorer-import.service';
 import { ElementSettingsComponent } from './features/playback/element-settings/element-settings.component';
 import { AnnotationListComponent } from './features/playback/annotation-list.component';
 import { CanvasOptionsComponent } from './features/playback/canvas-options.component';
@@ -43,8 +48,20 @@ import { filter, map, takeWhile } from 'rxjs';
 import { VideoExtensions } from './core/constants/app.constants';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import type { ExportJobOrigin } from './core/services/export/export-video.service';
+import { FlexibleLayoutService } from './core/services/flexible-layout.service';
+import { NotificationsCenterService, classifyDiskError } from './core/services/notifications-center.service';
+import { NotificationType } from './core/components/notifications-center/notification-center.model';
+import { displayNotificationFromError } from './core/services/notifications-center.utils';
+import { openProjectInTabs, projectTabAfterClose, type ProjectTab } from './project-tabs.utils';
+import { ShowcaseService } from './core/services/showcase.service';
+import { StartupComponent } from './features/startup/startup.component';
+import { ExportContainerDialogComponent } from './features/export/export-container-dialog.component';
+import type { WorkspaceInfo } from './core/utils/workspace.utils';
+import type { Subscription } from 'rxjs';
+import { CodingStreamService } from './core/services/communication/coding-stream.service';
 
-@Component({ imports: [FormsModule, PlaybackPanelComponent, CodingPadComponent, FlexibleLayoutComponent, LayoutPanelDirective, AnnotationListComponent, ElementSettingsComponent, VisualizationPanelComponent, CanvasOptionsComponent, ExportPanelComponent, CapturePanelComponent, CommunicationPanelComponent, BlockingPopupComponent, ContextMenuComponent, NotificationsCenterComponent, StatusBarComponent, CodingEventsTableComponent, TimelinePanelComponent, OrganizerPanelComponent], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
+@Component({ imports: [FormsModule, PlaybackPanelComponent, CodingPadComponent, FlexibleLayoutComponent, LayoutPanelDirective, AnnotationListComponent, ElementSettingsComponent, VisualizationPanelComponent, CanvasOptionsComponent, ExportPanelComponent, CapturePanelComponent, CommunicationPanelComponent, BlockingPopupComponent, ContextMenuComponent, NotificationsCenterComponent, StatusBarComponent, CodingEventsTableComponent, TimelinePanelComponent, OrganizerPanelComponent, ExplorerComponent, StartupComponent, ExportContainerDialogComponent], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
 export class App implements OnInit, OnDestroy {
   protected readonly formatTime = (ms: number) => formatSequenceTime(ms, 2);
   protected readonly coding = inject(CodingService);
@@ -58,12 +75,45 @@ export class App implements OnInit, OnDestroy {
   private readonly playbacks = inject(MetaPlaybackService);
   private readonly shortcuts = inject(ShortcutService);
   private readonly menuBar = inject(MenuBarService);
+  private readonly showcase = inject(ShowcaseService);
+  private readonly layout = inject(FlexibleLayoutService);
+  private readonly notifications = inject(NotificationsCenterService);
+  protected readonly explorer = inject(ExplorerService);
+  protected readonly live = inject(LiveCaptureService);
+  /** Codificación en vivo con los celulares de la sala local (se crea al arrancar). */
+  private readonly codingStream = inject(CodingStreamService);
+  /** Solo para que exista: lleva el reproductor de codificación al reloj de Live. */
+  private readonly liveClock = inject(LiveClockService);
+  /**
+   * La secuencia de Live se abre sola: la preparada al abrir la fuente (como «01» en la
+   * referencia) y la que se graba. La codificación marca sobre ella.
+   */
+  private readonly openLiveTimeline = effect(() => {
+    const recording = this.live.timelineId();
+    const prepared = this.live.preparedTimelineId();
+    // Al grabar se vuelve a abrir aunque ya estuviera abierta: la preparada cambió de nombre y de archivo.
+    if (recording) untracked(() => void this.select(recording));
+    else if (prepared && prepared !== untracked(() => this.coding.timeline()?._id)) untracked(() => void this.select(prepared));
+  });
   protected readonly news = inject(NewFeaturesService);
   /** Reproductor de codificacion: el tiempo de los eventos sale de aca. */
   protected readonly playback = this.playbacks.getOrCreateFocusedPlaybackByType(PlaybackKind.Coding);
+  /**
+   * Si el reproductor cambia de secuencia por otra vía (elemento anterior/siguiente,
+   * también desde la segunda pantalla), la codificación la sigue como al abrirla.
+   */
+  private readonly followPlaybackTimeline = this.playbacks.getBridge(this.playback.id)?.workspaceTimeline$.subscribe((target) => {
+    const timeline = target?.timeline ?? null;
+    if ((timeline?._id ?? null) !== (this.coding.timeline()?._id ?? null)) this.coding.selectTimeline(timeline);
+  });
   protected readonly workspace = signal<WorkspaceDatabases | null>(null);
+  /** Pestañas de proyecto, como los organizadores de la referencia (una puede quedar sin proyecto). */
+  protected readonly projectTabs = signal<readonly ProjectTab<WorkspaceDatabases>[]>([]);
+  protected readonly activeTabKey = signal<string | null>(null);
   protected readonly busy = signal(false);
   protected readonly status = signal('');
+  protected readonly startupReady = signal(false);
+  protected readonly recentWorkspaces = signal<readonly WorkspaceInfo[]>([]);
   protected readonly repairCandidate = signal<string | null>(null);
   protected readonly repairBackup = signal<{ path: string; suffix: string } | null>(null);
   protected readonly pendingImportPath = signal<string | null>(null);
@@ -72,29 +122,100 @@ export class App implements OnInit, OnDestroy {
   protected linkCode = '';
   protected linkTag = '';
   protected includeTag = true;
+  protected mergeOrdered = true;
+  protected mergeStrict = true;
+  protected mergeMaxGapSeconds: number | null = null;
+  protected mergeInterrupt = false;
+  protected readonly selectedEvent = computed(() => {
+    const ids = this.coding.selectedEventIds();
+    if (ids.length !== 1) return null;
+    return this.coding.events().find(e => e._id === ids[0]) ?? null;
+  });
   private initialized = false;
+  private initialization: Promise<void> | null = null;
+  private recentWorkspacesSubscription: Subscription | null = null;
+  private readonly activeTimelineByWorkspace = new Map<string, string>();
+  private readonly databaseErrors = this.databases.errors$.subscribe((error) => displayNotificationFromError(this.notifications, error));
   private unlistenFileDrop: (() => void) | null = null;
 
   ngOnInit(): void {
     if (isTauri()) {
+      void this.initialize().catch((error) => this.status.set(`No se pudo preparar Tobby: ${String(error)}`)).finally(() => this.startupReady.set(true));
       void getCurrentWindow().onDragDropEvent((event) => {
         const payload = event.payload;
-        if (payload.type === 'drop') void this.run(() => this.importDroppedFiles(payload.paths, this.dropFolderAt(payload.position)));
+        if (payload.type !== 'drop') return;
+        // Con el Explorador a la vista, lo soltado es para él (como la referencia).
+        if (this.explorer.isOpen() && !this.explorer.minimized()) void this.injector.get(ExplorerImportService).handle(payload.paths);
+        else void this.run(() => this.importDroppedFiles(payload.paths, this.dropFolderAt(payload.position)));
       }).then((unlisten) => { this.unlistenFileDrop = unlisten; }).catch(() => undefined);
-    }
+    } else this.startupReady.set(true);
     void this.menuBar.setup({
       newWorkspace: () => void this.run(() => this.open(true)),
+      newWorkspaceInNewTab: () => void this.run(() => this.open(true, null, true)),
       openWorkspace: () => void this.run(() => this.open(false)),
-      addVideo: () => { if (this.workspace()) void this.run(() => this.newTimeline(true)); },
+      openWorkspaceInNewTab: () => void this.run(() => this.open(false, null, true)),
+      closeWorkspace: () => void this.run(() => this.closeActiveProject()),
+      closeTab: () => void this.run(() => this.closeActiveTab()),
+      // Como la referencia: sin proyecto, se avisa que hace falta uno.
+      addVideo: () => { if (this.workspace()) void this.run(() => this.newTimeline(true)); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
+      addCodingSequence: () => { if (this.workspace()) void this.run(() => this.newTimeline(false)); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
+      importCodingEvents: () => { if (this.workspace()) void this.run(() => this.importEvents()); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
+      backupPreferences: () => void this.run(() => this.backupPreferences()),
+      restorePreferences: () => void this.run(() => this.restorePreferences()),
       undo: () => { if (this.workspace()) void this.run(() => this.history.undo()); },
       redo: () => { if (this.workspace()) void this.run(() => this.history.redo()); },
+      edit: (command) => this.dispatchEditCommand(command),
       showNews: () => this.news.show(),
+      openExplorer: () => this.openExplorer(),
+      openShowcase: () => this.showcase.requestStart(),
+      getShowcaseLayout: () => this.showcase.layoutPosition(),
+      setShowcaseLayout: (value) => this.showcase.setLayoutPosition(value),
+      getShowcaseTouch: () => this.showcase.touchMode(),
+      setShowcaseTouch: (value) => this.showcase.setTouchMode(value),
+      getShowcaseAutoAdvance: () => this.showcase.autoAdvance(),
+      setShowcaseAutoAdvance: (value) => this.showcase.setAutoAdvance(value),
+      getShowcaseAutoPlayPauses: () => this.showcase.autoPlayPauses(),
+      setShowcaseAutoPlayPauses: (value) => this.showcase.setAutoPlayPauses(value),
+      getShowcasePlayerTracks: () => this.showcase.showPlayerTracks(),
+      setShowcasePlayerTracks: (value) => this.showcase.setShowPlayerTracks(value),
+      getShowcaseAutoClear: () => this.showcase.autoClearAnnotations(),
+      setShowcaseAutoClear: (value) => this.showcase.setAutoClearAnnotations(value),
     }).catch((error) => this.status.set(`No se pudo abrir el menú: ${String(error)}`));
   }
 
   ngOnDestroy(): void {
     this.unlistenFileDrop?.();
+    this.followPlaybackTimeline?.unsubscribe();
+    this.databaseErrors.unsubscribe();
+    this.recentWorkspacesSubscription?.unsubscribe();
     void this.menuBar.tearDown();
+  }
+
+  /**
+   * «Abrir Explorador» (Ctrl+Alt+E), como la referencia: lo abre con el proyecto
+   * activo ya cargado; si estaba minimizado, lo vuelve a mostrar.
+   */
+  protected openExplorer(): void {
+    if (this.explorer.isOpen()) {
+      this.explorer.minimized.set(false);
+      return;
+    }
+    void this.explorer.open(this.workspace()?.path ?? null);
+  }
+
+  /**
+   * El menú nativo vive fuera del DOM. Reenvía la operación como el mismo
+   * atajo que usan la línea de tiempo, el organizador y el lienzo, de modo
+   * que actúa sobre el panel que conserva el foco/puntero y no duplica sus
+   * reglas de selección, portapapeles ni deshacer.
+   */
+  private dispatchEditCommand(command: 'cut' | 'copy' | 'paste' | 'duplicate' | 'selectAll' | 'delete'): void {
+    const init: KeyboardEventInit = { bubbles: true, cancelable: true };
+    const keys: Record<typeof command, KeyboardEventInit> = {
+      cut: { key: 'x', ctrlKey: true }, copy: { key: 'c', ctrlKey: true }, paste: { key: 'v', ctrlKey: true },
+      duplicate: { key: 'd', ctrlKey: true }, selectAll: { key: 'a', ctrlKey: true }, delete: { key: 'Delete' },
+    };
+    document.dispatchEvent(new KeyboardEvent('keydown', { ...init, ...keys[command] }));
   }
 
   protected async run(action: () => unknown): Promise<void> {
@@ -106,28 +227,16 @@ export class App implements OnInit, OnDestroy {
       await this.workspace()?.flush();
     } catch (error) {
       this.status.set(String(error));
+      // Disco lleno o sin permiso: además del mensaje, su aviso (como la referencia).
+      if (classifyDiskError(error)) this.notifications.notifyError(error);
     } finally {
       this.busy.set(false);
     }
   }
 
-  protected async open(create: boolean, path: string | null = null): Promise<void> {
-    if (!this.initialized) {
-      await this.storage.setup(true);
-      await this.language.setup(true);
-      this.shortcuts.setup();
-      // Atajos de clips (R, S...), como la referencia.
-      this.injector.get(ClipRecorderService).setup();
-      this.playbacks.setup(true);
-      this.playbacks.focusPlaybackById(this.playback.id);
-      this.shortcuts.enableScopes([ComponentType.CodingCanvas, ComponentType.CodingTimeline, ComponentType.CodingPad], true);
-      // Ctrl+Z / Ctrl+Shift+Z: fuera de los campos de texto (ahí sigue el deshacer del navegador).
-      this.shortcuts.addByScopes([Scope.Global], [
-        { shortcut: GeneralShortcutAction.Undo, handler: () => void this.run(() => this.history.undo()) },
-        { shortcut: GeneralShortcutAction.Redo, handler: () => void this.run(() => this.history.redo()) },
-      ]);
-      this.initialized = true;
-    }
+  /** Abre o crea un proyecto: en la pestaña activa o, con `newTab`, en una nueva (como la referencia). */
+  protected async open(create: boolean, path: string | null = null, newTab = false): Promise<void> {
+    await this.initialize();
     const db = create ? await this.organizer.createAndOpenWorkspace() : (await this.organizer.openWorkspace(path)).workspaceDatabases;
     if (create && !db && this.organizer.lastCreateError) throw new Error(this.organizer.lastCreateError);
     if (!db && this.organizer.lastOpenError) {
@@ -136,13 +245,131 @@ export class App implements OnInit, OnDestroy {
       this.repairCandidate.set((await invoke<boolean>('path_exists', { path: failed.path }).catch(() => false)) ? failed.path : null);
       throw new Error(`No se pudo abrir el proyecto: ${this.organizer.lastOpenError.message}`);
     }
-    if (!db || this.workspace() === db) return;
+    if (!db) return;
     this.repairCandidate.set(null);
+    const isNew = !this.projectTabs().some((tab) => tab.project?.id === db.id);
+    const placed = openProjectInTabs(this.projectTabs(), this.activeTabKey(), db, newTab, crypto.randomUUID());
+    this.projectTabs.set(placed.tabs);
+    await this.activateTab(placed.activeKey, true);
+    // El que estaba en la pestaña se cierra (como la referencia al abrir otro en el mismo organizador).
+    if (placed.replaced && placed.replaced.id !== db.id) await this._closeProject(placed.replaced);
+    if (isNew) {
+      this.notifications.addNotification({ type: NotificationType.Info, title: create ? 'Proyecto creado' : 'Proyecto abierto', description: [db.name, db.path] });
+      // Capturas que quedaron a medias por un cierre de la app.
+      const recovered = await this.live.recoverInterrupted(db.id);
+      if (recovered) this.status.set(`${recovered} captura${recovered === 1 ? '' : 's'} recuperada${recovered === 1 ? '' : 's'} tras un cierre.`);
+    }
+  }
+
+  /** Carga preferencias y atajos antes de mostrar o ejecutar una acción de la bienvenida. */
+  private initialize(): Promise<void> {
+    if (this.initialized) return Promise.resolve();
+    if (this.initialization) return this.initialization;
+    this.initialization = this.initializeOnce().catch((error) => {
+      this.initialization = null;
+      throw error;
+    });
+    return this.initialization;
+  }
+
+  private async initializeOnce(): Promise<void> {
+    await this.storage.setup(true);
+    await this.language.setup(true);
+    this.recentWorkspacesSubscription?.unsubscribe();
+    this.recentWorkspacesSubscription = this.storage.workspaces.data$.subscribe((data) => this.recentWorkspaces.set([...data.recents]));
+    this.shortcuts.setup();
+    this.injector.get(ClipRecorderService).setup();
+    this.playbacks.setup(true);
+    this.playbacks.focusPlaybackById(this.playback.id);
+    this.shortcuts.enableScopes([ComponentType.CodingCanvas, ComponentType.CodingTimeline, ComponentType.CodingPad], true);
+    this.shortcuts.addByScopes([Scope.Global], [
+      { shortcut: GeneralShortcutAction.Undo, handler: () => void this.run(() => this.history.undo()) },
+      { shortcut: GeneralShortcutAction.Redo, handler: () => void this.run(() => this.history.redo()) },
+      { shortcut: GeneralShortcutAction.CloseSelectedModule, handler: () => this.layout.closeFocused() },
+      { shortcut: GeneralShortcutAction.ToggleExplorer, handler: () => this.openExplorer() },
+      { shortcut: WorkspaceShortcutAction.NewWorkspaceInNewTab, handler: () => void this.run(() => this.open(true, null, true)) },
+      { shortcut: WorkspaceShortcutAction.OpenWorkspaceInNewTab, handler: () => void this.run(() => this.open(false, null, true)) },
+      ...([
+        GeneralShortcutAction.Layout1, GeneralShortcutAction.Layout2, GeneralShortcutAction.Layout3,
+        GeneralShortcutAction.Layout4, GeneralShortcutAction.Layout5, GeneralShortcutAction.Layout6,
+        GeneralShortcutAction.Layout7, GeneralShortcutAction.Layout8, GeneralShortcutAction.Layout9,
+      ] as const).map((shortcut, index) => ({ shortcut, handler: () => this.layout.applyPreset(index) })),
+    ]);
+    this.initialized = true;
+    this.startupReady.set(true);
+  }
+
+  protected async forgetRecent(workspaceId: string): Promise<void> {
+    await this.initialize();
+    this.storage.workspaces.removeRecentWorkspace(workspaceId);
+    await this.storage.workspaces.flush();
+  }
+
+  /** Muestra la pestaña: su proyecto y la secuencia que tenía abierta. */
+  protected async activateTab(key: string, force = false): Promise<void> {
+    const tab = this.projectTabs().find((item) => item.key === key);
+    if (!tab || (!force && this.activeTabKey() === key)) return;
     const previous = this.workspace();
-    if (previous) await this.organizer.closeWorkspace(previous.id);
+    const next = tab.project;
+    if (previous && previous.id !== next?.id) {
+      this.activeTimelineByWorkspace.set(previous.id, this.coding.timeline()?._id ?? '');
+      await previous.flush();
+      // Sin proyecto en la pestaña nueva, el reproductor no sigue mostrando el anterior.
+      if (!next) await this.organizer.setTimeline(null, previous.workspace, { timelineType: TimelineType.Coding });
+    }
+    this.activeTabKey.set(key);
+    if (previous?.id === next?.id) return;
     this.history.clear();
-    this.workspace.set(db);
-    await this.select(this.timelines()[0]?._id ?? '');
+    this.workspace.set(next);
+    if (!next) {
+      this.coding.selectTimeline(null);
+      return;
+    }
+    this.organizer.setFocusedWorkspace(next.id);
+    const remembered = this.activeTimelineByWorkspace.get(next.id) ?? '';
+    const timelineId = next.getById(DatabaseType.Timeline, remembered)?._id ?? this.timelines()[0]?._id ?? '';
+    await this.select(timelineId);
+  }
+
+  /** «Cerrar proyecto»: la pestaña queda vacía (como la referencia). */
+  protected async closeActiveProject(): Promise<void> {
+    const key = this.activeTabKey();
+    const db = this.workspace();
+    if (!key || !db) return;
+    await this.organizer.setTimeline(null, db.workspace, { timelineType: TimelineType.Coding });
+    this.workspace.set(null);
+    this.coding.selectTimeline(null);
+    this.projectTabs.update((tabs) => tabs.map((tab) => (tab.key === key ? { key, project: null } : tab)));
+    await this._closeProject(db);
+  }
+
+  /** «Cerrar pestaña»: cierra su proyecto y pasa a la vecina. */
+  protected async closeTab(key: string): Promise<void> {
+    const tabs = this.projectTabs();
+    const tab = tabs.find((item) => item.key === key);
+    if (!tab) return;
+    const nextKey = projectTabAfterClose(tabs.map((item) => item.key), this.activeTabKey(), key);
+    if (this.activeTabKey() === key) {
+      if (tab.project) await this.organizer.setTimeline(null, tab.project.workspace, { timelineType: TimelineType.Coding });
+      this.workspace.set(null);
+      this.coding.selectTimeline(null);
+      this.activeTabKey.set(null);
+    }
+    this.projectTabs.set(tabs.filter((item) => item.key !== key));
+    if (tab.project) await this._closeProject(tab.project);
+    if (nextKey && nextKey !== this.activeTabKey()) await this.activateTab(nextKey);
+  }
+
+  protected async closeActiveTab(): Promise<void> {
+    const key = this.activeTabKey();
+    if (key && this.projectTabs().length > 1) await this.closeTab(key);
+  }
+
+  private async _closeProject(db: WorkspaceDatabases): Promise<void> {
+    await db.flush();
+    await this.organizer.closeWorkspace(db.id);
+    this.activeTimelineByWorkspace.delete(db.id);
+    this.notifications.addNotification({ type: NotificationType.Info, title: 'Proyecto cerrado', description: [db.name] });
   }
 
   protected async repairFailedWorkspace(): Promise<void> {
@@ -160,11 +387,7 @@ export class App implements OnInit, OnDestroy {
     const backup = this.repairBackup();
     if (!backup) return;
     if (!(await this._confirm('restore-backup'))) return;
-    const current = this.workspace();
-    if (current) {
-      await this.organizer.closeWorkspace(current.id);
-      this.workspace.set(null);
-    }
+    await this.closeActiveProject();
     await this._showTaskProgress('restore-backup', 'Restaurando la copia anterior');
     const restored = await this.databases.restoreBackup(backup.path, backup.suffix);
     if (!restored) throw new Error('No se encontró la copia anterior del proyecto');
@@ -217,10 +440,23 @@ export class App implements OnInit, OnDestroy {
     const db = this.workspace();
     const timeline = db?.getById(DatabaseType.Timeline, id) ?? null;
     this.coding.selectTimeline(timeline);
+    if (db) this.activeTimelineByWorkspace.set(db.id, timeline?._id ?? '');
     this.selectedCode = '';
     this.linkCode = '';
     this.linkTag = '';
     if (db) await this.organizer.setTimeline(timeline, db.workspace, { timelineType: TimelineType.Coding });
+  }
+
+  /** Vuelve desde un trabajo de exportación a la secuencia y tramo que lo originó. */
+  protected async openExportOrigin(origin: ExportJobOrigin): Promise<void> {
+    const db = this.workspace();
+    if (!db || db.workspace.id !== origin.workspaceId) throw new Error('Abre el proyecto de origen para volver a este tramo');
+    if (!db.getById(DatabaseType.Timeline, origin.timelineId)) throw new Error('La secuencia de origen ya no existe');
+    await this.select(origin.timelineId);
+    this.playback.pause(false);
+    this.playback.seekTime(origin.start);
+    this.layout.reveal('player');
+    this.layout.reveal('timeline');
   }
 
   protected async newTimeline(withVideo: boolean): Promise<void> {
@@ -246,13 +482,6 @@ export class App implements OnInit, OnDestroy {
   }
 
   /** La grabación terminada aparece inmediatamente como secuencia analizable. */
-  protected async importCapturedVideo(path: string): Promise<void> {
-    const db = this.workspace();
-    if (!db) throw new Error('Abre un proyecto para incorporar la grabación');
-    const timelines = await this.organizer.addTimelinesFromVideoPaths(db.id, { timelineType: TimelineType.Coding }, [path]);
-    if (timelines.length) await this.select(timelines[0]._id);
-  }
-
   /**
    * Carpeta donde caen los videos soltados (como en el organizador de referencia):
    * sobre una carpeta, dentro de ella; sobre una secuencia, junto a ella; en otro
@@ -329,8 +558,17 @@ export class App implements OnInit, OnDestroy {
       this.status.set('Se necesitan eventos de al menos dos códigos para unir secuencias.');
       return;
     }
-    const count = await this.coding.mergeSequences(codes, { ordered: true, strict: true }, { maxGap: null, interruptOnForeignEvent: false });
+    const maxGap = this.mergeMaxGapSeconds !== null && Number.isFinite(+this.mergeMaxGapSeconds) && +this.mergeMaxGapSeconds >= 0
+      ? Math.round(+this.mergeMaxGapSeconds * 1000) : null;
+    const count = await this.coding.mergeSequences(codes,
+      { ordered: this.mergeOrdered, strict: this.mergeStrict },
+      { maxGap, interruptOnForeignEvent: this.mergeInterrupt });
     this.status.set(`${count} secuencias creadas.`);
+  }
+
+  protected toggleEventTag(eventId: string, currentTagIds: readonly string[], tagId: string, include: boolean): void {
+    const next = include ? [...new Set([...currentTagIds, tagId])] : currentTagIds.filter(id => id !== tagId);
+    this.coding.setEventTags(eventId, next);
   }
 
   protected async clips(): Promise<void> {

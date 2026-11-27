@@ -236,6 +236,20 @@ describe('otros stores', () => {
     expect(capture.data.captureDevices).toHaveLength(1);
   });
 
+  it('capture: los perfiles guardan la fuente y la codificación completas', async () => {
+    const capture = await activeStore(new CaptureLocalStorage(backend));
+    capture.saveProfile({
+      id: 'tactica', name: '  Cámara táctica  ',
+      selection: { ...capture.selection, sourceKind: 'server', serverWidth: 1920, serverHeight: 1080, videoCodec: 'h265', hardwareAcceleration: false },
+    });
+    expect(capture.profiles[0]).toMatchObject({
+      id: 'tactica', name: 'Cámara táctica',
+      selection: { sourceKind: 'server', serverWidth: 1920, serverHeight: 1080, videoCodec: 'h265', hardwareAcceleration: false },
+    });
+    capture.removeProfile('tactica');
+    expect(capture.profiles).toEqual([]);
+  });
+
   it('hints: marcar y desmarcar "no mostrar mas"', async () => {
     const hints = await activeStore(new HintsLocalStorage(backend));
     hints.setDontShowAgain(true, 'trimming-clips');

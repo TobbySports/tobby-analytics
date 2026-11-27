@@ -31,6 +31,96 @@
     "workspacePathNotInspectable": {
       "title": "The folder could not be checked",
       "description": "{{path}} could not be read."
+    },
+    "workspaceRequired": {
+      "title": "Project required",
+      "description": "Open or create a project to do this."
+    },
+    "fileNoLongerExists": {
+      "title": "The file no longer exists",
+      "description": "It may have been moved or deleted: {{path}}"
+    },
+    "containerExport": {
+      "title": "Container export",
+      "description": "Container '{{value}}' was exported successfully.",
+      "error": "The container could not be exported."
+    },
+    "videoExport": {
+      "title": "Video export",
+      "description": "Video '{{value}}' was exported successfully.",
+      "error": "The video could not be exported.",
+      "invalidLocation": "The export folder is not available. Choose a valid folder."
+    },
+    "videoShare": {
+      "title": "Share with phone",
+      "description": "Clip '{{value}}' was shared with the phone.",
+      "error": "The clips could not be shared with the phone."
+    },
+    "videoConversion": {
+      "title": "Video conversion",
+      "description": "The video conversion finished successfully.",
+      "error": "The video could not be converted. Make sure it is not open in another program.",
+      "regionOutsideVideo": "The selected region is outside the video: nothing to trim."
+    },
+    "captureVideoFileReferenced": {
+      "title": "Video file used by the project",
+      "description": "A sequence in the organizer uses that video file. Choose another path."
+    },
+    "captureVideoFileInUse": {
+      "title": "Video file in use",
+      "description": "The video file cannot be written. Make sure it is not open in another program."
+    },
+    "captureConnectionError": {
+      "title": "Connection error",
+      "description": "Could not connect to the source or server. Make sure it is running."
+    },
+    "captureError": {
+      "title": "Capture could not start",
+      "description": "{{value}}"
+    },
+    "captureInactivity": {
+      "title": "Capture stopped due to inactivity",
+      "description": "The capture stopped because no signal arrived from the source for a while."
+    },
+    "captureFinished": {
+      "title": "Capture finished",
+      "description": "The capture finished successfully."
+    },
+    "cameraAccessDenied": {
+      "title": "Camera access denied",
+      "description": "Recording needs the camera. Allow access in the system settings."
+    },
+    "microphoneAccessDenied": {
+      "title": "Microphone access denied",
+      "description": "Recording needs the microphone. Allow access in the system settings."
+    },
+    "importXmlError": {
+      "title": "Import error",
+      "description": "Could not read the content of {{value}}."
+    },
+    "exportXmlError": {
+      "title": "XML export error",
+      "description": "Could not export the XML to {{value}}."
+    },
+    "exportCsvError": {
+      "title": "CSV export error",
+      "description": "Could not export the CSV to {{value}}."
+    },
+    "importCodingTemplateError": {
+      "title": "Coding template import error",
+      "description": "Could not read the template {{value}}."
+    },
+    "exportCodingTemplateError": {
+      "title": "Coding template export error",
+      "description": "Could not save the template to {{value}}."
+    },
+    "userConnected": {
+      "title": "Device connected",
+      "description": "'{{value}}' joined the room."
+    },
+    "userDisconnected": {
+      "title": "Device disconnected",
+      "description": "'{{value}}' left the room."
     }
   },
   "organizer": {
@@ -81,6 +171,11 @@
       "linkVideo": {
         "title": "The video does not match",
         "description": "The chosen video does not match the original: it has a different frame rate or duration. The link was not changed."
+      },
+      "stopCapture": {
+        "title": "Stop recording",
+        "description": "Are you sure you want to stop the recording?",
+        "action": "Yes, stop"
       }
     }
   },

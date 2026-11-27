@@ -3,13 +3,16 @@
 mod services;
 mod state;
 
-use core_db::local_storage::LocalStore;
 use core_db::Db;
+use core_db::local_storage::LocalStore;
 use services::database::{tracking_event, workspace_databases, workspace_files};
-use services::{communication, export, file_system, fonts, local_storage::storage, media, media_process, recording, video_conversion};
+use services::{
+    capture_devices, communication, container, export, file_system, fonts, live_recorder,
+    local_storage::storage, media, media_process, recording, video_conversion,
+};
+use state::AppState;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use state::AppState;
 use tauri::Manager;
 
 // DIAGNOSTICO TEMPORAL: a veces la ventana ignora la orden de cierre y no se
@@ -33,9 +36,19 @@ fn close_debug<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: &str) {
         },
     };
     // Tope de tamaño: al pasarlo se empieza de nuevo.
-    let restart = std::fs::metadata(&path).map(|m| m.len() > CLOSE_LOG_LIMIT).unwrap_or(false);
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let file = std::fs::OpenOptions::new().create(true).write(true).append(!restart).truncate(restart).open(&path);
+    let restart = std::fs::metadata(&path)
+        .map(|m| m.len() > CLOSE_LOG_LIMIT)
+        .unwrap_or(false);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!restart)
+        .truncate(restart)
+        .open(&path);
     if let Ok(mut file) = file {
         let _ = writeln!(file, "{ms} pid={} {message}", std::process::id());
     }
@@ -45,8 +58,22 @@ fn close_debug<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: &str) {
 pub fn run() {
     tauri::Builder::default()
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => close_debug(window.app_handle(), &format!("window '{}' CloseRequested", window.label())),
-            tauri::WindowEvent::Destroyed => close_debug(window.app_handle(), &format!("window '{}' Destroyed", window.label())),
+            tauri::WindowEvent::CloseRequested { .. } => close_debug(
+                window.app_handle(),
+                &format!("window '{}' CloseRequested", window.label()),
+            ),
+            tauri::WindowEvent::Destroyed => {
+                close_debug(
+                    window.app_handle(),
+                    &format!("window '{}' Destroyed", window.label()),
+                );
+                // La segunda pantalla depende de la principal: se cierra con ella.
+                if window.label() == "main" {
+                    if let Some(second) = window.app_handle().get_webview_window("second-screen") {
+                        let _ = second.destroy();
+                    }
+                }
+            }
             _ => {}
         })
         .plugin(tauri_plugin_dialog::init())
@@ -59,16 +86,23 @@ pub fn run() {
                 )?;
             }
 
-            let data_dir = app.path().app_data_dir().expect("no se pudo resolver el directorio de datos de la app");
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("no se pudo resolver el directorio de datos de la app");
             std::fs::create_dir_all(&data_dir).ok();
 
-            let db = Db::open(data_dir.join("tobby-analytics.sqlite3").to_str().unwrap()).expect("no se pudo abrir la base local");
-            let storage = LocalStore::open_file(&data_dir.join("storage.sqlite3")).expect("no se pudo abrir el local-storage");
+            let db = Db::open(data_dir.join("tobby-analytics.sqlite3").to_str().unwrap())
+                .expect("no se pudo abrir la base local");
+            let storage = LocalStore::open_file(&data_dir.join("storage.sqlite3"))
+                .expect("no se pudo abrir el local-storage");
 
             app.manage(AppState::new(db, storage));
             app.manage(Arc::new(media_process::MediaProcesses::default()));
             app.manage(Arc::new(recording::Recordings::default()));
             app.manage(Arc::new(communication::LocalRoom::default()));
+            // Listas HLS de una captura compartida que quedó a medias en la sesión anterior.
+            live_recorder::cleanup_stale_hls();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -101,6 +135,8 @@ pub fn run() {
             file_system::ensure_dir,
             file_system::write_text_file,
             file_system::read_text_file,
+            file_system::read_binary_file_base64,
+            file_system::write_preset_asset,
             file_system::copy_file,
             file_system::move_path,
             file_system::open_folder,
@@ -116,16 +152,39 @@ pub fn run() {
             video_conversion::convert_video_start,
             video_conversion::trim_video_start,
             video_conversion::media_thumbnail,
-            video_conversion::media_waveform,
             media_process::media_process_cancel,
             recording::recording_start,
             recording::recording_write,
             recording::recording_finish,
             recording::recording_cancel,
+            recording::recording_recover,
+            capture_devices::capture_device_list,
+            capture_devices::capture_device_settings,
+            live_recorder::live_open,
+            live_recorder::live_close,
+            live_recorder::live_preview,
+            live_recorder::live_probe_url,
+            live_recorder::live_disk_free,
+            live_recorder::live_server_address,
+            live_recorder::live_start,
+            live_recorder::live_pause,
+            live_recorder::live_resume,
+            live_recorder::live_status,
+            live_recorder::live_stop,
             communication::local_room_start,
             communication::local_room_stop,
             communication::local_room_info,
             communication::local_room_publish,
+            communication::local_room_send,
+            communication::local_room_live_start,
+            communication::local_room_live_stop,
+            communication::local_room_video_start,
+            communication::local_room_video_stop,
+            communication::local_room_share,
+            communication::local_room_forget_devices,
+            container::write_container_file,
+            container::import_container_file,
+            container::make_temp_dir,
             services::coding::read_coding_file,
             services::coding::sequences::merge_coding_sequences,
         ])
@@ -148,8 +207,10 @@ pub fn run() {
             tauri::RunEvent::Exit => {
                 EXIT_OBSERVED.store(true, Ordering::SeqCst);
                 close_debug(app, "Exit");
-            },
-            tauri::RunEvent::Ready => close_debug(app, &format!("Ready v{}", app.package_info().version)),
+            }
+            tauri::RunEvent::Ready => {
+                close_debug(app, &format!("Ready v{}", app.package_info().version))
+            }
             _ => {}
         });
 }

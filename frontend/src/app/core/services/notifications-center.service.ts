@@ -33,6 +33,25 @@ export interface AppNotification extends NotificationData {
   isNew: boolean;
 }
 
+/** Avisos del catálogo (`notifications.<clave>` en i18n), como los de la referencia. */
+export type NotificationKey =
+  | 'workspaceRequired' | 'fileNoLongerExists' | 'containerExport' | 'videoExport' | 'videoShare' | 'videoConversion'
+  | 'captureVideoFileReferenced' | 'captureVideoFileInUse' | 'captureConnectionError' | 'captureError' | 'captureInactivity' | 'captureFinished'
+  | 'cameraAccessDenied' | 'microphoneAccessDenied' | 'importXmlError' | 'exportXmlError' | 'exportCsvError'
+  | 'importCodingTemplateError' | 'exportCodingTemplateError' | 'userConnected' | 'userDisconnected'
+  | 'noDiskSpace' | 'ioError' | 'unknownError' | 'createWorkspaceError';
+
+/**
+ * Qué tipo de error de disco es, como la referencia (sin espacio, lectura/escritura) o `null`
+ * si no es de disco. Reconoce los mensajes del sistema (Windows y Unix) que llegan desde Rust.
+ */
+export function classifyDiskError(error: unknown): 'noDiskSpace' | 'ioError' | null {
+  const text = String(error instanceof Error ? error.message : error);
+  if (/ENOSPC|no space left|not enough space|espacio (insuficiente|en (el )?disco)|os error 112\b|disk (is )?full/i.test(text)) return 'noDiskSpace';
+  if (/EACCES|EPERM|EBUSY|EIO\b|access is denied|acceso denegado|permission denied|being used by another process|otro proceso|os error (5|13|32|33)\b/i.test(text)) return 'ioError';
+  return null;
+}
+
 /** Centro de notificaciones: lista (la mas nueva primero) y visibilidad del panel. */
 @Injectable({ providedIn: 'root' })
 export class NotificationsCenterService {
@@ -61,6 +80,21 @@ export class NotificationsCenterService {
       }, notification.timeout);
     }
     return notification;
+  }
+
+  /** Un aviso del catálogo: título y texto (`description` u otra clave, ej. `error`) con sus valores. */
+  notify(key: NotificationKey, type: NotificationType, params: Record<string, unknown> = {}, descriptionKey = 'description', extra: string[] = []): AppNotification {
+    return this.addNotification({ type, title: `notifications.${key}.title`, description: [`notifications.${key}.${descriptionKey}`, ...extra], params });
+  }
+
+  /**
+   * Un error: si es de disco, el aviso de la referencia (sin espacio, lectura/escritura); si no,
+   * el aviso dado (o «error inesperado»). El mensaje original va debajo, para saber qué pasó.
+   */
+  notifyError(error: unknown, key: NotificationKey = 'unknownError', params: Record<string, unknown> = {}, descriptionKey = 'description'): AppNotification {
+    const detail = String(error instanceof Error ? error.message : error);
+    const disk = classifyDiskError(error);
+    return disk ? this.notify(disk, NotificationType.Error, params, 'description', [detail]) : this.notify(key, NotificationType.Error, params, descriptionKey, [detail]);
   }
 
   removeNotification(id: string): void {

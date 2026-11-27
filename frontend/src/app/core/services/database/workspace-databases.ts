@@ -51,6 +51,8 @@ export class WorkspaceDatabases {
   private readonly _pendingChanges = new Map<string, DocumentChange>();
   private _writing: Promise<void> = Promise.resolve();
   private _closing = false;
+  /** Copia de la segunda pantalla: los cambios quedan en memoria (los guarda la ventana principal). */
+  private _readOnly = false;
   private readonly _folderPath: string;
   private readonly _lastOpened = Date.now();
   private readonly _databases: { [K in DatabaseType]: BaseDatabase<DocumentByType[K]> };
@@ -161,6 +163,10 @@ export class WorkspaceDatabases {
     if (this._pendingChanges.size) await this._scheduleWrite();
   }
 
+  setReadOnly(): void {
+    this._readOnly = true;
+  }
+
   /** Cambios relacionados de varios tipos, visibles juntos y atomicos en SQLite. */
   applyChanges(changes: readonly DocumentChange[]): void {
     if (this._closing) throw new Error('El workspace se esta cerrando');
@@ -172,6 +178,7 @@ export class WorkspaceDatabases {
     }
     for (const change of batch) {
       this.getDatabase(change.dbType).applyLocal(change.id, change.document);
+      if (this._readOnly) continue;
       this._pendingChanges.set(JSON.stringify([change.dbType, change.id]), change);
     }
     if (batch.length) void this._scheduleWrite().catch(() => {});

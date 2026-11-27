@@ -135,6 +135,22 @@ export class DatabaseService {
     return this._workspaces.get(id) ?? null;
   }
 
+  /**
+   * Segunda pantalla: una copia en memoria del workspace que tiene abierto la
+   * ventana principal. No se abre ni se escribe (lo hace la principal); se
+   * llena con lo que ella manda.
+   */
+  mirror(info: { id: string; name: string; path: string }): WorkspaceDatabases {
+    let workspace = this._workspaces.get(info.id);
+    if (!workspace) {
+      workspace = new WorkspaceDatabases(info.id, info.name, info.path);
+      workspace.setReadOnly();
+      this._workspaces.set(info.id, workspace);
+      this.updateWorkspacesState();
+    }
+    return workspace;
+  }
+
   getWorkspace(id: string): WorkspaceUtils.WorkspaceInfo | null {
     return this._workspaces.get(id)?.workspace ?? this._workspacesState.get(id) ?? null;
   }
