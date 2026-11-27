@@ -19,6 +19,7 @@ let pad: CodingPadService;
 let fixture: ComponentFixture<CodingPadComponent> | null;
 let persisted: Map<string, Map<string, any>>;
 beforeEach(async () => {
+  localStorage.removeItem('tobby.coding-pad.templates.v1');
   persisted = new Map();
   fixture = null;
   vi.mocked(invoke)
@@ -120,6 +121,8 @@ it('rechaza posiciones no finitas y mantiene los límites al redimensionar', () 
 });
 
 it('un botón registra en el reloj del vídeo y el contador refleja los eventos', async () => {
+  // Por defecto el pad arranca en Editar (como Metrica); estas pruebas son de grabar.
+  pad.editing.set(false);
   const { root } = mount();
   (root.querySelector('button.element') as HTMLButtonElement).click();
   await fixture!.whenStable();
@@ -129,6 +132,7 @@ it('un botón registra en el reloj del vídeo y el contador refleja los eventos'
 });
 
 it('un atajo activa el código, se ignora al escribir y reconoce conflictos equivalentes', async () => {
+  pad.editing.set(false);
   const id = coding.codes()[0]._id;
   pad.saveAppearance(id, { ...pad.appearance(id), shortcut: 'Ctrl+1' });
   const { root } = mount();
@@ -193,6 +197,31 @@ it('arrastra con previsualización, guarda un solo cambio y Escape cancela', asy
   component.move(event(100, 80));
   board.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   expect(pad.items()[0].bounds.x).toBeCloseTo(0.115);
+});
+
+it('con zoom, el arrastre vertical sigue al ratón (el tablero mide 400 px por el zoom)', async () => {
+  const { component, root } = mount();
+  component.setEditing(true);
+  fixture!.detectChanges();
+  const board = root.querySelector('.board') as HTMLElement;
+  board.getBoundingClientRect = () => ({ width: 1000 }) as DOMRect;
+  board.setPointerCapture = () => {};
+  board.hasPointerCapture = () => false;
+  const id = coding.codes()[0]._id;
+  const event = (x: number, y: number) =>
+    ({ pointerId: 1, button: 0, clientX: x, clientY: y, preventDefault() {}, stopPropagation() {} }) as PointerEvent;
+  const startY = pad.items()[0].bounds.y;
+  for (const [zoom, pixels] of [[150, 120], [50, 40]] as const) {
+    component.zoom.set(zoom);
+    const y = pad.items()[0].bounds.y;
+    component.down(event(0, 0), id);
+    component.move(event(0, pixels));
+    component.up(event(0, pixels));
+    await fixture!.whenStable();
+    // 120 px en pantalla a 150 % son 80 px del tablero (0,2); 40 px a 50 % también son 80 px.
+    expect(pad.items()[0].bounds.y - y).toBeCloseTo(0.2);
+  }
+  expect(pad.items()[0].bounds.y - startY).toBeCloseTo(0.4);
 });
 
 it('la copia del timeline conserva el diseño y reasigna los vínculos', () => {
@@ -415,4 +444,112 @@ it('ordenar repetidamente no agrega cambios redundantes al historial', () => {
   const count = history.getCommands().length;
   pad.arrange();
   expect(history.getCommands()).toHaveLength(count);
+});
+
+it('desactivar el panel impide clics y atajos sin ocultar sus elementos', () => {
+  pad.editing.set(false);
+  pad.enabled.set(false);
+  const { root } = mount();
+  expect(root.querySelectorAll('.pad-item')).toHaveLength(3);
+  expect(root.querySelector('.board')?.classList.contains('inactive')).toBe(true);
+  (root.querySelector('button.element') as HTMLButtonElement).click();
+  expect(coding.events()).toHaveLength(0);
+  pad.activate(coding.codes()[0]._id, 1000);
+  expect(coding.events()).toHaveLength(0);
+});
+
+it('crea una plantilla propia solo en un panel vacío y en un único deshacer', async () => {
+  db.updateMany(D.Timeline, ['empty'], [{}]);
+  coding.selectTimeline({ workspaceId: 'ws', _id: 'empty' });
+  const history = TestBed.inject(UndoRedoService);
+  const before = history.getCommands().length;
+  pad.applyTemplate(0);
+  expect(coding.codes().map((code) => code.name)).toEqual(['Gol', 'Tiro', 'Pase clave', 'Recuperación', 'Pérdida', 'Falta']);
+  expect(coding.tags().map((tag) => tag.name)).toEqual(['Local', 'Visitante']);
+  expect(coding.captions()[0].name).toBe('Partido básico');
+  expect(history.getCommands()).toHaveLength(before + 1);
+  expect(() => pad.applyTemplate(1)).toThrow('panel vacío');
+  await history.undo();
+  expect(pad.items()).toHaveLength(0);
+});
+
+it('oculta vínculos y ajusta zoom y fondo sin alterar los datos', () => {
+  coding.linkTag(coding.codes()[0]._id, coding.tags()[0]._id, true);
+  const { component, root } = mount();
+  fixture!.detectChanges();
+  expect(root.querySelector('line')).not.toBeNull();
+  component.showLinks.set(false);
+  component.setZoom(173);
+  component.setBackground('#123456');
+  fixture!.detectChanges();
+  expect(root.querySelector('line')).toBeNull();
+  expect(component.zoom()).toBe(170);
+  expect((root.querySelector('.board') as HTMLElement).style.backgroundColor).toBe('rgb(18, 52, 86)');
+  expect(pad.links()).toHaveLength(1);
+  expect(db.getById(D.Timeline, ref._id)).toMatchObject({ codingPadBackgroundColor: '#123456', codingPadZoom: 1.7 });
+});
+
+it('añade una imagen estática al panel y conserva su ruta', () => {
+  const id = pad.addImage('C:\\equipo\\escudo.png');
+  const image = coding.captions().find((item) => item._id === id)!;
+  expect(image.name).toBe('escudo.png');
+  expect(image.options?.['image']?.path).toBe('C:\\equipo\\escudo.png');
+  expect(pad.items().find((item) => item.item._id === id)?.bounds.width).toBe(.3);
+});
+
+it('crea códigos, etiquetas y estáticos directamente desde el panel', () => {
+  const code = pad.addCode('Remate');
+  const tag = pad.addTag('Izquierda');
+  const heading = pad.addStatic('heading', 'Ataque organizado');
+  expect(coding.codes().find((item) => item._id === code)?.name).toBe('Remate');
+  expect(coding.tags().find((item) => item._id === tag)?.name).toBe('Izquierda');
+  expect(coding.captions().find((item) => item._id === heading)?.name).toBe('Ataque organizado');
+});
+
+it('copia, pega y elimina una selección con sus eventos y vínculos', () => {
+  const code = coding.codes()[0]._id;
+  const tag = coding.tags()[0]._id;
+  coding.linkTag(code, tag, true);
+  coding.record(code, 1000);
+  expect(pad.copy([code, tag])).toBe(2);
+  const copies = pad.paste();
+  expect(copies).toHaveLength(2);
+  expect(pad.links()).toHaveLength(2);
+  pad.remove([code]);
+  expect(coding.codes().some((item) => item._id === code)).toBe(false);
+  expect(coding.events()).toHaveLength(0);
+  expect(pad.links().every((link) => link.from.item._id !== code)).toBe(true);
+});
+
+it('admite vínculo absoluto entre dos elementos cualesquiera', () => {
+  const code = coding.codes()[0]._id;
+  const caption = coding.captions()[0]._id;
+  pad.linkSelection([code, caption], 'absolute' as any);
+  expect(coding.links()[0].options?.['type']?.selected).toBe('absolute');
+  expect(pad.links()[0].from.item._id).toBe(code);
+  expect(pad.links()[0].to.item._id).toBe(caption);
+});
+
+it('guarda una plantilla del usuario y la reconstruye con vínculos e IDs nuevos', () => {
+  coding.linkTag(coding.codes()[0]._id, coding.tags()[0]._id, false);
+  const oldIds = new Set(pad.items().map((view) => view.item._id));
+  pad.saveTemplate('Presión propia');
+  expect(pad.savedTemplates().map((item) => item.name)).toContain('Presión propia');
+  db.updateMany(D.Timeline, ['from-template'], [{}]);
+  coding.selectTimeline({ workspaceId: 'ws', _id: 'from-template' });
+  pad.applySavedTemplate(0);
+  expect(pad.items()).toHaveLength(3);
+  expect(pad.items().every((view) => !oldIds.has(view.item._id))).toBe(true);
+  expect(coding.links()[0].options?.['type']?.selected).toBe('deactivation');
+});
+
+it('convierte un elemento y elimina referencias incompatibles en un solo cambio', async () => {
+  const tag = coding.tags()[0]._id;
+  coding.linkTag(coding.codes()[0]._id, tag, true);
+  const converted = pad.convert(tag, D.CodingStatic);
+  expect(coding.tags().some((item) => item._id === tag)).toBe(false);
+  expect(coding.captions().some((item) => item._id === converted)).toBe(true);
+  expect(coding.links()).toHaveLength(0);
+  await TestBed.inject(UndoRedoService).undo();
+  expect(coding.tags().some((item) => item._id === tag)).toBe(true);
 });

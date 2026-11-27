@@ -82,18 +82,25 @@ export function buildMergedCodeName(names: readonly string[]): string {
   if (unique.length === 1) {
     return unique[0];
   }
-  const commonPrefix = getCommonPrefix(unique);
-  const commonSuffix = getCommonSuffix(unique, commonPrefix.length);
+  let commonPrefix = getCommonPrefix(unique);
+  let commonSuffix = getCommonSuffix(unique, commonPrefix.length);
+  // Si algún nombre es todo palabras en común («Gol» con «Gol copia»), quitarlas lo
+  // dejaría vacío («Gol: C + »): ahí no se abrevia por lo común (la referencia sí lo hacía).
+  const rest = (name: string) => {
+    const words = name.split(' ');
+    return words.slice(commonPrefix.length, words.length - commonSuffix.length).join(' ');
+  };
+  if (unique.some((name) => !rest(name).trim())) {
+    commonPrefix = [];
+    commonSuffix = [];
+  }
   if (commonPrefix.length === 0 && commonSuffix.length === 0) {
     const fullName = unique.join(MergedNameSeparator);
     if (fullName.length <= MergedNameMaxLength) {
       return fullName;
     }
   }
-  const initials = unique.map((name) => {
-    const words = name.split(' ');
-    return toInitials(words.slice(commonPrefix.length, words.length - commonSuffix.length).join(' '));
-  });
+  const initials = unique.map((name) => toInitials(rest(name)));
   const label = [...commonPrefix, ...commonSuffix].join(' ');
   const prefix = label ? `${label}: ` : '';
   const assembled = `${prefix}${initials.join(MergedNameSeparator)}`;

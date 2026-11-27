@@ -21,12 +21,20 @@ import { applyCodingTemplate, buildCodingCsv, buildCodingTemplate, buildCodingXm
 import { CodingImportActionType } from './models/import-action.model';
 import { buildMergedCodeName, mergeEventsAcrossCodes, type MergeSequenceMode, type MergeSequenceStopConditions } from './utils/coding-merge-sequences.utils';
 import { CommunicationService } from '../communication/communication.service';
+import { NotificationsCenterService, type NotificationKey } from '../notifications-center.service';
+import { DuplicateCodingImportError } from './coding-import';
+import type { CodingTagDocument } from '../database/coding-databases';
+import { createCodingTagGroup } from '../../factories/coding/coding-simple.factory';
+
+/** Lo que hace falta de un evento para navegar entre ellos. */
+type CodingEventDocumentLike = { _id: string; startTime: number; endTime: number };
 
 @Injectable({ providedIn: 'root' })
 export class CodingService {
   private readonly elements = inject(CodingElementsService);
   private readonly organizer = inject(OrganizerService);
   private readonly communication = inject(CommunicationService);
+  private readonly notifications = inject(NotificationsCenterService);
   private readonly target = signal<CodingTimelineRef | null>(null);
   readonly timeline = this.target.asReadonly();
   readonly filter = signal<SearchExpression | null>(null);
@@ -36,7 +44,7 @@ export class CodingService {
   readonly recordingEvent = this.recording.asReadonly();
   private lastEventId: string | null = null;
 
-  private list<K extends DatabaseType.CodingCode | DatabaseType.CodingEvent | DatabaseType.CodingTag | DatabaseType.CodingTagGroup | DatabaseType.CodingLink | DatabaseType.CodingStatic>(kind: K) {
+  private list<K extends DatabaseType.CodingCode | DatabaseType.CodingEvent | DatabaseType.CodingTag | DatabaseType.CodingTagGroup | DatabaseType.CodingLink | DatabaseType.CodingStatic | DatabaseType.CodingImport>(kind: K) {
     const timeline = this.target();
     return timeline ? this.elements.items(timeline.workspaceId, timeline._id, kind) : [];
   }
@@ -44,6 +52,9 @@ export class CodingService {
   readonly codes = computed(() => this.list(DatabaseType.CodingCode).sort((a, b) => a.order - b.order));
   readonly codeNames = computed(() => new Map(this.codes().map(code => [code._id, code.name])));
   readonly tags = computed(() => this.list(DatabaseType.CodingTag));
+  readonly tagGroups = computed(() => this.list(DatabaseType.CodingTagGroup));
+  /** Archivos importados (XML/CSV) de los que vienen eventos: sirven para filtrar. */
+  readonly imports = computed(() => this.list(DatabaseType.CodingImport));
   readonly captions = computed(() => this.list(DatabaseType.CodingStatic));
   readonly links = computed(() => this.list(DatabaseType.CodingLink));
   readonly events = computed(() => this.list(DatabaseType.CodingEvent).sort((a, b) => a.startTime - b.startTime));
@@ -59,6 +70,7 @@ export class CodingService {
   });
 
   selectTimeline(timeline: CodingTimelineRef | null): void {
+    this.playedEvent.set(null);
     this.pendingTags.set(new Set());
     this.lastEventId = null;
     this.recording.set(null);
@@ -74,10 +86,15 @@ export class CodingService {
     return timeline;
   }
 
+  /** Número original para un código nuevo: el siguiente libre (así «#n» no se repite tras borrar o duplicar). */
+  private nextOriginalOrder(): number {
+    return this.codes().reduce((max, code) => Math.max(max, code.originalOrder ?? code.order), -1) + 1;
+  }
+
   addCode(name: string): void {
     const timeline = this.active();
     if (!name.trim()) throw new Error('Escribe el nombre del codigo');
-    const code = createCodingCode({ name: name.trim(), order: this.codes().length }, timeline);
+    const code = createCodingCode({ name: name.trim(), order: this.codes().length, originalOrder: this.nextOriginalOrder() }, timeline);
     this.elements.save(timeline.workspaceId, [code]);
   }
 
@@ -134,6 +151,76 @@ export class CodingService {
     this.selectedEvents.update((current) => current.filter((id) => !wanted.has(id)));
     if (this.lastEventId && wanted.has(this.lastEventId)) this.lastEventId = null;
     return removed.length;
+  }
+
+  /** Cambia el color propio de un evento. */
+  setEventColor(id: string, color: string): void {
+    const ref = this.active();
+    const event = this.events().find(item => item._id === id);
+    if (!event || event.options.color?.color === color) return;
+    this.elements.save(ref.workspaceId, [{ ...event, options: { ...event.options, color: { ...event.options.color, color } } }]);
+  }
+
+  /** Reemplaza las etiquetas de un evento (como «Ajustes de Evento» de la referencia). */
+  setEventTags(id: string, tagIds: string[]): void {
+    const ref = this.active();
+    const event = this.events().find(item => item._id === id);
+    if (!event) return;
+    const next = [...new Set(tagIds)];
+    if (event.tagIds.length === next.length && event.tagIds.every((t, i) => t === next[i])) return;
+    this.elements.save(ref.workspaceId, [{ ...event, tagIds: next }]);
+  }
+
+  /** Renombra una etiqueta (como «Ajustes de Etiqueta» de la referencia). */
+  renameTag(id: string, name: string): void {
+    const ref = this.active();
+    const tag = this.tags().find(item => item._id === id);
+    const text = name.trim();
+    if (!tag || !text || tag.name === text) return;
+    this.elements.save(ref.workspaceId, [{ ...tag, name: text, options: { ...(tag.options as Record<string, unknown>), name: { ...(tag.options as Record<string, any>)['name'], text } } }]);
+  }
+
+  /** Cambia opciones de una etiqueta (tipo de inserción, atajo, color…). */
+  updateTagOptions(id: string, patch: Record<string, unknown>): void {
+    const ref = this.active();
+    const tag = this.tags().find(item => item._id === id);
+    if (!tag || !Object.keys(patch).length) return;
+    const options = { ...(tag.options as Record<string, unknown>), ...patch } as CodingTagDocument['options'];
+    this.elements.save(ref.workspaceId, [{ ...tag, options }]);
+  }
+
+  /** Mueve una etiqueta a un grupo ('' = sin grupo). */
+  setTagGroup(id: string, groupId: string): void {
+    const ref = this.active();
+    const tag = this.tags().find(item => item._id === id);
+    if (!tag || tag.groupId === groupId) return;
+    this.elements.save(ref.workspaceId, [{ ...tag, groupId }]);
+  }
+
+  /** Crea un grupo de etiquetas nuevo y devuelve su id. */
+  addTagGroup(name: string): string {
+    const timeline = this.active();
+    const group = createCodingTagGroup({ name: name.trim() || 'Grupo', order: this.tagGroups().length }, timeline);
+    this.elements.save(timeline.workspaceId, [group]);
+    return group._id;
+  }
+
+  /** Renombra un grupo de etiquetas. */
+  renameTagGroup(id: string, name: string): void {
+    const ref = this.active();
+    const group = this.tagGroups().find(item => item._id === id);
+    const text = name.trim();
+    if (!group || !text || group.name === text) return;
+    this.elements.save(ref.workspaceId, [{ ...group, name: text }]);
+  }
+
+  /** Reemplaza los grupos de etiquetas asociados a un código («Etiquetas de secuencia»). */
+  setCodeTagGroups(id: string, tagGroupIds: string[]): void {
+    const ref = this.active();
+    const code = this.codes().find(item => item._id === id);
+    if (!code) return;
+    const next = [...new Set(tagGroupIds)];
+    this.elements.save(ref.workspaceId, [{ ...code, tagGroupIds: next }]);
   }
 
   /** Cambia las notas de un evento. */
@@ -213,26 +300,102 @@ export class CodingService {
     this.recording.set(null);
   }
 
+  /**
+   * Une en secuencias los eventos de esos códigos (en el orden de la línea de
+   * tiempo) y las guarda en un código nuevo, justo debajo del último de ellos
+   * (como la referencia). Devuelve cuántos eventos creó.
+   */
   async mergeSequences(codeIds: string[], mode: MergeSequenceMode, stop: MergeSequenceStopConditions): Promise<number> {
     const timeline = this.active();
-    const selected = [...new Set(codeIds)].map(id => this.codeAt(id, 0));
+    const selected = [...new Set(codeIds)].map(id => this.codeAt(id, 0)).sort((a, b) => a.order - b.order);
     const events = this.events();
     const sequences = await mergeEventsAcrossCodes(events, selected.map(code => code._id), mode, stop);
     if (this.target() !== timeline || this.events() !== events) throw new Error('La secuencia cambio durante la union');
     this.active();
     if (!sequences.length) return 0;
-    const code = createCodingCode({ name: buildMergedCodeName(selected.map(code => code.name)), order: this.codes().length }, timeline);
+    const tagGroupIds = [...new Set(selected.flatMap(code => code.tagGroupIds ?? []))];
+    const code = createCodingCode({ name: buildMergedCodeName(selected.map(code => code.name)), order: 0, originalOrder: this.nextOriginalOrder(), tagGroupIds }, timeline);
+    const ordered = [...this.codes()];
+    ordered.splice(ordered.indexOf(selected[selected.length - 1]) + 1, 0, code);
+    const eventColor = (code.options as Record<string, any>)['eventColor']?.color;
     const merged = sequences.map(sequence => {
       const event = createCodingEvent({ startTime: sequence.startTime, endTime: sequence.endTime, tagIds: sequence.tagIds }, timeline._id, code);
       event.options.notes.text = sequence.notes;
+      if (eventColor) event.options.color = { color: eventColor };
       return event;
     });
-    this.elements.save(timeline.workspaceId, [code, ...merged]);
+    const reordered = ordered.flatMap((item, order) => (item === code ? [{ ...code, order }] : item.order === order ? [] : [{ ...item, order }]));
+    this.elements.save(timeline.workspaceId, [...reordered, ...merged]);
+    this.selectCodes([code._id]);
     return merged.length;
   }
 
+  /** «Fusionar desde eventos» de la referencia: los códigos de los eventos elegidos (al menos dos distintos). */
+  mergeSequencesFromEvents(eventIds: readonly string[], mode: MergeSequenceMode, stop: MergeSequenceStopConditions): Promise<number> {
+    const wanted = new Set(eventIds);
+    const codeIds = [...new Set(this.events().filter(event => wanted.has(event._id)).map(event => event.codeId))];
+    if (codeIds.length < 2) throw new Error('Elige eventos de al menos dos códigos');
+    return this.mergeSequences(codeIds, mode, stop);
+  }
+
+  /**
+   * «Fusionar eventos superpuestos» de la referencia: dentro de cada código, los
+   * eventos que se pisan quedan en uno solo (el primero, alargado, con todas las
+   * etiquetas y notas). Un paso de deshacer. Devuelve cuántos eventos quitó.
+   */
+  mergeOverlappingEvents(): number {
+    const ref = this.active();
+    const byCode = new Map<string, ReturnType<CodingService['events']>[number][]>();
+    for (const event of this.events()) {
+      const list = byCode.get(event.codeId);
+      if (list) list.push(event); else byCode.set(event.codeId, [event]);
+    }
+    const updated: ReturnType<CodingService['events']>[number][] = [];
+    const removed: ReturnType<CodingService['events']>[number][] = [];
+    for (const list of byCode.values()) {
+      list.sort((a, b) => a.startTime - b.startTime || (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+      let group: typeof list = [];
+      let end = -Infinity;
+      const flush = () => {
+        if (group.length > 1) {
+          const [first, ...rest] = group;
+          const tagIds = [...new Set(group.flatMap(event => event.tagIds))];
+          const notes = group.map(event => event.options.notes?.text ?? '').filter(Boolean);
+          const endTime = Math.max(...group.map(event => event.endTime));
+          updated.push({ ...first, endTime, tagIds, eventTime: first.eventTime > endTime ? (first.startTime + endTime) / 2 : first.eventTime,
+            options: { ...first.options, notes: { ...first.options.notes, text: notes.length > 1 ? notes.join('\n') : (first.options.notes?.text ?? '') } } });
+          removed.push(...rest);
+        }
+        group = [];
+      };
+      for (const event of list) {
+        if (group.length && event.startTime < end) { group.push(event); end = Math.max(end, event.endTime); continue; }
+        flush();
+        group = [event];
+        end = event.endTime;
+      }
+      flush();
+    }
+    if (!removed.length) return 0;
+    this.elements.save(ref.workspaceId, updated, removed);
+    const gone = new Set(removed.map(event => event._id));
+    this.selectedEvents.update(current => current.filter(id => !gone.has(id)));
+    return removed.length;
+  }
+
   importFile(path: string, mode = CodingImportActionType.MergeLocal, allowDuplicates = false): Promise<number> {
-    return importCodingFile(this.elements, this.active(), path, mode, allowDuplicates);
+    return this.reportFailure('importXmlError', path, () => importCodingFile(this.elements, this.active(), path, mode, allowDuplicates));
+  }
+
+  /** Como la referencia: si falla leer o escribir el archivo, además del error queda su aviso. */
+  private async reportFailure<T>(key: NotificationKey, path: string, run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      // Importar dos veces lo mismo no es un fallo: se pregunta qué hacer.
+      if (!(error instanceof DuplicateCodingImportError)) this.notifications.notifyError(error, key, { value: path });
+      throw error;
+    }
   }
 
   // -- Exportar e importar (XML, CSV, plantillas) -----------------------------
@@ -248,14 +411,14 @@ export class CodingService {
   /** Eventos y códigos de la secuencia como XML de la referencia. Devuelve cuántos eventos escribió. */
   async exportXml(path: string): Promise<number> {
     const data = this.exportData();
-    await invoke('write_text_file', { path, content: buildCodingXml(data) });
+    await this.reportFailure('exportXmlError', path, () => invoke('write_text_file', { path, content: buildCodingXml(data) }));
     return data.events.length;
   }
 
   /** Resumen en CSV: eventos por código, etiqueta y grupo. Devuelve cuántos eventos cuenta. */
   async exportCsv(path: string): Promise<number> {
     const data = this.exportData();
-    await invoke('write_text_file', { path, content: buildCodingCsv(data) });
+    await this.reportFailure('exportCsvError', path, () => invoke('write_text_file', { path, content: buildCodingCsv(data) }));
     return data.events.length;
   }
 
@@ -264,14 +427,14 @@ export class CodingService {
     this.active();
     const codes = this.codes();
     const content = buildCodingTemplate({ codes, tagGroups: this.list(DatabaseType.CodingTagGroup), tags: this.tags(), statics: this.captions(), links: this.links() });
-    await invoke('write_text_file', { path, content });
+    await this.reportFailure('exportCodingTemplateError', path, () => invoke('write_text_file', { path, content }));
     return codes.length;
   }
 
   /** Suma los elementos de una plantilla a esta secuencia (un paso de deshacer). Devuelve cuántos agregó. */
   async importTemplate(path: string): Promise<number> {
     const ref = this.active();
-    const template = parseCodingTemplate(await invoke<string>('read_text_file', { path }));
+    const template = await this.reportFailure('importCodingTemplateError', path, async () => parseCodingTemplate(await invoke<string>('read_text_file', { path })));
     if (this.target() !== ref) throw new Error('La secuencia cambió mientras se leía la plantilla');
     const { items, added } = applyCodingTemplate(template, ref, {
       codes: this.codes(), tagGroups: this.list(DatabaseType.CodingTagGroup), tags: this.tags(), links: this.links(),
@@ -291,6 +454,15 @@ export class CodingService {
     if (ids.length !== current.length || ids.some((id, index) => id !== current[index])) this.selectedCodes.set([...ids]);
   }
 
+  private readonly selectedTags = signal<readonly string[]>([]);
+  /** Etiqueta elegida en el pad de codificación (edición): muestra sus ajustes en el inspector. */
+  readonly selectedTagIds = this.selectedTags.asReadonly();
+
+  selectTags(ids: readonly string[]): void {
+    const current = this.selectedTags();
+    if (ids.length !== current.length || ids.some((id, i) => id !== current[i])) this.selectedTags.set([...ids]);
+  }
+
   /** Guarda el orden dado (los que cambian de lugar), en un paso de deshacer. */
   private saveCodeOrder(ordered: readonly CodingCodeDocument[], extra: readonly CodingCodeDocument[] = []): void {
     const ref = this.active();
@@ -305,7 +477,7 @@ export class CodingService {
     if (!name.trim()) throw new Error('Escribe el nombre del codigo');
     const ordered = [...this.codes()];
     const position = index === null ? ordered.length : Math.max(0, Math.min(ordered.length, index));
-    const code = createCodingCode({ name: name.trim(), order: position }, timeline);
+    const code = createCodingCode({ name: name.trim(), order: position, originalOrder: this.nextOriginalOrder() }, timeline);
     ordered.splice(position, 0, code);
     this.saveCodeOrder(ordered, [code]);
     return code._id;
@@ -319,16 +491,29 @@ export class CodingService {
     this.elements.save(ref.workspaceId, [{ ...code, name: text, options: { ...code.options, name: { ...(code.options as Record<string, any>)['name'], text } } }]);
   }
 
+  /**
+   * Cambia opciones de un código (color, atajo, tiempo antes/después, tipo de guardado…), como
+   * los «Ajustes de Código» de la referencia. Solo toca las claves que se pasan.
+   */
+  updateCodeOptions(id: string, patch: Record<string, unknown>): void {
+    const ref = this.active();
+    const code = this.codes().find((item) => item._id === id);
+    if (!code || !Object.keys(patch).length) return;
+    const options = { ...(code.options as Record<string, unknown>), ...patch } as CodingCodeDocument['options'];
+    this.elements.save(ref.workspaceId, [{ ...code, options }]);
+  }
+
   /** Copia esos códigos (sin sus eventos), cada copia justo debajo del original. */
   duplicateCodes(ids: readonly string[] = this.selectedCodes()): string[] {
     const timeline = this.active();
     const wanted = new Set(ids);
     const ordered: CodingCodeDocument[] = [];
     const copies: CodingCodeDocument[] = [];
+    let next = this.nextOriginalOrder();
     for (const code of this.codes()) {
       ordered.push(code);
       if (!wanted.has(code._id)) continue;
-      const copy = createCodingCode({ name: `${code.name} copia`, order: 0, options: structuredClone(code.options) as CodingCodeDocument['options'] }, timeline);
+      const copy = createCodingCode({ name: `${code.name} copia`, order: 0, originalOrder: next++, options: structuredClone(code.options) as CodingCodeDocument['options'] }, timeline);
       (copy.options as Record<string, any>)['name'] = { ...(copy.options as Record<string, any>)['name'], text: copy.name };
       ordered.push(copy);
       copies.push(copy);
@@ -377,6 +562,35 @@ export class CodingService {
     this.saveCodeOrder(sorted);
   }
 
+  /** «Reasignar orden» de la referencia: el orden actual pasa a ser el original (y la numeración «#n»). */
+  reassignCodeOrder(): void {
+    const ref = this.active();
+    const changed = this.codes().flatMap((code, order) => (code.order === order && code.originalOrder === order ? [] : [{ ...code, order, originalOrder: order }]));
+    if (changed.length) this.elements.save(ref.workspaceId, changed);
+  }
+
+  /**
+   * «Añadir evento» de la referencia: un evento de ese código en `time`, con su
+   * tiempo antes/después. Un código sin tiempo después (de grabación) no queda
+   * con duración cero: termina `postTime` después. Devuelve su id.
+   */
+  addEventAt(codeId: string, time: number): string {
+    const ref = this.active();
+    const code = this.codeAt(codeId, time);
+    const options = (code.options ?? {}) as Record<string, any>;
+    const fps = this.elements.workspace(ref.workspaceId).getById(DatabaseType.Timeline, ref._id)?.fps || 25;
+    const frame = 1000 / fps;
+    const payload = options['hasPostTime']?.checked ? null : { endTime: time + (Number(options['postTime']?.value) || 0) };
+    const event = createCodingEvent(payload, ref._id, code, time);
+    // Sin tiempo antes ni después quedaría de duración cero (no se podría editar): dura al menos un cuadro.
+    if (event.endTime - event.startTime < frame) {
+      event.endTime = event.startTime + frame;
+      event.eventTime = (event.startTime + event.endTime) / 2;
+    }
+    this.elements.save(ref.workspaceId, [event]);
+    return event._id;
+  }
+
   /** Vuelve al orden en que se crearon los códigos. */
   resetCodeOrder(): void {
     this.saveCodeOrder([...this.codes()].sort((a, b) => (a.originalOrder ?? a.order) - (b.originalOrder ?? b.order)));
@@ -405,20 +619,30 @@ export class CodingService {
    * - al ajustar un borde, el momento solo se toca si queda fuera del intervalo
    *   (pasa al punto medio).
    */
-  private updateEventTimes(changes: readonly { id: string; startTime: number; endTime: number }[], move = false): number {
+  private updateEventTimes(changes: readonly { id: string; startTime: number; endTime: number; codeId?: string }[], move = false): number {
     const ref = this.active();
     const byId = new Map(this.events().map((event) => [event._id, event]));
-    const updated = changes.flatMap(({ id, startTime, endTime }) => {
+    const codes = new Set(this.codes().map((code) => code._id));
+    const updated = changes.flatMap(({ id, startTime, endTime, codeId }) => {
       const event = byId.get(id);
       const start = Math.round(startTime);
       const end = Math.round(endTime);
-      if (!event || start < 0 || end <= start || (event.startTime === start && event.endTime === end)) return [];
+      const newCode = codeId && codeId !== event?.codeId && codes.has(codeId) ? codeId : null;
+      if (!event || start < 0 || end <= start || (event.startTime === start && event.endTime === end && !newCode)) return [];
       const shifted = event.eventTime + (start - event.startTime);
       const eventTime = move ? shifted : event.eventTime < start || event.eventTime > end ? Math.floor((start + end) * 0.5) : event.eventTime;
-      return [{ ...event, startTime: start, endTime: end, eventTime }];
+      return [{ ...event, startTime: start, endTime: end, eventTime, ...(newCode ? { codeId: newCode } : {}) }];
     });
     if (updated.length) this.elements.save(ref.workspaceId, updated);
     return updated.length;
+  }
+
+  /**
+   * Eventos arrastrados en la línea de tiempo: nuevos tiempos y, si se soltaron
+   * en la fila de otro código, ese código. Todo en un paso de deshacer.
+   */
+  moveEvents(changes: readonly { id: string; startTime: number; endTime: number; codeId?: string }[]): number {
+    return this.updateEventTimes(changes, true);
   }
 
   /**
@@ -513,6 +737,86 @@ export class CodingService {
     return { timeline, cutouts, name };
   }
 
+  /**
+   * «Exportar como vídeo» de la referencia: cada evento como un tramo de la
+   * secuencia (mismo video, con el inicio y el fin del evento), sin guardarlo en
+   * el organizador. `title` propone el nombre del archivo único.
+   */
+  eventExportTimelines(ids: readonly string[] = this.selectedEvents()): { title: string; sourceTimelineId: string; timelines: TimelineDocument[] } | null {
+    const built = this.buildCutouts(ids);
+    if (!built) return null;
+    const { timeline, cutouts, name } = built;
+    return {
+      title: name ?? timeline.name,
+      sourceTimelineId: timeline._id,
+      timelines: cutouts.map((cutout, index) => ({
+        ...timeline,
+        _id: `${timeline._id}#evento-${index + 1}`,
+        name: cutout.name,
+        notes: cutout.notes,
+        tags: cutout.tags,
+        startOffset: Math.max(0, cutout.startTime - timeline.start),
+        endOffset: Math.max(0, timeline.end - cutout.endTime),
+      })),
+    };
+  }
+
+  // -- Evento en reproducción y navegación entre eventos (como la referencia) --
+
+  private readonly playedEvent = signal<string | null>(null);
+  /** Evento que se está reproduciendo (doble clic o anterior/siguiente): se ve con borde celeste. */
+  readonly eventIdPlayed = this.playedEvent.asReadonly();
+
+  setEventIdPlayed(id: string | null): void {
+    this.playedEvent.set(id && this.events().some((event) => event._id === id) ? id : null);
+  }
+
+  /**
+   * Siguiente o anterior evento desde `time` (Ctrl+↓ / Ctrl+↑ en codificación),
+   * con las reglas de la referencia: si el que se reproduce está entre varios
+   * elegidos, se recorren los elegidos (dando la vuelta); si no, los eventos de
+   * la secuencia por su inicio (o, sin nada en reproducción, el primer elegido).
+   * Lo deja en reproducción y elegido. Devuelve el evento o `null` si no hay.
+   */
+  adjacentEvent(direction: 'next' | 'previous', time: number, fps = 25, onlyIds: ReadonlySet<string> | null = null): CodingEventDocumentLike | null {
+    const round = (ms: number) => Math.round(Math.round(ms * fps / 1000) * 1000 / fps);
+    const all = this.events().filter((event) => !onlyIds || onlyIds.has(event._id)).sort((a, b) => a.startTime - b.startTime);
+    const selectedIds = new Set(this.selectedEvents());
+    const selected = all.filter((event) => selectedIds.has(event._id));
+    const played = this.playedEvent();
+    const playedIndex = played ? selected.findIndex((event) => event._id === played) : -1;
+    let next: CodingEventDocumentLike | null = null;
+    if (!played && selected.length > 0) next = selected[0];
+    else if (played && playedIndex >= 0 && selected.length > 1) {
+      const offset = direction === 'next' ? 1 : -1;
+      next = selected[(playedIndex + offset + selected.length) % selected.length];
+    } else {
+      const list = selected.length > 1 ? selected : all;
+      if (!list.length) return null;
+      const now = selected.length === 0 || playedIndex < 0 ? time : round(selected[0].startTime);
+      if (direction === 'next') {
+        let passed = false;
+        for (const event of list) {
+          if (event._id !== played && (round(event.startTime) > now || passed)) { next = event; break; }
+          if (event._id === played && !passed) passed = true;
+        }
+        next ??= list[0];
+      } else {
+        let passed = false;
+        for (let i = list.length - 1; i >= 0; i--) {
+          const event = list[i];
+          if (event._id !== played && (round(event.startTime) < now || passed)) { next = event; break; }
+          if (event._id === played && !passed) passed = true;
+        }
+        next ??= list[list.length - 1];
+      }
+    }
+    if (!next) return null;
+    this.playedEvent.set(next._id);
+    if (!selectedIds.has(next._id)) this.selectEvents([next._id]);
+    return next;
+  }
+
   /** Nombre que se propone para la lista nueva de esos eventos (vacío si son de varios códigos). */
   suggestedContainerName(ids: readonly string[] = this.selectedEvents()): string {
     return this.buildCutouts(ids)?.name ?? '';
@@ -562,17 +866,31 @@ export class CodingService {
         return (await this.organizer.saveCutoutsIntoContainerId(timeline, cutouts, containerId, workspaceId)).length;
       }
       case ContainerActionType.New: {
-        const name = newContainerName.trim();
-        if (!name) return 0;
         const parentId = this.organizer.getDestinationContainerIdByWorkspaceId(workspaceId, timeline.parentId ?? null, false);
-        // La carpeta y sus clips: un solo paso de deshacer.
-        const undoRedoId = getUndoRedoId('save-selected-items-into-organizer');
-        const container = this.organizer.addContainers(workspaceId, [{ parentId, name }], undoRedoId, true)[0];
-        const created = await this.organizer.saveCutoutsIntoContainerId(timeline, cutouts, container._id, workspaceId, undoRedoId);
-        this.trackLastUsedContainer(workspaceId, container._id);
-        return created.length;
+        return this.saveEventsIntoNewContainer(ids, parentId, newContainerName);
       }
     }
+  }
+
+  /** Carpetas del proyecto de la secuencia abierta (para elegir destino en los menús). */
+  containersForMenu(): { _id: string; name: string; parentId: string | null; order: number }[] {
+    const workspaceId = this.target()?.workspaceId;
+    if (!workspaceId) return [];
+    return [...this.organizer.getContainersByWorkspaceId(workspaceId).values()]
+      .map((container) => ({ _id: container._id, name: container.name, parentId: container.parentId ?? null, order: container.order ?? 0 }));
+  }
+
+  /** «Crear lista en carpeta»: carpeta nueva dentro de `parentId` (`null`: la raíz) con los clips, en un paso de deshacer. */
+  async saveEventsIntoNewContainer(ids: readonly string[], parentId: string | null, newContainerName: string): Promise<number> {
+    const name = newContainerName.trim();
+    const built = name ? this.buildCutouts(ids) : null;
+    if (!built) return 0;
+    const workspaceId = built.timeline.workspaceId;
+    const undoRedoId = getUndoRedoId('save-selected-items-into-organizer');
+    const container = this.organizer.addContainers(workspaceId, [{ parentId, name }], undoRedoId, true)[0];
+    const created = await this.organizer.saveCutoutsIntoContainerId(built.timeline, built.cutouts, container._id, workspaceId, undoRedoId);
+    this.trackLastUsedContainer(workspaceId, container._id);
+    return created.length;
   }
 
   /** Recortes de esos eventos en una carpeta dada (`null`: la de la secuencia). */

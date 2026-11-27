@@ -15,15 +15,46 @@ import { containerActionOfMenuId, flashStatus, saveAsClipMenuItems, saveEventsAs
 /** Una fila de la tabla de eventos. */
 export interface CodingEventRow {
   id: string;
+  codeId: string;
   code: string;
   start: number;
   end: number;
   duration: number;
   notes: string;
   tags: string;
+  tagIds: string[];
 }
 
 const time = (ms: unknown) => formatSequenceTime(Number(ms));
+
+const normalizeSearch = (value: unknown) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase();
+
+/**
+ * Búsqueda visible de eventos. Los términos libres buscan en todos los campos;
+ * `id:`, `code:`, `tag:` y `note:` restringen el campo. Varios términos se
+ * combinan con AND y las frases entre comillas se conservan.
+ */
+export function matchesCodingEventQuery(row: CodingEventRow, query: string): boolean {
+  // Las comillas agrupan una frase, también tras el campo (code:"Gol local").
+  const terms = query.match(/(?:[^\s"]+|"[^"]*")+/g)?.map((term) => term.replaceAll('"', '')) ?? [];
+  if (!terms.length) return true;
+  const fields = {
+    id: normalizeSearch(row.id),
+    code: normalizeSearch(`${row.code} ${row.codeId}`),
+    tag: normalizeSearch(`${row.tags} ${row.tagIds.join(' ')}`),
+    note: normalizeSearch(row.notes),
+  };
+  const all = Object.values(fields).join(' ');
+  return terms.every((raw) => {
+    const separator = raw.indexOf(':');
+    const prefix = separator > 0 ? normalizeSearch(raw.slice(0, separator)) : '';
+    const needle = normalizeSearch(separator > 0 ? raw.slice(separator + 1) : raw);
+    if (!needle) return true;
+    return prefix === 'id' || prefix === 'code' || prefix === 'tag' || prefix === 'note'
+      ? fields[prefix].includes(needle)
+      : all.includes(normalizeSearch(raw));
+  });
+}
 
 /**
  * Eventos codificados de la secuencia en la tabla general: se ordenan por
@@ -35,6 +66,12 @@ const time = (ms: unknown) => formatSequenceTime(Number(ms));
   selector: 'app-coding-events-table',
   imports: [TableComponent, CellDefDirective, InlineTextEditComponent],
   template: `
+    <div class="search">
+      <label for="coding-event-search">Buscar eventos</label>
+      <input id="coding-event-search" type="search" [value]="query()" (input)="setQuery($event)"
+        placeholder="Texto o ID · id: code: tag: note:" autocomplete="off" />
+      @if (query()) { <button type="button" aria-label="Limpiar búsqueda" (click)="query.set('')">Limpiar</button> }
+    </div>
     <app-table class="events" componentId="coding-events-table" [columns]="columns" [data]="rows()" [getId]="getId" defaultOrderId="start"
       [selectedElementIds]="selectedIds()" emptyText="No hay eventos con este filtro."
       (selectElements)="onSelect($event)" (openElement)="onOpen($event)" (contextMenuElements)="onContextMenu($event)"
@@ -47,6 +84,8 @@ const time = (ms: unknown) => formatSequenceTime(Number(ms));
   `,
   styles: `
     :host { display: flex; flex-direction: column; gap: .3rem; }
+    .search { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+    .search input { flex: 1 1 16rem; min-width: 10rem; }
     .events { height: 18rem; }
     .summary { margin: 0; font-size: .85rem; opacity: .75; }
   `,
@@ -56,6 +95,7 @@ export class CodingEventsTableComponent {
   readonly codeId = input('');
   /** Pide llevar el reproductor a ese momento (ms). */
   readonly seek = output<number>();
+  protected readonly query = signal('');
 
   protected readonly coding = inject(CodingService);
   private readonly _menu = inject(ContextMenuService);
@@ -80,13 +120,16 @@ export class CodingEventsTableComponent {
       .filter((event) => !code || event.codeId === code)
       .map((event) => ({
         id: event._id,
+        codeId: event.codeId,
         code: names.get(event.codeId) ?? event.codeId,
         start: event.startTime,
         end: event.endTime,
         duration: event.endTime - event.startTime,
         notes: event.options.notes?.text ?? '',
         tags: event.tagIds.map((id) => tags.get(id) ?? '').filter(Boolean).join(', '),
-      }));
+        tagIds: [...event.tagIds],
+      }))
+      .filter((row) => matchesCodingEventQuery(row, this.query()));
   });
   /** La selección es la misma que la de la línea de tiempo. */
   protected readonly selectedIds = computed(() => new Set(this.coding.selectedEventIds()));
@@ -100,6 +143,10 @@ export class CodingEventsTableComponent {
 
   protected onSelect(rows: CodingEventRow[]): void {
     this.coding.selectEvents(rows.map((row) => row.id));
+  }
+
+  protected setQuery(event: Event): void {
+    this.query.set((event.target as HTMLInputElement).value);
   }
 
   protected onOpen(event: OpenElementEvent<CodingEventRow>): void {

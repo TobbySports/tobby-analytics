@@ -34,12 +34,20 @@ interface PendingEdit {
  * lo propio del control). Los cambios se ven mientras se ajustan y se guardan
  * al soltar, en un solo paso de deshacer.
  */
+import { CodeSettingsComponent } from './code-settings.component';
+import { TagSettingsComponent } from './tag-settings.component';
+import { CodingService } from '../../../core/services/coding/coding.service';
+
 @Component({
   selector: 'app-element-settings',
-  imports: [SettingsControlComponent, SelectFieldComponent],
+  imports: [SettingsControlComponent, SelectFieldComponent, CodeSettingsComponent, TagSettingsComponent],
   template: `
     @if (session.selection().length > 1) {
       <p class="empty">Múltiples elementos seleccionados</p>
+    } @else if (!item() && selectedTagId(); as tagId) {
+      <app-tag-settings [tagId]="tagId" />
+    } @else if (!item() && selectedCodeId(); as codeId) {
+      <app-code-settings [codeId]="codeId" />
     } @else if (!item()) {
       <p class="empty">No hay elemento seleccionado</p>
     } @else if (!tabs().length) {
@@ -177,6 +185,18 @@ interface PendingEdit {
 })
 export class ElementSettingsComponent {
   protected readonly session = inject(DrawingSessionService);
+  private readonly _coding = inject(CodingService);
+  /** Sin dibujo elegido, un código elegido en la secuencia muestra sus ajustes (como la referencia). */
+  protected readonly selectedCodeId = computed(() => {
+    const ids = this._coding.selectedCodeIds();
+    return ids.length === 1 && this._coding.codes().some((code) => code._id === ids[0]) ? ids[0] : null;
+  });
+  /** Sin dibujo elegido y sin código elegido, una etiqueta elegida en el pad muestra sus ajustes. */
+  protected readonly selectedTagId = computed(() => {
+    if (this.selectedCodeId()) return null;
+    const ids = this._coding.selectedTagIds();
+    return ids.length === 1 && this._coding.tags().some((tag) => tag._id === ids[0]) ? ids[0] : null;
+  });
   private readonly _editor = inject(AnnotationEditorService);
   private readonly _visualizations = inject(VisualizationService);
   private readonly _menu = inject(ContextMenuService);

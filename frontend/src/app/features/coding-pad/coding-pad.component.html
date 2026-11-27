@@ -1,5 +1,7 @@
 <section class="coding-pad" (keydown)="key($event)" aria-label="Panel gráfico de codificación">
   <div class="toolbar">
+    @if (pad.coding.timeline()) { <span class="source" title="La fuente sigue automáticamente al reproductor de codificación">Fuente: {{ pad.sourceName() }}</span> }
+    <label><input type="checkbox" [ngModel]="pad.enabled()" (ngModelChange)="pad.enabled.set($event)" [disabled]="disabled()" /> Panel activo</label>
     <label
       ><input
         type="checkbox"
@@ -10,6 +12,40 @@
       Editar disposición</label
     >
     @if (editing()) {
+      <label>Plantilla
+        <select [(ngModel)]="template" [disabled]="disabled() || !!pad.items().length">
+          <option value="">Elegir…</option>
+          @for (item of pad.templates; track $index) { <option [value]="$index">{{ item.name }}</option> }
+        </select>
+      </label>
+      <button type="button" (click)="applyTemplate()" [disabled]="disabled() || template === '' || !!pad.items().length">Crear panel</button>
+      <button type="button" (click)="saveTemplate()" [disabled]="disabled() || !pad.items().length">Guardar plantilla</button>
+      @if (pad.savedTemplates().length) {
+        <label>Mis plantillas
+          <select [(ngModel)]="savedTemplate">
+            <option value="">Elegir…</option>
+            @for (item of pad.savedTemplates(); track $index) { <option [value]="$index">{{ item.name }}</option> }
+          </select>
+        </label>
+        <button type="button" (click)="applySavedTemplate()" [disabled]="disabled() || savedTemplate === '' || !!pad.items().length">Cargar</button>
+        <button type="button" (click)="deleteSavedTemplate()" [disabled]="disabled() || savedTemplate === ''">Borrar plantilla</button>
+      }
+      <button type="button" (click)="addCode()" [disabled]="disabled()">Añadir código</button>
+      <button type="button" (click)="addTag()" [disabled]="disabled()">Añadir etiqueta</button>
+      <button type="button" (click)="addImage()" [disabled]="disabled()">Añadir imagen</button>
+      <label>Elemento
+        <select [(ngModel)]="staticPreset" [disabled]="disabled()">
+          <option value="text">Texto</option>
+          <option value="heading">Encabezado</option>
+          <option value="divider">Separador</option>
+          <option value="field">Campo (bordes)</option>
+          <option value="field-filled">Campo (relleno)</option>
+          <option value="half-field">Medio campo</option>
+          <option value="goal">Portería</option>
+          <option value="shirt">Camiseta</option>
+        </select>
+      </label>
+      <button type="button" (click)="addStatic()" [disabled]="disabled()">Añadir elemento</button>
       <button type="button" (click)="act(() => pad.arrange())" [disabled]="disabled()">
         Ordenar en cuadrícula
       </button>
@@ -20,6 +56,18 @@
       >
         Duplicar selección
       </button>
+      <button type="button" (click)="copySelection()" [disabled]="disabled() || !selected().length">Copiar</button>
+      <button type="button" (click)="pasteSelection()" [disabled]="disabled()">Pegar</button>
+      <button type="button" (click)="selectAll()" [disabled]="disabled() || !pad.items().length">Seleccionar todo</button>
+      <button type="button" (click)="deleteSelection()" [disabled]="disabled() || !selected().length">Eliminar</button>
+      <label>Convertir en
+        <select [(ngModel)]="convertTarget" [disabled]="disabled() || selected().length !== 1">
+          <option [ngValue]="codeType">Código</option>
+          <option [ngValue]="tagType">Etiqueta</option>
+          <option [ngValue]="staticType">Elemento estático</option>
+        </select>
+      </label>
+      <button type="button" (click)="convertSelected()" [disabled]="disabled() || selected().length !== 1">Convertir</button>
       <label
         >Alinear
         <select [(ngModel)]="alignment" [disabled]="disabled() || selected().length < 2">
@@ -40,9 +88,10 @@
       </button>
       <label
         >Vínculo
-        <select [(ngModel)]="includeLink" [disabled]="disabled() || selected().length !== 2">
-          <option [ngValue]="true">Incluir etiqueta</option>
-          <option [ngValue]="false">Excluir etiqueta</option>
+        <select [(ngModel)]="linkType" [disabled]="disabled() || selected().length !== 2">
+          <option value="absolute">Absoluto</option>
+          <option value="activation">Activar etiqueta</option>
+          <option value="deactivation">Desactivar etiqueta</option>
         </select>
       </label>
       <button
@@ -52,11 +101,23 @@
       >
         Vincular código y etiqueta
       </button>
+      <label>Vínculos
+        <select [ngModel]="linksVisibility()" (ngModelChange)="setLinksVisibility($event)">
+          <option value="front">Delante</option>
+          <option value="back">Detrás</option>
+          <option value="hidden">Ocultos</option>
+        </select>
+      </label>
       <span class="help"
         >Arrastra para mover. Shift selecciona varios. Flechas desplazan, Shift + flechas cambia el
         tamaño. Ctrl/Cmd + D duplica.</span
       >
     } @else {
+      <div class="mode-toggle" role="group" aria-label="Modo de selección">
+        <button type="button" [class.active]="padMode() === 'events'" (click)="padMode.set('events')" title="Modo eventos">Eventos</button>
+        <button type="button" [class.active]="padMode() === 'tags'" (click)="padMode.set('tags')" title="Modo etiquetas">Etiquetas</button>
+        <button type="button" [class.active]="padMode() === 'statics'" (click)="padMode.set('statics')" title="Modo estáticos">Estáticos</button>
+      </div>
       <label
         ><input type="checkbox" [ngModel]="intervals()" (ngModelChange)="intervals.set($event)" />
         Registrar intervalos</label
@@ -65,21 +126,33 @@
         <span role="status">Intervalo abierto. Pulsa el mismo código para cerrarlo.</span>
       }
     }
+    <label>Zoom
+      <button type="button" (click)="setZoom(zoom() - 10)" [disabled]="zoom() <= 50" aria-label="Alejar panel">−</button>
+      <input class="zoom" type="range" min="50" max="200" step="10" [ngModel]="zoom()" (ngModelChange)="setZoom($event)" aria-label="Zoom del panel" />
+      <button type="button" (click)="setZoom(zoom() + 10)" [disabled]="zoom() >= 200" aria-label="Acercar panel">+</button>
+      <button type="button" (click)="setZoom(100)" [disabled]="zoom() === 100">{{ zoom() }}%</button>
+      <button type="button" (click)="zoomToFit()">Ajustar</button>
+    </label>
+    <label>Fondo <input type="color" [ngModel]="background()" (ngModelChange)="setBackground($event)" aria-label="Color de fondo del panel" /></label>
   </div>
   <div class="viewport">
     <div
       #board
       class="board"
+      [class.inactive]="!pad.enabled()"
       tabindex="0"
       aria-label="Área de botones de codificación"
       [style.height.px]="boardHeight()"
+      [style.zoom]="zoom() / 100"
+      [style.backgroundColor]="background()"
       (pointermove)="move($event)"
       (pointerup)="up($event)"
       (pointercancel)="cancel($event)"
       (lostpointercapture)="cancel($event)"
     >
-      <svg
+      @if (showLinks() && linksVisibility() !== 'hidden') { <svg
         class="connections"
+        [class.front]="linksVisibility() === 'front'"
         [attr.viewBox]="'0 0 1000 ' + boardHeight()"
         preserveAspectRatio="none"
         aria-hidden="true"
@@ -97,7 +170,7 @@
             }
           }
         }
-      </svg>
+      </svg> }
       @for (view of views(); track view.item._id) {
         <article
           class="pad-item"
@@ -117,9 +190,14 @@
             [class.ellipse]="view.item.options?.['shapeType']?.selected === 'circle'"
             [class.hexagon]="view.item.options?.['shapeType']?.selected === 'hexagon'"
             [class.triangle]="view.item.options?.['shapeType']?.selected === 'triangle'"
+            [class.field]="view.item.options?.['shapeType']?.selected === 'field'"
+            [class.field-filled]="view.item.options?.['shapeType']?.selected === 'field-filled'"
+            [class.half-field]="view.item.options?.['shapeType']?.selected === 'half-field'"
+            [class.goal]="view.item.options?.['shapeType']?.selected === 'goal'"
+            [class.shirt]="view.item.options?.['shapeType']?.selected === 'shirt'"
             [style.backgroundColor]="view.item.options?.['color']?.color ?? '#2e4580'"
             [style.color]="view.item.options?.['titleColor']?.color ?? '#ffffff'"
-            [disabled]="disabled() || (!editing() && view.item.type === staticType)"
+            [disabled]="disabled() || !pad.enabled() || (!editing() && view.item.type === staticType)"
             [attr.aria-label]="view.item.name"
             [attr.aria-pressed]="
               pad.coding.recordingEvent()?.codeId === view.item._id ||
@@ -175,6 +253,11 @@
           <option value="circle">Círculo</option>
           <option value="triangle">Triángulo</option>
           <option value="hexagon">Hexágono</option>
+          <option value="field">Campo (bordes)</option>
+          <option value="field-filled">Campo (relleno)</option>
+          <option value="half-field">Medio campo</option>
+          <option value="goal">Portería</option>
+          <option value="shirt">Camiseta</option>
         </select></label
       >
       @if (firstSelected()?.item?.type !== staticType) {
