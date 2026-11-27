@@ -58,12 +58,22 @@ impl Db {
     }
 
     pub fn get_media(&self, id: &str) -> rusqlite::Result<Option<Media>> {
-        self.conn().query_row("SELECT * FROM media WHERE id = ?1", params![id], row_to_media).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM media WHERE id = ?1",
+                params![id],
+                row_to_media,
+            )
+            .optional()
     }
 
     pub fn get_media_by_timeline(&self, timeline_id: &str) -> rusqlite::Result<Option<Media>> {
         self.conn()
-            .query_row("SELECT * FROM media WHERE timeline_id = ?1", params![timeline_id], row_to_media)
+            .query_row(
+                "SELECT * FROM media WHERE timeline_id = ?1",
+                params![timeline_id],
+                row_to_media,
+            )
             .optional()
     }
 
@@ -76,7 +86,8 @@ impl Db {
     }
 
     pub fn delete_media(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM media WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM media WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

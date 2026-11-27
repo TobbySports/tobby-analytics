@@ -30,8 +30,14 @@ pub fn folder_availability(path: &Path) -> WorkspaceFolderAvailability {
     match std::fs::read_dir(path) {
         Ok(entries) => {
             let suffix = format!(".{WORKSPACE_EXTENSION}");
-            let has_workspace = entries.flatten().any(|e| e.file_name().to_string_lossy().ends_with(&suffix));
-            if has_workspace { WorkspaceFolderAvailability::ContainsWorkspace } else { WorkspaceFolderAvailability::Available }
+            let has_workspace = entries
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(&suffix));
+            if has_workspace {
+                WorkspaceFolderAvailability::ContainsWorkspace
+            } else {
+                WorkspaceFolderAvailability::Available
+            }
         }
         Err(_) => WorkspaceFolderAvailability::NotInspectable,
     }
@@ -64,8 +70,14 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_dir() -> PathBuf {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("tobby-ws-{unique}-{:?}", std::thread::current().id()));
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tobby-ws-{unique}-{:?}",
+            std::thread::current().id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -74,8 +86,15 @@ mod tests {
     fn escribir_y_leer_archivo() {
         let dir = temp_dir();
         let path = dir.join("partido.tobbyworkspace");
-        write_workspace_file(&path, &json!({"id": "ws1", "name": "Partido", "version": "1"})).unwrap();
-        assert_eq!(read_workspace_file(&path).unwrap(), json!({"id": "ws1", "name": "Partido", "version": "1"}));
+        write_workspace_file(
+            &path,
+            &json!({"id": "ws1", "name": "Partido", "version": "1"}),
+        )
+        .unwrap();
+        assert_eq!(
+            read_workspace_file(&path).unwrap(),
+            json!({"id": "ws1", "name": "Partido", "version": "1"})
+        );
         assert_eq!(workspace_id(&path).as_deref(), Some("ws1"));
     }
 
@@ -91,12 +110,23 @@ mod tests {
     #[test]
     fn disponibilidad_de_carpeta() {
         let dir = temp_dir();
-        assert_eq!(folder_availability(&dir.join("nueva")), WorkspaceFolderAvailability::Available);
-        assert_eq!(folder_availability(&dir), WorkspaceFolderAvailability::Available);
+        assert_eq!(
+            folder_availability(&dir.join("nueva")),
+            WorkspaceFolderAvailability::Available
+        );
+        assert_eq!(
+            folder_availability(&dir),
+            WorkspaceFolderAvailability::Available
+        );
         std::fs::write(dir.join("a.txt"), "").unwrap();
-        assert_eq!(folder_availability(&dir.join("a.txt")), WorkspaceFolderAvailability::NotAFolder);
+        assert_eq!(
+            folder_availability(&dir.join("a.txt")),
+            WorkspaceFolderAvailability::NotAFolder
+        );
         std::fs::write(dir.join("p.tobbyworkspace"), "{}").unwrap();
-        assert_eq!(folder_availability(&dir), WorkspaceFolderAvailability::ContainsWorkspace);
+        assert_eq!(
+            folder_availability(&dir),
+            WorkspaceFolderAvailability::ContainsWorkspace
+        );
     }
-
 }

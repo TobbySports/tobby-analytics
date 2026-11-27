@@ -121,7 +121,10 @@ pub struct DocumentStore {
 
 impl DocumentStore {
     /// Aplica juntos los cambios relacionados (por ejemplo un code y sus eventos).
-    pub fn apply_changes(&mut self, changes: &[(DatabaseType, String, Option<Value>)]) -> Result<()> {
+    pub fn apply_changes(
+        &mut self,
+        changes: &[(DatabaseType, String, Option<Value>)],
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
         {
             let mut put = tx.prepare("INSERT INTO documents(db_type,id,data) VALUES (?1,?2,?3) ON CONFLICT(db_type,id) DO UPDATE SET data=excluded.data")?;
@@ -171,7 +174,9 @@ impl DocumentStore {
     /// Todos los documentos de un tipo, en orden de insercion (como el `Map`
     /// en memoria de Metrica: actualizar no cambia la posicion).
     pub fn get_all(&self, db_type: DatabaseType) -> Result<Vec<Value>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM documents WHERE db_type = ?1 ORDER BY rowid")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT data FROM documents WHERE db_type = ?1 ORDER BY rowid")?;
         let rows = stmt.query_map(params![db_type.as_str()], |row| row.get::<_, String>(0))?;
         let mut docs = Vec::new();
         for row in rows {
@@ -183,7 +188,11 @@ impl DocumentStore {
     pub fn get(&self, db_type: DatabaseType, id: &str) -> Result<Option<Value>> {
         let data: Option<String> = self
             .conn
-            .query_row("SELECT data FROM documents WHERE db_type = ?1 AND id = ?2", params![db_type.as_str(), id], |row| row.get(0))
+            .query_row(
+                "SELECT data FROM documents WHERE db_type = ?1 AND id = ?2",
+                params![db_type.as_str(), id],
+                |row| row.get(0),
+            )
             .optional()?;
         Ok(match data {
             Some(d) => Some(serde_json::from_str(&d)?),
@@ -200,8 +209,15 @@ impl DocumentStore {
                  ON CONFLICT(db_type, id) DO UPDATE SET data = excluded.data",
             )?;
             for doc in docs {
-                let id = doc.get("_id").and_then(Value::as_str).ok_or(DocumentsError::MissingId)?;
-                stmt.execute(params![db_type.as_str(), id, clean_document(doc).to_string()])?;
+                let id = doc
+                    .get("_id")
+                    .and_then(Value::as_str)
+                    .ok_or(DocumentsError::MissingId)?;
+                stmt.execute(params![
+                    db_type.as_str(),
+                    id,
+                    clean_document(doc).to_string()
+                ])?;
             }
         }
         tx.commit()?;
@@ -221,7 +237,10 @@ impl DocumentStore {
     }
 
     pub fn remove_all(&mut self, db_type: DatabaseType) -> Result<()> {
-        self.conn.execute("DELETE FROM documents WHERE db_type = ?1", params![db_type.as_str()])?;
+        self.conn.execute(
+            "DELETE FROM documents WHERE db_type = ?1",
+            params![db_type.as_str()],
+        )?;
         Ok(())
     }
 
@@ -232,17 +251,23 @@ impl DocumentStore {
     }
 
     pub fn count(&self, db_type: DatabaseType) -> Result<usize> {
-        let n: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM documents WHERE db_type = ?1", params![db_type.as_str()], |row| row.get(0))?;
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM documents WHERE db_type = ?1",
+            params![db_type.as_str()],
+            |row| row.get(0),
+        )?;
         Ok(n as usize)
     }
 
     /// Ids crudos de un tipo, sin parsear el JSON (para reparar bases con
     /// documentos corruptos, como `allDocs({})` sin `include_docs`).
     fn raw_rows(&self, db_type: DatabaseType) -> Result<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare("SELECT id, data FROM documents WHERE db_type = ?1 ORDER BY rowid")?;
-        let rows = stmt.query_map(params![db_type.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, data FROM documents WHERE db_type = ?1 ORDER BY rowid")?;
+        let rows = stmt.query_map(params![db_type.as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
@@ -263,7 +288,10 @@ fn clean_document(doc: &Value) -> Value {
 /// En Metrica `timeline.medias.length` lanza si `medias` no existe y el
 /// documento se saltea por el catch; aca da el mismo resultado.
 fn is_valid_timeline(doc: &Value) -> bool {
-    let has_medias = doc.get("medias").and_then(Value::as_array).is_some_and(|m| !m.is_empty());
+    let has_medias = doc
+        .get("medias")
+        .and_then(Value::as_array)
+        .is_some_and(|m| !m.is_empty());
     let tags_defined = doc.get("tags").is_some();
     has_medias && tags_defined
 }
@@ -279,7 +307,10 @@ fn is_valid_parent(parent_id: Option<&str>, containers: &HashSet<String>) -> boo
 
 /// Metrica: `_repairContainer` / `_repairTimeline`.
 fn repair_parent(doc: &mut Value, containers: &HashSet<String>) {
-    let parent = doc.get("parentId").and_then(Value::as_str).map(str::to_owned);
+    let parent = doc
+        .get("parentId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     if !is_valid_parent(parent.as_deref(), containers) {
         if let Some(obj) = doc.as_object_mut() {
             obj.insert("parentId".into(), Value::Null);
@@ -302,7 +333,12 @@ fn next_backup_path(dir: &Path) -> (PathBuf, String) {
 }
 
 /// Copia documentos validos de `source` a `target` (lo comun a reparar y restaurar).
-fn copy_valid_documents(source: &DocumentStore, target: &mut DocumentStore, repair_parents: bool, on_progress: &mut dyn FnMut(f64)) -> Result<()> {
+fn copy_valid_documents(
+    source: &DocumentStore,
+    target: &mut DocumentStore,
+    repair_parents: bool,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<()> {
     let total_types = DatabaseType::ALL.len() as f64;
     let mut docs_by_type: HashMap<DatabaseType, HashSet<String>> = HashMap::new();
 
@@ -313,7 +349,9 @@ fn copy_valid_documents(source: &DocumentStore, target: &mut DocumentStore, repa
         let total_rows = rows.len().max(1) as f64;
         for (i_row, (id, data)) in rows.into_iter().enumerate() {
             // Un documento corrupto se saltea (Metrica: catch por documento).
-            let Ok(doc) = serde_json::from_str::<Value>(&data) else { continue };
+            let Ok(doc) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
             if db_type == DatabaseType::Timeline && !is_valid_timeline(&doc) {
                 continue;
             }
@@ -322,7 +360,10 @@ fn copy_valid_documents(source: &DocumentStore, target: &mut DocumentStore, repa
             on_progress((i_type as f64 + (i_row + 1) as f64 / total_rows) / total_types);
         }
         if repair_parents && matches!(db_type, DatabaseType::Container | DatabaseType::Timeline) {
-            let containers = docs_by_type.get(&DatabaseType::Container).cloned().unwrap_or_default();
+            let containers = docs_by_type
+                .get(&DatabaseType::Container)
+                .cloned()
+                .unwrap_or_default();
             for doc in &mut to_insert {
                 repair_parent(doc, &containers);
             }
@@ -338,7 +379,10 @@ fn copy_valid_documents(source: &DocumentStore, target: &mut DocumentStore, repa
 /// Metrica: `repairWorkspace`. Renombra la base a un backup y la reconstruye
 /// solo con documentos legibles y validos, corrigiendo `parentId` invalidos.
 /// Devuelve el sufijo del backup creado (o `None` si no habia base).
-pub fn repair_workspace(workspace_folder: &Path, on_progress: &mut dyn FnMut(f64)) -> Result<Option<String>> {
+pub fn repair_workspace(
+    workspace_folder: &Path,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<Option<String>> {
     let dir = workspace_folder.join(DATABASES_FOLDER);
     let db_path = dir.join(DOCUMENTS_FILE);
     if !db_path.exists() {
@@ -356,7 +400,11 @@ pub fn repair_workspace(workspace_folder: &Path, on_progress: &mut dyn FnMut(f64
 
 /// Metrica: `restoreWorkspaceBackup(folder, backupSuffix)`. Vacia la base y la
 /// vuelve a llenar desde `documents-backup{suffix}.sqlite3`.
-pub fn restore_repair_backup(workspace_folder: &Path, backup_suffix: &str, on_progress: &mut dyn FnMut(f64)) -> Result<bool> {
+pub fn restore_repair_backup(
+    workspace_folder: &Path,
+    backup_suffix: &str,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<bool> {
     let dir = workspace_folder.join(DATABASES_FOLDER);
     let backup_path = dir.join(format!("documents-backup{backup_suffix}.sqlite3"));
     if !backup_path.exists() {
@@ -375,8 +423,14 @@ mod tests {
     use serde_json::json;
 
     fn temp_dir() -> PathBuf {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("tobby-docs-{unique}-{:?}", std::thread::current().id()));
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tobby-docs-{unique}-{:?}",
+            std::thread::current().id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -386,7 +440,10 @@ mod tests {
         for t in DatabaseType::ALL {
             assert_eq!(DatabaseType::parse(t.as_str()), Some(t));
         }
-        assert_eq!(DatabaseType::CodingTagGroup.database_name(), "coding-tag-groups");
+        assert_eq!(
+            DatabaseType::CodingTagGroup.database_name(),
+            "coding-tag-groups"
+        );
         assert_eq!(DatabaseType::parse("otra"), None);
     }
 
@@ -394,8 +451,16 @@ mod tests {
     fn lote_invalido_no_guarda_documentos_parciales() {
         let mut db = DocumentStore::open_in_memory().unwrap();
         let changes = [
-            (DatabaseType::CodingCode, "c".into(), Some(json!({"_id":"c"}))),
-            (DatabaseType::CodingEvent, "e".into(), Some(json!({"_id":"otro"}))),
+            (
+                DatabaseType::CodingCode,
+                "c".into(),
+                Some(json!({"_id":"c"})),
+            ),
+            (
+                DatabaseType::CodingEvent,
+                "e".into(),
+                Some(json!({"_id":"otro"})),
+            ),
         ];
         assert!(db.apply_changes(&changes).is_err());
         assert_eq!(db.count(DatabaseType::CodingCode).unwrap(), 0);
@@ -405,31 +470,68 @@ mod tests {
     #[test]
     fn put_get_y_orden_de_insercion() {
         let mut store = DocumentStore::open_in_memory().unwrap();
-        store.put_many(DatabaseType::Container, &[json!({"_id": "b", "n": 1}), json!({"_id": "a", "n": 2})]).unwrap();
+        store
+            .put_many(
+                DatabaseType::Container,
+                &[json!({"_id": "b", "n": 1}), json!({"_id": "a", "n": 2})],
+            )
+            .unwrap();
         // Actualizar "b" no lo mueve al final.
-        store.put_many(DatabaseType::Container, &[json!({"_id": "b", "n": 3})]).unwrap();
+        store
+            .put_many(DatabaseType::Container, &[json!({"_id": "b", "n": 3})])
+            .unwrap();
 
         let all = store.get_all(DatabaseType::Container).unwrap();
-        assert_eq!(all, vec![json!({"_id": "b", "n": 3}), json!({"_id": "a", "n": 2})]);
-        assert_eq!(store.get(DatabaseType::Container, "a").unwrap(), Some(json!({"_id": "a", "n": 2})));
+        assert_eq!(
+            all,
+            vec![json!({"_id": "b", "n": 3}), json!({"_id": "a", "n": 2})]
+        );
+        assert_eq!(
+            store.get(DatabaseType::Container, "a").unwrap(),
+            Some(json!({"_id": "a", "n": 2}))
+        );
         assert_eq!(store.get(DatabaseType::Timeline, "a").unwrap(), None);
     }
 
     #[test]
     fn put_descarta_rev_y_deleted_y_exige_id() {
         let mut store = DocumentStore::open_in_memory().unwrap();
-        store.put_many(DatabaseType::Annotation, &[json!({"_id": "x", "_rev": "1-a", "_deleted": false, "k": 1})]).unwrap();
-        assert_eq!(store.get(DatabaseType::Annotation, "x").unwrap(), Some(json!({"_id": "x", "k": 1})));
-        assert!(matches!(store.put_many(DatabaseType::Annotation, &[json!({"k": 1})]), Err(DocumentsError::MissingId)));
+        store
+            .put_many(
+                DatabaseType::Annotation,
+                &[json!({"_id": "x", "_rev": "1-a", "_deleted": false, "k": 1})],
+            )
+            .unwrap();
+        assert_eq!(
+            store.get(DatabaseType::Annotation, "x").unwrap(),
+            Some(json!({"_id": "x", "k": 1}))
+        );
+        assert!(matches!(
+            store.put_many(DatabaseType::Annotation, &[json!({"k": 1})]),
+            Err(DocumentsError::MissingId)
+        ));
     }
 
     #[test]
     fn remove_many_remove_all_y_purge() {
         let mut store = DocumentStore::open_in_memory().unwrap();
-        store.put_many(DatabaseType::CodingTag, &[json!({"_id": "1"}), json!({"_id": "2"}), json!({"_id": "3"})]).unwrap();
-        store.put_many(DatabaseType::CodingCode, &[json!({"_id": "c"})]).unwrap();
+        store
+            .put_many(
+                DatabaseType::CodingTag,
+                &[
+                    json!({"_id": "1"}),
+                    json!({"_id": "2"}),
+                    json!({"_id": "3"}),
+                ],
+            )
+            .unwrap();
+        store
+            .put_many(DatabaseType::CodingCode, &[json!({"_id": "c"})])
+            .unwrap();
 
-        store.remove_many(DatabaseType::CodingTag, &["1".into(), "no-existe".into()]).unwrap();
+        store
+            .remove_many(DatabaseType::CodingTag, &["1".into(), "no-existe".into()])
+            .unwrap();
         assert_eq!(store.count(DatabaseType::CodingTag).unwrap(), 2);
         store.remove_all(DatabaseType::CodingTag).unwrap();
         assert_eq!(store.count(DatabaseType::CodingTag).unwrap(), 0);
@@ -443,7 +545,9 @@ mod tests {
         let folder = temp_dir();
         {
             let mut store = DocumentStore::open_workspace(&folder).unwrap();
-            store.put_many(DatabaseType::Timeline, &[json!({"_id": "t"})]).unwrap();
+            store
+                .put_many(DatabaseType::Timeline, &[json!({"_id": "t"})])
+                .unwrap();
         }
         assert!(folder.join("databases").join("documents.sqlite3").exists());
         let store = DocumentStore::open_workspace(&folder).unwrap();
@@ -455,7 +559,15 @@ mod tests {
         let folder = temp_dir();
         {
             let mut store = DocumentStore::open_workspace(&folder).unwrap();
-            store.put_many(DatabaseType::Container, &[json!({"_id": "c1", "parentId": null}), json!({"_id": "c2", "parentId": "fantasma"})]).unwrap();
+            store
+                .put_many(
+                    DatabaseType::Container,
+                    &[
+                        json!({"_id": "c1", "parentId": null}),
+                        json!({"_id": "c2", "parentId": "fantasma"}),
+                    ],
+                )
+                .unwrap();
             store
                 .put_many(
                     DatabaseType::Timeline,
@@ -468,8 +580,16 @@ mod tests {
                 )
                 .unwrap();
             // Documento corrupto escrito a mano.
-            store.conn.execute("INSERT INTO documents VALUES ('annotation', 'roto', '{no json')", []).unwrap();
-            store.put_many(DatabaseType::Annotation, &[json!({"_id": "a1"})]).unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO documents VALUES ('annotation', 'roto', '{no json')",
+                    [],
+                )
+                .unwrap();
+            store
+                .put_many(DatabaseType::Annotation, &[json!({"_id": "a1"})])
+                .unwrap();
         }
 
         let mut progress = Vec::new();
@@ -479,11 +599,28 @@ mod tests {
         assert!(folder.join("databases/documents-backup.sqlite3").exists());
 
         let store = DocumentStore::open_workspace(&folder).unwrap();
-        assert_eq!(store.get(DatabaseType::Container, "c2").unwrap().unwrap()["parentId"], Value::Null);
-        let timelines: Vec<_> = store.get_all(DatabaseType::Timeline).unwrap().iter().map(|t| t["_id"].clone()).collect();
+        assert_eq!(
+            store.get(DatabaseType::Container, "c2").unwrap().unwrap()["parentId"],
+            Value::Null
+        );
+        let timelines: Vec<_> = store
+            .get_all(DatabaseType::Timeline)
+            .unwrap()
+            .iter()
+            .map(|t| t["_id"].clone())
+            .collect();
         assert_eq!(timelines, vec![json!("ok"), json!("huerfano")]);
-        assert_eq!(store.get(DatabaseType::Timeline, "huerfano").unwrap().unwrap()["parentId"], Value::Null);
-        assert_eq!(store.get(DatabaseType::Timeline, "ok").unwrap().unwrap()["parentId"], json!("c1"));
+        assert_eq!(
+            store
+                .get(DatabaseType::Timeline, "huerfano")
+                .unwrap()
+                .unwrap()["parentId"],
+            Value::Null
+        );
+        assert_eq!(
+            store.get(DatabaseType::Timeline, "ok").unwrap().unwrap()["parentId"],
+            json!("c1")
+        );
         assert_eq!(store.count(DatabaseType::Annotation).unwrap(), 1);
 
         // Una segunda reparacion usa el siguiente nombre de backup. (En
@@ -504,17 +641,26 @@ mod tests {
         let folder = temp_dir();
         {
             let mut store = DocumentStore::open_workspace(&folder).unwrap();
-            store.put_many(DatabaseType::Container, &[json!({"_id": "original"})]).unwrap();
+            store
+                .put_many(DatabaseType::Container, &[json!({"_id": "original"})])
+                .unwrap();
         }
         repair_workspace(&folder, &mut |_| {}).unwrap();
         {
             let mut store = DocumentStore::open_workspace(&folder).unwrap();
-            store.put_many(DatabaseType::Container, &[json!({"_id": "nuevo"})]).unwrap();
+            store
+                .put_many(DatabaseType::Container, &[json!({"_id": "nuevo"})])
+                .unwrap();
         }
 
         assert!(restore_repair_backup(&folder, "", &mut |_| {}).unwrap());
         let store = DocumentStore::open_workspace(&folder).unwrap();
-        let ids: Vec<_> = store.get_all(DatabaseType::Container).unwrap().iter().map(|c| c["_id"].clone()).collect();
+        let ids: Vec<_> = store
+            .get_all(DatabaseType::Container)
+            .unwrap()
+            .iter()
+            .map(|c| c["_id"].clone())
+            .collect();
         assert_eq!(ids, vec![json!("original")]);
         assert!(!restore_repair_backup(&folder, "-7", &mut |_| {}).unwrap());
     }

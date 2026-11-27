@@ -24,7 +24,8 @@ fn row_to_queue_item(row: &Row) -> rusqlite::Result<ExportQueueItem> {
     let status_json: String = row.get("status")?;
     Ok(ExportQueueItem {
         id: row.get("id")?,
-        element_type: serde_json::from_str(&element_type_json).unwrap_or(ExportElementType::Timeline),
+        element_type: serde_json::from_str(&element_type_json)
+            .unwrap_or(ExportElementType::Timeline),
         parent_id: row.get("parent_id")?,
         order: row.get("order_index")?,
         progress: row.get("progress")?,
@@ -47,16 +48,32 @@ impl Db {
     }
 
     pub fn get_export_queue_item(&self, id: &str) -> rusqlite::Result<Option<ExportQueueItem>> {
-        self.conn().query_row("SELECT * FROM export_queue_items WHERE id = ?1", params![id], row_to_queue_item).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM export_queue_items WHERE id = ?1",
+                params![id],
+                row_to_queue_item,
+            )
+            .optional()
     }
 
-    pub fn list_export_queue_items_by_process(&self, process_id: &str) -> rusqlite::Result<Vec<ExportQueueItem>> {
-        let mut stmt = self.conn().prepare("SELECT * FROM export_queue_items WHERE process_id = ?1 ORDER BY order_index")?;
+    pub fn list_export_queue_items_by_process(
+        &self,
+        process_id: &str,
+    ) -> rusqlite::Result<Vec<ExportQueueItem>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT * FROM export_queue_items WHERE process_id = ?1 ORDER BY order_index",
+        )?;
         let rows = stmt.query_map(params![process_id], row_to_queue_item)?;
         rows.collect()
     }
 
-    pub fn update_export_queue_item_progress(&self, id: &str, status: ExportStatus, progress: f64) -> rusqlite::Result<()> {
+    pub fn update_export_queue_item_progress(
+        &self,
+        id: &str,
+        status: ExportStatus,
+        progress: f64,
+    ) -> rusqlite::Result<()> {
         self.conn().execute(
             "UPDATE export_queue_items SET status=?2, progress=?3 WHERE id=?1",
             params![id, serde_json::to_string(&status).unwrap(), progress],
@@ -65,7 +82,8 @@ impl Db {
     }
 
     pub fn delete_export_queue_item(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM export_queue_items WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM export_queue_items WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

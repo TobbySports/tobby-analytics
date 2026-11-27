@@ -1,7 +1,9 @@
 // Configuracion por defecto del encoder al exportar video.
 // Los tipos (VideoCodec, VideoQuality, etc.) viven en shared-types/models/media.rs,
 // porque tambien los necesita Angular para mostrar las opciones al usuario.
-use shared_types::models::media::{AudioCodec, ProcessingType, VideoCodec, VideoPixelFormat, VideoQuality};
+use shared_types::models::media::{
+    AudioCodec, ProcessingType, VideoCodec, VideoPixelFormat, VideoQuality,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConversionSettings {

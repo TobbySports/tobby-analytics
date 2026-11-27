@@ -43,11 +43,22 @@ impl Db {
     }
 
     pub fn get_coding_event(&self, id: &str) -> rusqlite::Result<Option<CodingEvent>> {
-        self.conn().query_row("SELECT * FROM coding_events WHERE id = ?1", params![id], row_to_event).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM coding_events WHERE id = ?1",
+                params![id],
+                row_to_event,
+            )
+            .optional()
     }
 
-    pub fn list_coding_events_by_timeline(&self, timeline_id: &str) -> rusqlite::Result<Vec<CodingEvent>> {
-        let mut stmt = self.conn().prepare("SELECT * FROM coding_events WHERE timeline_id = ?1 ORDER BY start_time_ms")?;
+    pub fn list_coding_events_by_timeline(
+        &self,
+        timeline_id: &str,
+    ) -> rusqlite::Result<Vec<CodingEvent>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT * FROM coding_events WHERE timeline_id = ?1 ORDER BY start_time_ms")?;
         let rows = stmt.query_map(params![timeline_id], row_to_event)?;
         rows.collect()
     }
@@ -61,7 +72,8 @@ impl Db {
     }
 
     pub fn delete_coding_event(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM coding_events WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM coding_events WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

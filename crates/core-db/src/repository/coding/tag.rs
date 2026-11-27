@@ -44,11 +44,19 @@ impl Db {
     }
 
     pub fn get_tag(&self, id: &str) -> rusqlite::Result<Option<Tag>> {
-        self.conn().query_row("SELECT * FROM coding_tags WHERE id = ?1", params![id], row_to_tag).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM coding_tags WHERE id = ?1",
+                params![id],
+                row_to_tag,
+            )
+            .optional()
     }
 
     pub fn list_tags_by_workspace(&self, workspace_id: &str) -> rusqlite::Result<Vec<Tag>> {
-        let mut stmt = self.conn().prepare("SELECT * FROM coding_tags WHERE workspace_id = ?1")?;
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT * FROM coding_tags WHERE workspace_id = ?1")?;
         let rows = stmt.query_map(params![workspace_id], row_to_tag)?;
         rows.collect()
     }
@@ -65,7 +73,8 @@ impl Db {
     }
 
     pub fn delete_tag(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM coding_tags WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM coding_tags WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

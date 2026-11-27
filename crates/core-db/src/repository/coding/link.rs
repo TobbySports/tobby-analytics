@@ -47,11 +47,22 @@ impl Db {
     }
 
     pub fn get_coding_link(&self, id: &str) -> rusqlite::Result<Option<CodingLink>> {
-        self.conn().query_row("SELECT * FROM coding_links WHERE id = ?1", params![id], row_to_link).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM coding_links WHERE id = ?1",
+                params![id],
+                row_to_link,
+            )
+            .optional()
     }
 
-    pub fn list_coding_links_by_workspace(&self, workspace_id: &str) -> rusqlite::Result<Vec<CodingLink>> {
-        let mut stmt = self.conn().prepare("SELECT * FROM coding_links WHERE workspace_id = ?1")?;
+    pub fn list_coding_links_by_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> rusqlite::Result<Vec<CodingLink>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT * FROM coding_links WHERE workspace_id = ?1")?;
         let rows = stmt.query_map(params![workspace_id], row_to_link)?;
         rows.collect()
     }
@@ -68,7 +79,8 @@ impl Db {
     }
 
     pub fn delete_coding_link(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM coding_links WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM coding_links WHERE id = ?1", params![id])?;
         Ok(())
     }
 }
