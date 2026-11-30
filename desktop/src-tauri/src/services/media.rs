@@ -110,6 +110,46 @@ pub fn parse_ffprobe_output(json: &Value) -> Option<MediaProbe> {
 }
 
 pub fn probe(path: &Path) -> Result<MediaProbe, String> {
+    probe_with_codecs(path).map(|(media, _)| media)
+}
+
+/// Códecs del primer video y del primer audio, del mismo `ffprobe` que `probe`:
+/// sirven para decidir si al convertir alcanza con cambiar de contenedor.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SourceCodecs {
+    pub video: Option<String>,
+    pub pixel_format: Option<String>,
+    pub audio: Option<String>,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn parse_codecs(json: &Value) -> SourceCodecs {
+    let streams = json.get("streams").and_then(Value::as_array);
+    let first = |kind: &str| {
+        streams.and_then(|list| {
+            list.iter()
+                .find(|s| s.get("codec_type").and_then(Value::as_str) == Some(kind))
+        })
+    };
+    let text = |stream: Option<&Value>, key: &str| {
+        stream
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let video = first("video");
+    let audio = first("audio");
+    SourceCodecs {
+        video: text(video, "codec_name"),
+        pixel_format: text(video, "pix_fmt"),
+        audio: text(audio, "codec_name"),
+        width: video.and_then(|v| v.get("width")).and_then(Value::as_u64).unwrap_or(0) as u32,
+        height: video.and_then(|v| v.get("height")).and_then(Value::as_u64).unwrap_or(0) as u32,
+    }
+}
+
+pub fn probe_with_codecs(path: &Path) -> Result<(MediaProbe, SourceCodecs), String> {
     if !path.exists() {
         return Err(format!("no existe '{}'", path.display()));
     }
@@ -122,37 +162,53 @@ pub fn probe(path: &Path) -> Result<MediaProbe, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let json: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let codecs = parse_codecs(&json);
     let mut media = parse_ffprobe_output(&json)
         .ok_or_else(|| format!("'{}' no tiene video ni audio", path.display()))?;
     // MediaRecorder puede guardar VP8 con timebase 1/1000; ffprobe a veces
     // presenta ese timebase como si fuera la frecuencia real de los cuadros.
     if media.has_video && media.fps >= 240.0 && media.duration_ms > 0.0 {
-        let count = super::ffmpeg::command("ffprobe")
+        // Los primeros 300 paquetes alcanzan para medir la frecuencia: contar todos
+        // (`-count_packets`) leia el archivo entero, un partido de varios GB.
+        let packets = super::ffmpeg::command("ffprobe")
             .args([
                 "-v",
                 "error",
                 "-select_streams",
                 "v:0",
-                "-count_packets",
+                "-read_intervals",
+                "%+#300",
                 "-show_entries",
-                "stream=nb_read_packets",
+                "packet=pts_time",
                 "-of",
-                "json",
+                "csv=p=0",
             ])
             .arg(path)
             .output()
             .map_err(|e| format!("no se pudo contar los cuadros del video: {e}"))?;
-        if count.status.success() {
-            if let Ok(value) = serde_json::from_slice::<Value>(&count.stdout) {
-                let frames = as_u64(value.pointer("/streams/0/nb_read_packets"));
-                let measured = frames as f64 / (media.duration_ms / 1000.0);
-                if frames > 1 && (1.0..=240.0).contains(&measured) {
-                    media.fps = measured;
-                }
+        if packets.status.success() {
+            if let Some(measured) = fps_from_packet_times(&String::from_utf8_lossy(&packets.stdout)) {
+                media.fps = measured;
             }
         }
     }
-    Ok(media)
+    Ok((media, codecs))
+}
+
+/// Cuadros por segundo a partir de los tiempos de los paquetes (uno por linea).
+fn fps_from_packet_times(text: &str) -> Option<f64> {
+    let times: Vec<f64> = text
+        .lines()
+        .filter_map(|line| line.trim().trim_end_matches(',').parse::<f64>().ok())
+        .filter(|time| time.is_finite())
+        .collect();
+    if times.len() < 10 {
+        return None;
+    }
+    let first = times.iter().copied().fold(f64::INFINITY, f64::min);
+    let last = times.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let measured = (times.len() - 1) as f64 / (last - first);
+    (measured.is_finite() && (1.0..=240.0).contains(&measured)).then_some(measured)
 }
 
 /// Un encabezado MP4 puede declarar minutos aunque el archivo esté cortado.
@@ -263,6 +319,15 @@ pub fn allow_media_file<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mide_los_fps_con_los_primeros_paquetes() {
+        let times: String = (0..300).map(|i| format!("{:.3}\n", i as f64 / 30.0)).collect();
+        let fps = fps_from_packet_times(&times).unwrap();
+        assert!((fps - 30.0).abs() < 0.01, "{fps}");
+        assert_eq!(fps_from_packet_times("0.0\n0.1\n"), None);
+        assert_eq!(fps_from_packet_times("N/A\n"), None);
+    }
     use serde_json::json;
 
     #[test]
@@ -348,11 +413,9 @@ mod tests {
         assert_eq!((result.width, result.height), (320, 240));
         assert_eq!(result.fps, 25.0);
         assert!((result.duration_ms - 1000.0).abs() < 50.0);
-        assert!(
-            probe(&dir.join("no-existe.mp4"))
-                .unwrap_err()
-                .contains("no existe")
-        );
+        assert!(probe(&dir.join("no-existe.mp4"))
+            .unwrap_err()
+            .contains("no existe"));
         verify_video_tail(&video, &result).unwrap();
     }
 

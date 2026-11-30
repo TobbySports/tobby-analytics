@@ -188,13 +188,18 @@ describe('CodingStreamService', () => {
     expect(apply([change(event('1', 'ataque', { dateUpdate: 100, endTime: 9000 }))])).toBe(0);
     expect(apply([change(event('1', 'ataque', { dateUpdate: 900, endTime: 9000 }))])).toBe(1);
     expect(store.get(id('1')).endTime).toBe(9000);
-    // Quitar: solo eventos de códigos transmitibles.
-    expect(apply([change(null, id('2'))])).toBe(0);
-    expect(apply([change(null, id('1'))], 'tx-1')).toBe(1);
+    // Quitar: solo eventos de códigos transmitibles, con la fecha del borrado.
+    const removal = (n: string, dateUpdate?: number) => ({ dbType: DatabaseType.CodingEvent, id: id(n), document: null, dateUpdate });
+    expect(apply([removal('2', 950)])).toBe(0);
+    // Sin fecha, o anterior a la última edición de la PC (900), no se borra.
+    expect(apply([removal('1')])).toBe(0);
+    expect(apply([removal('1', 800)])).toBe(0);
+    expect(store.has(id('1'))).toBe(true);
+    expect(apply([removal('1', 950)], 'tx-1')).toBe(1);
     expect(store.has(id('1'))).toBe(false);
     // La misma transacción repetida se ignora.
     store.set(id('1'), event('1', 'ataque'));
-    expect(apply([change(null, id('1'))], 'tx-1')).toBe(0);
+    expect(apply([removal('1', 950)], 'tx-1')).toBe(0);
   });
 
   it('un partido largo sale en lotes y, si un envío falla, se manda todo de nuevo', async () => {

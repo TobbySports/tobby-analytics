@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { detachFromTimeline } from './coding.service';
 
 import { createCodingCode } from '../../factories/coding/coding-code.factory';
 import { createCodingTag } from '../../factories/coding/coding-tag.factory';
@@ -472,22 +473,28 @@ export class CodingPadService {
     if (!source) throw new Error('Elemento desconocido');
     if (source.type === target) return source._id;
     const payload = { name: source.name, options: structuredClone(source.options ?? {}) };
+    // El número sale del más alto + 1 (como «Agregar código»): con `length`, tras borrar un
+    // código el nuevo repetía el «#n» de otro.
+    const codeOrder = Math.max(-1, ...this.coding.codes().map((item) => item.order)) + 1;
+    const tagOrder = Math.max(-1, ...this.coding.tags().map((item) => item.order)) + 1;
     const created = target === DatabaseType.CodingCode
-      ? createCodingCode({ ...payload, order: this.coding.codes().length, originalOrder: this.coding.codes().length }, ref)
+      ? createCodingCode({ ...payload, order: codeOrder, originalOrder: codeOrder }, ref)
       : target === DatabaseType.CodingTag
-        ? createCodingTag({ ...payload, order: this.coding.tags().length }, ref)
+        ? createCodingTag({ ...payload, order: tagOrder }, ref)
         : createCodingStatic(payload, ref);
     const relatedLinks = this.coding.links().filter((link) =>
       link.options?.['sourceId']?.selected === id || link.options?.['destinationId']?.selected === id,
     );
-    const removed: CodingItem[] = [source, ...relatedLinks];
+    // Si el elemento también está en otras secuencias, ahí sigue: aquí solo se le quita esta.
+    const detached = detachFromTimeline([source, ...relatedLinks] as (CodingItem & { timelineIds: string[] })[], ref._id);
+    const removed: CodingItem[] = detached.removed;
     const updatedEvents = source.type === DatabaseType.CodingTag
       ? this.coding.events().flatMap((event) => event.tagIds.includes(id)
         ? [{ ...event, tagIds: event.tagIds.filter((tag) => tag !== id), dateUpdate: Date.now() }]
         : [])
       : [];
     if (source.type === DatabaseType.CodingCode) removed.push(...this.coding.events().filter((event) => event.codeId === id));
-    this.elements.save(ref.workspaceId, [created, ...updatedEvents], removed);
+    this.elements.save(ref.workspaceId, [created, ...detached.updated, ...updatedEvents], removed);
     return created._id;
   }
 
@@ -495,16 +502,21 @@ export class CodingPadService {
   remove(ids: readonly string[]): void {
     const ref = this.ref();
     const wanted = new Set(ids);
-    const removed: CodingItem[] = this.items().filter(({ item }) => wanted.has(item._id)).map(({ item }) => item);
-    const removedCodes = new Set(removed.filter((item) => item.type === DatabaseType.CodingCode).map((item) => item._id));
-    const removedTags = new Set(removed.filter((item) => item.type === DatabaseType.CodingTag).map((item) => item._id));
-    removed.push(...this.coding.links().filter((link) => wanted.has(link._id) || wanted.has(link.options?.['sourceId']?.selected) || wanted.has(link.options?.['destinationId']?.selected)));
+    const chosen: CodingItem[] = this.items().filter(({ item }) => wanted.has(item._id)).map(({ item }) => item);
+    const removedCodes = new Set(chosen.filter((item) => item.type === DatabaseType.CodingCode).map((item) => item._id));
+    const removedTags = new Set(chosen.filter((item) => item.type === DatabaseType.CodingTag).map((item) => item._id));
+    chosen.push(...this.coding.links().filter((link) => wanted.has(link._id) || wanted.has(link.options?.['sourceId']?.selected) || wanted.has(link.options?.['destinationId']?.selected)));
+    // Un código o etiqueta compartido con otras secuencias sigue en ellas: aquí solo se le quita
+    // esta secuencia. Los eventos son siempre de esta secuencia.
+    const unique = [...new Map(chosen.map((item) => [item._id, item])).values()] as (CodingItem & { timelineIds: string[] })[];
+    const detached = detachFromTimeline(unique, ref._id);
+    const removed: CodingItem[] = [...detached.removed];
     const updatedEvents = this.coding.events().flatMap((event) => {
       if (removedCodes.has(event.codeId)) { removed.push(event); return []; }
       const tagIds = event.tagIds.filter((id) => !removedTags.has(id));
       return tagIds.length === event.tagIds.length ? [] : [{ ...event, tagIds, dateUpdate: Date.now() }];
     });
-    this.elements.save(ref.workspaceId, updatedEvents, [...new Map(removed.map((item) => [item._id, item])).values()]);
+    this.elements.save(ref.workspaceId, [...detached.updated, ...updatedEvents], removed);
   }
 
   copy(ids: readonly string[]): number {

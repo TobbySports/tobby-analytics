@@ -50,6 +50,10 @@ import { ContainerActionType } from '../../core/services/coding/models/container
 import { ClipRecorderService } from '../../core/services/recording/clip-recorder.service';
 import { ShortcutService } from '../../core/services/shortcut.service';
 import { StatusBarService } from '../../core/services/status-bar.service';
+import { AutomatedTrackingDataService } from '../../core/services/automated-tracking-data.service';
+import { trackIdsOf } from '../../core/services/rendering/element-settings/track-list';
+import type { WorkspaceTimeline } from '../../core/services/organizer/organizer-bridges';
+import { FieldTrackingService } from '../../core/services/field-tracking.service';
 import { DuplicateCodingImportError } from '../../core/services/coding/coding-import';
 import { FileDialogService } from '../../core/services/file-dialog.service';
 import { CodingTemplateExtension } from '../../core/services/coding/coding-export';
@@ -94,6 +98,9 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   protected readonly clips = inject(ClipRecorderService);
   private readonly shortcuts = inject(ShortcutService);
   private readonly statusBar = inject(StatusBarService);
+  /** Tracking de clip completo (motor de Rust). */
+  private readonly playerTracking = inject(AutomatedTrackingDataService);
+  private readonly fieldTracking = inject(FieldTrackingService);
   private readonly dialogs = inject(FileDialogService);
   private addedShortcuts: ReturnType<ShortcutService['addByScopes']> | null = null;
   /** Nombre de la secuencia de codificación abierta (para su pestaña). */
@@ -104,17 +111,84 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const doc = this.databases.get(ref.workspaceId)?.getById(DatabaseType.Timeline, ref._id) as { name?: string } | null | undefined;
     return doc?.name ?? '';
   });
-  /** Franjas de arriba, como en Metrica. El tracking se ve pero todavía no funciona. */
+  /** Franjas de procesamiento encima de la línea de tiempo. */
   protected readonly strips = computed<readonly TimelineStrip[]>(() => {
     const chroma = this.drawings.chromaColors().length;
     return [
       { id: 'chroma', label: 'Croma', color: '#c3e64b', active: chroma > 0,
         hint: chroma ? `Croma: ${chroma} color${chroma > 1 ? 'es' : ''} recortado${chroma > 1 ? 's' : ''}` : 'Croma: sin colores' },
-      { id: 'field-tracking', label: 'Tracking de campo', color: '#ff4fc4', active: false, disabled: true, hint: 'Próximamente' },
-      { id: 'player-tracking', label: 'Tracking de jugadores', color: '#ff8a00', active: false, disabled: true, hint: 'Próximamente' },
-      { id: 'clip-tracking', label: 'Tracking de clip completo', color: '#ffd84d', active: false, disabled: true, hint: 'Próximamente' },
+      this.fieldTrackingStrip(),
+      this.playerTrackingStrip(),
+      this.clipTrackingStrip(),
     ];
   });
+  private fieldTrackingStrip(): TimelineStrip {
+    const target = this.drawings.target();
+    const media = target?.timeline.medias[0];
+    const job = this.fieldTracking.job(media?.id);
+    const result = this.fieldTracking.result(media?.id);
+    const base = { id: 'field-tracking', label: 'Tracking de campo', color: '#ff4fc4' };
+    if (!this.media() || !media) return { ...base, active: false, disabled: true, hint: 'Necesita una secuencia con video' };
+    if (job?.status === 'running') return { ...base, active: false, progress: job.progress,
+      hint: `Calibrando campo: ${(job.progress * 100).toFixed(1)} %${job.message ? ` · ${job.message}` : ''}` };
+    if (job?.status === 'error') return { ...base, active: !!result, hint: `Falló la calibración: ${job.message ?? 'error'}` };
+    if (result) {
+      const usable = result.confirmedAnchors + result.propagatedFrames;
+      return { ...base, active: usable > 0,
+        hint: `${result.confirmedAnchors} anclas, ${result.propagatedFrames} propagados, ${result.gaps} huecos · ${result.device || 'dispositivo anterior'}${result.resumedFrames ? ` · ${result.resumedFrames} reutilizados` : ''}` };
+    }
+    return { ...base, active: false, hint: 'Calibrar automáticamente el campo' };
+  }
+  /** Dibujo elegido con «Tracking de Jugadores» marcado (sus jugadores son los que se siguen). */
+  private followItem() {
+    const ids = this.drawings.selection();
+    if (ids.length !== 1) return null;
+    const item = this.drawings.items().find((v) => v._id === ids[0]);
+    return item?.options?.['isTracking']?.checked ? item : null;
+  }
+  /** Franja del Tracking de Jugadores (elegidos con clics): con progreso mientras sigue. */
+  private playerTrackingStrip(): TimelineStrip {
+    const media = this.drawings.target()?.timeline.medias[0];
+    const job = this.playerTracking.followJob(media?.id);
+    const base = { id: 'player-tracking', label: 'Tracking de jugadores', color: '#ff8a00' };
+    if (!this.media() || !media) return { ...base, active: false, disabled: true, hint: 'Necesita una secuencia con video' };
+    if (job?.status === 'running') {
+      const span = Math.max(job.endSeconds - job.startSeconds, 1e-3);
+      const players = `${job.trackIds.length} jugador${job.trackIds.length > 1 ? 'es' : ''}`;
+      if (job.message === 'verificando') {
+        // La vuelta va del final al principio: el avance es lo que ya se revisó.
+        return { ...base, active: true, progress: Math.min(1, Math.max(0, (job.endSeconds - job.seconds) / span)),
+          hint: `Verificando hacia atrás a ${players} (que no haya cambiado de persona): falta ${(job.seconds - job.startSeconds).toFixed(1)} s. Cualquier clic o tecla lo detiene` };
+      }
+      return { ...base, active: true, progress: Math.min(1, (job.seconds - job.startSeconds) / span),
+        hint: `Siguiendo a ${players}: ${(job.seconds - job.startSeconds).toFixed(1)} s. Cualquier clic o tecla lo detiene` };
+    }
+    if (job?.status === 'error') return { ...base, label: 'Tracking de jugadores ⚠', active: false, hint: `No se pudo seguir: ${job.message ?? 'error'}` };
+    const item = this.followItem();
+    const players = trackIdsOf(item).length;
+    return { ...base, active: players > 0,
+      hint: item ? (players ? `${players} jugador${players > 1 ? 'es' : ''} en el dibujo: abre el menú para seguirlos desde aquí` : 'Haz clic sobre los jugadores en el video para elegirlos')
+        : 'Elige un dibujo con «Tracking de Jugadores» marcado y haz clic sobre los jugadores' };
+  }
+  /** Franja del tracking de clip completo: activa si el video ya tiene jugadores seguidos; con progreso mientras procesa. */
+  private clipTrackingStrip(): TimelineStrip {
+    const target = this.drawings.target();
+    const media = target?.timeline.medias[0];
+    const job = this.playerTracking.job(media?.id);
+    const result = this.playerTracking.result(media?.id);
+    const base = { id: 'clip-tracking', label: 'Tracking de clip completo', color: '#ffd84d' };
+    if (!this.media() || !media) return { ...base, active: false, disabled: true, hint: 'Necesita una secuencia con video' };
+    if (job?.status === 'running') {
+      return { ...base, active: false, progress: job.progress, hint: `Procesando tracking de clip completo: ${(job.progress * 100).toFixed(1)} %. Abre el menú para cancelar` };
+    }
+    if (job?.status === 'error') return { ...base, label: 'Tracking de clip completo ⚠', active: !!result, hint: `No se pudo procesar: ${job.message ?? 'error'}` };
+    if (result) {
+      const s = result.tracks.stats;
+      return { ...base, active: true, hint: `Tracking de clip completo: ${s.tracks} jugadores (${s.team0} + ${s.team1}, ${s.referees} árbitros, ${s.others} otros) en ${result.seconds.toFixed(0)} s con ${result.device}` };
+    }
+    return { ...base, active: false, hint: 'Procesar tracking de clip completo para fútbol' };
+  }
+
   private readonly storage = inject(LocalStorageService);
   /** Ocultar los códigos sin eventos (como «Ocultar códigos vacíos» de la referencia; se recuerda). */
   protected readonly hideEmptyCodes = signal(false);
@@ -353,6 +427,10 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   }
 
   constructor() {
+    effect(() => {
+      const target = this.drawings.target();
+      if (target) untracked(() => void this.fieldTracking.load(target).catch((error) => console.warn('No se pudo leer la calibración de campo', error)));
+    });
     // Si el evento en reproducción deja de estar elegido, deja de estar en reproducción (como la referencia).
     effect(() => {
       const played = this.coding.eventIdPlayed();
@@ -1008,20 +1086,116 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       ] }, (id) => { if (id === 'settings') this.layout.reveal('canvas-options'); });
       return;
     }
-    // Lo mismo que ofrece Metrica, deshabilitado hasta que llegue el tracking automático.
-    const soon = 'próximamente';
-    const children = strip.id === 'field-tracking'
-      ? [{ id: 'manual', label: 'Tracking de campo manual', disabled: true, shortcutLabel: soon },
-        { id: 'improve', label: 'Mejorar este cuadro', disabled: true, shortcutLabel: soon },
-        { id: 'auto', label: 'Tracking de campo automático', disabled: true, shortcutLabel: soon },
-        { id: ContextMenuSeparator, label: '' },
-        { id: 'hint', label: 'Mostrar guía del tracking de campo', disabled: true }]
-      : strip.id === 'player-tracking'
-        ? [{ id: 'auto', label: 'Iniciar tracking de jugadores', disabled: true, shortcutLabel: soon },
-          { id: ContextMenuSeparator, label: '' },
-          { id: 'hint', label: 'Mostrar guía del tracking de jugadores', disabled: true }]
-        : [{ id: 'auto', label: 'Procesar el clip completo', disabled: true, shortcutLabel: soon }];
-    this.contextMenu.open(x, y, { id: strip.id, label: strip.label, children }, () => undefined);
+    if (strip.id === 'field-tracking') {
+      this.openFieldTrackingMenu(strip, x, y);
+      return;
+    }
+    if (strip.id === 'player-tracking') return this.openPlayerTrackingMenu(strip, x, y);
+    this.openClipTrackingMenu(strip, x, y);
+  }
+
+  /** Como la referencia: iniciar el tracking automático de los jugadores del dibujo elegido, o detenerlo. */
+  private openPlayerTrackingMenu(strip: TimelineStrip, x: number, y: number): void {
+    const target = this.drawings.target();
+    const media = target?.timeline.medias[0];
+    const following = this.playerTracking.isFollowing(media?.id);
+    const item = this.followItem();
+    const ids = trackIdsOf(item).map(Number);
+    const children = [
+      following
+        ? { id: 'stop', label: 'Detener Tracking de Jugadores' }
+        : { id: 'auto', label: 'Iniciar Tracking Automático de Jugadores', disabled: !target || !media || !ids.length || this.playerTracking.isRunning(media?.id) },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'hint', label: 'Mostrar Indicación de Tracking de Jugadores', checked: this.playerTracking.showHint() },
+    ];
+    this.contextMenu.open(x, y, { id: strip.id, label: strip.label, children }, (id) => {
+      if (!target) return;
+      if (id === 'stop') void this.playerTracking.cancelFollow(target);
+      else if (id === 'hint') this.playerTracking.toggleHint();
+      else if (id === 'auto' && item) {
+        void this.playerTracking.startFollow(target, ids, this.playerTracking.mediaSecondsAt(target, this.time()), item._id)
+          .then(({ skipped }) => { if (skipped.length) this.statusBar.setMessage('player-follow', `Sin caja en este cuadro (no se siguen): ${skipped.join(', ')}`); })
+          .catch((error) => this.statusBar.setMessage('player-follow', `No se pudo iniciar: ${error instanceof Error ? error.message : error}`));
+      }
+    });
+  }
+
+  private openFieldTrackingMenu(strip: TimelineStrip, x: number, y: number): void {
+    const target = this.drawings.target();
+    const media = target?.timeline.medias[0];
+    const running = this.fieldTracking.isRunning(media?.id);
+    const result = this.fieldTracking.result(media?.id);
+    const job = this.fieldTracking.job(media?.id);
+    const children = [
+      ...(job?.status === 'error' && job.message ? [{ id: 'error', label: job.message, disabled: true }, { id: ContextMenuSeparator, label: '' }] : []),
+      running
+        ? { id: 'cancel', label: `Cancelar calibración (${((job?.progress ?? 0) * 100).toFixed(0)} %)${job?.message ? ` · ${job.message}` : ''}` }
+        : { id: 'process', label: result ? 'Volver a calibrar el clip' : 'Calibrar campo automáticamente', disabled: !target || !media },
+      { id: 'manual', label: 'Corregir cuadro manualmente', disabled: !result || running },
+      { id: 'improve', label: 'Mejorar este cuadro con W18', disabled: !result || running },
+      { id: 'lines', label: 'Mostrar líneas de calibración', checked: this.fieldTracking.linesVisible(), disabled: !result },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'delete', label: 'Borrar calibración de campo', disabled: !result || running },
+    ];
+    this.contextMenu.open(x, y, { id: strip.id, label: strip.label, children }, (id) => {
+      if (!target) return;
+      if (id === 'process') void this.fieldTracking.start(target).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo iniciar la calibración: ${error}`));
+      else if (id === 'cancel') void this.fieldTracking.cancel(target);
+      else if (id === 'manual') this.fieldTracking.requestManual(target, this.time());
+      else if (id === 'improve') void this.fieldTracking.improveAt(target, this.time()).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo mejorar el cuadro: ${error}`));
+      else if (id === 'lines') this.fieldTracking.setLinesVisible(!this.fieldTracking.linesVisible());
+      else if (id === 'delete') void this.fieldTracking.remove(target);
+    });
+  }
+
+  /** Como la referencia («Tracking de Clip Completo»): procesar o cancelar, ver las cajas y borrar el resultado. */
+  private openClipTrackingMenu(strip: TimelineStrip, x: number, y: number): void {
+    const target = this.drawings.target();
+    const media = target?.timeline.medias[0];
+    const running = this.playerTracking.isRunning(media?.id);
+    const result = this.playerTracking.result(media?.id);
+    const job = this.playerTracking.job(media?.id);
+    const failed = job?.status === 'error' ? [{ id: 'error', label: `Último intento falló: ${job.message ?? 'error'}`, disabled: true }, { id: ContextMenuSeparator, label: '' }] : [];
+    const children = [
+      ...failed,
+      running
+        ? { id: 'cancel', label: `Cancelar el procesamiento (${((job?.progress ?? 0) * 100).toFixed(0)} %)` }
+        : { id: 'process', label: result ? 'Volver a procesar el clip completo' : 'Procesar el clip completo', disabled: !target || !media },
+      { id: 'segment', label: 'Procesar tramo aquí (±10 s)', disabled: !target || !media || running },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'hint', label: 'Mostrar Indicación de Tracking de Jugadores', checked: this.playerTracking.showHint() },
+      { id: 'delete', label: 'Borrar tracking de jugadores', disabled: !result || running },
+    ];
+    this.contextMenu.open(x, y, { id: strip.id, label: strip.label, children }, (id) => {
+      if (!target) return;
+      switch (id) {
+        case 'process': return void this.processClipTracking(target, !!result);
+        case 'segment':
+          return void this.playerTracking.startSegment(target, this.playerTracking.mediaSecondsAt(target, this.time()))
+            .catch((error) => this.statusBar.setMessage('clip-tracking', `No se pudo iniciar el tramo: ${error}`));
+        case 'cancel': return void this.playerTracking.cancel(target);
+        case 'hint': return this.playerTracking.toggleHint();
+        case 'delete': return void this.deleteClipTracking(target);
+      }
+    });
+  }
+
+  /** Como la referencia: si ya hay tracking, procesar otra vez lo reemplaza y se confirma antes. */
+  private async processClipTracking(target: WorkspaceTimeline, replaces: boolean): Promise<void> {
+    if (replaces) {
+      const answer = await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement, { title: 'Volver a procesar',
+        descriptions: ['El tracking de jugadores de este video se reemplazará por el nuevo. ¿Continuar?'],
+        buttons: [{ id: 'cancel', label: 'Cancelar' }, { id: 'ok', label: 'Volver a procesar', isDefault: true }] });
+      if (answer.actionType !== 'ok') return;
+    }
+    await this.playerTracking.start(target).catch((error) => this.statusBar.setMessage('clip-tracking', `No se pudo iniciar el tracking: ${error}`));
+  }
+
+  private async deleteClipTracking(target: WorkspaceTimeline): Promise<void> {
+    const answer = await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement, { title: 'Borrar tracking de jugadores',
+      descriptions: ['Se borrarán los jugadores seguidos de este video. Para recuperarlos habrá que volver a procesar el clip.'],
+      buttons: [{ id: 'cancel', label: 'Cancelar', isDefault: true }, { id: 'ok', label: 'Borrar' }] });
+    if (answer.actionType === 'ok') await this.playerTracking.remove(target);
   }
 
   protected runCommand(command: TimelineCommand): void {

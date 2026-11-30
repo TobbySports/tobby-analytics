@@ -228,12 +228,10 @@ mod tests {
     fn recuperar_sin_temporal_no_hace_nada() {
         let dir = temp_dir();
         let output = dir.join("nada.mp4");
-        assert!(
-            !tauri::async_runtime::block_on(recording_recover(
-                output.to_string_lossy().into_owned()
-            ))
-            .unwrap()
-        );
+        assert!(!tauri::async_runtime::block_on(recording_recover(
+            output.to_string_lossy().into_owned()
+        ))
+        .unwrap());
         assert!(!output.exists());
     }
 
@@ -256,11 +254,9 @@ mod tests {
         assert!(!path.exists());
         // Un archivo final ya existente no se reemplaza.
         std::fs::write(dir.join("existe.webm"), b"x").unwrap();
-        assert!(
-            recordings
-                .start("c".into(), dir.join("existe.webm"))
-                .is_err()
-        );
+        assert!(recordings
+            .start("c".into(), dir.join("existe.webm"))
+            .is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 

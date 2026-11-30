@@ -12,11 +12,16 @@ import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { EMPTY, map, Observable, of, switchMap, Subscription } from 'rxjs';
 import { CanvasService } from '../../core/services/canvas.service';
+import { AutomatedTrackingDataService, TrackRoleNames, type FollowSummary, type TrackRole } from '../../core/services/automated-tracking-data.service';
+import { StatusBarService } from '../../core/services/status-bar.service';
+import { FieldTrackingService, fieldCalibrationTimestamp, nearestEditableFieldFrame } from '../../core/services/field-tracking.service';
+import { FieldCalibrationController } from '../../core/services/rendering/annotations/field-calibration.controller';
+import { footballLandmarkPlan, FootballLandmarks, type FootballLandmark } from '../../core/services/rendering/binary-data/local-field-calibration.model';
 import { CodingService } from '../../core/services/coding/coding.service';
 import { FileDialogService } from '../../core/services/file-dialog.service';
 import { MediaDataPlayerService } from '../../core/services/media-data-player.service';
 import { VideoComponentType } from '../../core/models/rendering/video-component-type.model';
-import { PlaybackKind } from '../../core/services/organizer/organizer-bridges';
+import { PlaybackKind, type WorkspaceTimeline } from '../../core/services/organizer/organizer-bridges';
 import { MediaElementSync } from '../../core/services/playback/media-element-sync.class';
 import { MediaSourceService } from '../../core/services/playback/media-source.service';
 import { MetaPlaybackService } from '../../core/services/playback/meta-playback.service';
@@ -25,7 +30,8 @@ import { SpeedFactorOptions } from '../../core/services/playback/playback.model'
 import { createTimeCodeText$ } from '../../core/services/playback/playback.utils';
 import { AnnotationEditorService, DrawingTool } from '../../core/services/rendering/annotation-editor.service';
 import { DrawingSessionService } from '../../core/services/rendering/drawing-session.service';
-import { PlaybackCanvasController } from '../../core/services/rendering/playback-canvas.controller';
+import { toggleTrack, trackIdsOf } from '../../core/services/rendering/element-settings/track-list';
+import { PlaybackCanvasController, type PlayerPick } from '../../core/services/rendering/playback-canvas.controller';
 import { RenderingCanvasType } from '../../core/services/rendering/rendering.model';
 import { ShowcaseService } from '../../core/services/showcase.service';
 import { toolName, VisualizationService, VisualizationToolGroups } from '../../core/services/visualization.service';
@@ -217,6 +223,53 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
           @if (pressHint(); as hint) {
             <div class="press-hint" aria-hidden="true">{{ hint }}</div>
           }
+          @if (fieldTracking.manualEdit(); as edit) {
+            <aside class="field-calibration-editor" aria-label="Calibración manual de cancha" (pointerdown)="$event.stopPropagation()" (contextmenu)="$event.stopPropagation()">
+              <strong>Calibración manual</strong>
+              <span class="field-help">Elige una referencia y márcala en el video. Cuatro puntos muestran una vista previa; seis puntos distribuidos permiten confirmar.</span>
+              <label>Referencia
+                <select [ngModel]="fieldCalibration.selected()" (ngModelChange)="selectFieldLandmark($event)">
+                  <option [ngValue]="null">Selecciona un punto…</option>
+                  @for (landmark of fieldLandmarks; track landmark.id) {
+                    <option [ngValue]="landmark.id">{{ landmark.label }}</option>
+                  }
+                </select>
+              </label>
+              @if (fieldPlanDimensions(); as dimensions) {
+                <svg class="field-plan" [attr.viewBox]="'-2 -2 ' + (dimensions.length + 4) + ' ' + (dimensions.width + 4)" role="img" aria-label="Plano de referencias de la cancha">
+                  <rect x="0" y="0" [attr.width]="dimensions.length" [attr.height]="dimensions.width" />
+                  <line [attr.x1]="dimensions.length / 2" y1="0" [attr.x2]="dimensions.length / 2" [attr.y2]="dimensions.width" />
+                  <circle [attr.cx]="dimensions.length / 2" [attr.cy]="dimensions.width / 2" r="9.15" />
+                  <rect x="0" [attr.y]="(dimensions.width - 40.32) / 2" width="16.5" height="40.32" />
+                  <rect x="0" [attr.y]="(dimensions.width - 18.32) / 2" width="5.5" height="18.32" />
+                  <rect [attr.x]="dimensions.length - 16.5" [attr.y]="(dimensions.width - 40.32) / 2" width="16.5" height="40.32" />
+                  <rect [attr.x]="dimensions.length - 5.5" [attr.y]="(dimensions.width - 18.32) / 2" width="5.5" height="18.32" />
+                  @for (point of fieldPlanPoints(); track point.id) {
+                    <circle class="field-plan-point" [class.marked]="fieldCalibration.points().has(point.id)" [class.selected]="fieldCalibration.selected() === point.id"
+                      [attr.cx]="point.x" [attr.cy]="point.y" r="1.25" tabindex="0" (click)="fieldCalibration.select(point.id)" />
+                  }
+                </svg>
+              }
+              <div class="field-actions">
+                <button type="button" [disabled]="!fieldCalibration.selected() || fieldPicking()" (click)="pickFieldPoint()">{{ fieldPicking() ? 'Haz clic en el video…' : 'Marcar en video' }}</button>
+                <button type="button" [disabled]="!fieldCalibration.selected()" (click)="removeFieldPoint()">Quitar punto</button>
+                <button type="button" (click)="fieldCalibration.rotate180()">Girar 180°</button>
+              </div>
+              <div class="field-count" [class.ready]="fieldCalibration.canConfirm()">{{ fieldCalibration.count() }} puntos · {{ fieldCalibration.canConfirm() ? 'listo para confirmar' : fieldCalibration.canPreview() ? 'vista previa disponible' : 'faltan puntos' }}</div>
+              <div class="field-points">
+                @for (point of fieldCalibration.manualPoints(); track point.landmark) {
+                  <button type="button" [class.selected]="fieldCalibration.selected() === point.landmark" (click)="fieldCalibration.select(point.landmark)">
+                    {{ fieldLabel(point.landmark) }} · {{ point.x.toFixed(0) }}, {{ point.y.toFixed(0) }}
+                  </button>
+                }
+              </div>
+              @if (fieldCalibrationMessage()) { <span class="field-message" role="status">{{ fieldCalibrationMessage() }}</span> }
+              <div class="field-actions">
+                <button type="button" [disabled]="!fieldCalibration.canPreview() || fieldSaving()" (click)="saveFieldCalibration()">{{ fieldSaving() ? 'Guardando…' : fieldCalibration.canConfirm() ? 'Confirmar ancla' : 'Guardar vista previa' }}</button>
+                <button type="button" (click)="closeFieldCalibration()">Cerrar</button>
+              </div>
+            </aside>
+          }
         </div>
         </div>
         @if (showcase.active() && !compact() && showcasePanelsVisible()) {
@@ -347,6 +400,21 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
     .live-badge.paused { background: #5b6472; }
     .go-live { right: .4rem; }
     .event-description { position: absolute; left: .5rem; bottom: .5rem; padding: .25rem .5rem; background: rgb(0 0 0 / .65); color: #fff; border-radius: .25rem; pointer-events: none; }
+    .field-calibration-editor { position: absolute; z-index: 8; right: .5rem; top: .5rem; width: min(22rem, calc(100% - 1rem)); max-height: calc(100% - 1rem); overflow: auto; box-sizing: border-box; display: grid; gap: .45rem; padding: .65rem; color: #eaf7f4; background: rgb(9 22 28 / .94); border: 1px solid #19d3c5; border-radius: .35rem; box-shadow: 0 .25rem 1rem rgb(0 0 0 / .45); }
+    .field-calibration-editor label { display: grid; gap: .2rem; }
+    .field-calibration-editor select { min-width: 0; width: 100%; }
+    .field-plan { width: 100%; max-height: 11rem; background: #174f32; border: 1px solid #7cae91; }
+    .field-plan rect, .field-plan line, .field-plan > circle:not(.field-plan-point) { fill: none; stroke: #d9eee2; stroke-width: .35; }
+    .field-plan-point { fill: #fff; stroke: #08150f; stroke-width: .25; cursor: pointer; }
+    .field-plan-point.marked { fill: #22dc7a; }
+    .field-plan-point.selected { fill: #ffd43b; stroke: #fff; stroke-width: .7; }
+    .field-help, .field-count, .field-message { font-size: .78rem; line-height: 1.25; }
+    .field-count.ready { color: #75e6a5; }
+    .field-message { color: #ffd76a; }
+    .field-actions { display: flex; flex-wrap: wrap; gap: .3rem; }
+    .field-points { display: grid; gap: .2rem; max-height: 8rem; overflow: auto; }
+    .field-points button { text-align: left; font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .field-points button.selected { outline: 2px solid #19d3c5; }
     .hidden { visibility: hidden; }
     input[type='range'] { width: 100%; }
     .controls, .toolbar { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; }
@@ -390,10 +458,29 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private readonly _organizer = inject(OrganizerService);
   protected readonly editor = inject(AnnotationEditorService);
   protected readonly session = inject(DrawingSessionService);
+  private readonly _statusBar = inject(StatusBarService);
   protected readonly showcase = inject(ShowcaseService);
   protected readonly layout = LayoutPosition;
   private readonly _visualizations = inject(VisualizationService);
   private readonly _canvasOptions = inject(CanvasService);
+  /** Tracking de clip completo: cajas de los jugadores sobre el video. */
+  private readonly _playerTracking = inject(AutomatedTrackingDataService);
+  protected readonly fieldTracking = inject(FieldTrackingService);
+  protected readonly fieldCalibration = new FieldCalibrationController();
+  protected readonly fieldLandmarks = FootballLandmarks;
+  protected readonly fieldPlanDimensions = computed(() => {
+    const edit = this.fieldTracking.manualEdit();
+    const media = edit?.target.timeline.medias[0];
+    const file = this.fieldTracking.result(media?.id);
+    return file ? { length: file.fieldLengthM, width: file.fieldWidthM } : null;
+  });
+  protected readonly fieldPlanPoints = computed(() => {
+    const dimensions = this.fieldPlanDimensions();
+    return dimensions ? footballLandmarkPlan(dimensions.length, dimensions.width) : [];
+  });
+  protected readonly fieldPicking = signal(false);
+  protected readonly fieldSaving = signal(false);
+  protected readonly fieldCalibrationMessage = signal('');
   private readonly _canvasMenu = inject(ContextMenuService);
   /** Ventana «Ajustes de Descripción de Clip» (como la referencia, una sola a la vez). */
   protected readonly clipSettingsOpen = signal(false);
@@ -415,7 +502,33 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
    * Menú ≡ del video, con las opciones y el orden de la referencia. Lo que
    * depende del tracking o todavía no está conectado se muestra deshabilitado.
    */
+  /** Tracking de Jugadores en el menú del video: iniciar o detener, y mover un jugador del dibujo al clic. */
+  private _followMenu(anchoring: AnnotationDocument | null, event: MouseEvent): ContextMenuElement[] {
+    const mediaId = this._workspaceTimeline()?.timeline.medias[0]?.id;
+    if (this._playerTracking.isFollowing(mediaId)) return [{ id: 'player-follow-stop', label: 'Detener tracking de jugadores' }];
+    if (!anchoring) return [];
+    const ids = trackIdsOf(anchoring).map(Number);
+    const uv = this._canvasController?.videoUvAt(event.clientX, event.clientY) ?? null;
+    const move = uv && ids.length
+      ? [{ id: 'player-follow-move', label: 'Mover jugador aquí', children: ids.map((id) => ({ id: `player-follow-move-${id}`, label: this._playerTracking.playerName(mediaId, id) ?? `Jugador ${id}` })) }]
+      : [];
+    this._pendingMove = uv;
+    return [
+      { id: 'player-follow-start', label: 'Iniciar Tracking Automático de Jugadores', disabled: !ids.length },
+      ...move,
+    ];
+  }
+  private _pendingMove: [number, number] | null = null;
+
   protected openCanvasMenu(event: MouseEvent): void {
+    // Clic derecho sobre la caja de un jugador del tracking: su menú de corrección.
+    const anchoring = this._anchoring();
+    const trackId = this._playerTracking.showHint() || anchoring ? (this._canvasController?.playerTrackAt(event.clientX, event.clientY) ?? null) : null;
+    if (trackId !== null) {
+      event.preventDefault();
+      this.openPlayerTrackMenu(trackId, event);
+      return;
+    }
     const canvas = this._canvasOptions;
     const soon = { disabled: true, shortcutLabel: 'próximamente' };
     const menu: ContextMenuElement = {
@@ -462,7 +575,9 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         ] },
         { id: ContextMenuSeparator, label: '' },
         { id: 'field-tracking-hint', label: 'Mostrar Indicación de Tracking de Campo', ...soon },
-        { id: 'player-tracking-hint', label: 'Mostrar Indicación de Tracking de Jugadores', ...soon },
+        { id: 'player-tracking-hint', label: 'Mostrar Indicación de Tracking de Jugadores', checked: this._playerTracking.showHint() },
+        { id: 'player-tracking-segment', label: 'Procesar tracking de jugadores: tramo aquí (±10 s)', disabled: !this._workspaceTimeline() || this._playerTracking.isRunning(this._workspaceTimeline()?.timeline.medias[0]?.id) },
+        ...this._followMenu(anchoring, event),
         { id: ContextMenuSeparator, label: '' },
         { id: 'record-clip', label: 'Grabar Clip', shortcutLabel: 'R' },
         { id: 'save-clip', label: 'Guardar Clip', shortcutLabel: 'S' },
@@ -482,8 +597,21 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     this._canvasMenu.open(event.clientX, event.clientY, menu, (id) => {
       const playback = this.playback();
       if (playback && executePlaybackMenuAction(id, playback, this._canvasController?.engine ?? null)) return;
+      if (id.startsWith('player-follow-move-') && this._pendingMove) return this._movePlayer(Number(id.slice('player-follow-move-'.length)), this._pendingMove);
       switch (id) {
         case 'anchor-point-visualization': return canvas.toggleAnchorPoint();
+        case 'player-tracking-hint': return this._playerTracking.toggleHint();
+        case 'player-follow-start': return anchoring ? this._startFollow(anchoring) : undefined;
+        case 'player-follow-stop': {
+          const target = this._workspaceTimeline();
+          return target ? void this._playerTracking.cancelFollow(target) : undefined;
+        }
+        case 'player-tracking-segment': {
+          const target = this._workspaceTimeline();
+          const seconds = this._video()?.nativeElement.currentTime;
+          if (target && seconds !== undefined) void this._playerTracking.startSegment(target, seconds).catch((error) => window.alert(`No se pudo iniciar el tramo: ${error}`));
+          return;
+        }
         case 'distance-meters': return canvas.setDistanceUnit(DistanceType.Meters);
         case 'distance-yards': return canvas.setDistanceUnit(DistanceType.Yards);
         case 'speed-kmh': return canvas.setSpeedUnit(SpeedType.Kmh);
@@ -507,6 +635,138 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private readonly _sources = inject(MediaSourceService);
   private readonly _medias = inject(MediaDataPlayerService);
   private readonly _video = viewChild<ElementRef<HTMLVideoElement>>('video');
+
+  /**
+   * Corrección del tracking de clip completo (como la página del prototipo): rol,
+   * nombre o dorsal, partir en este cuadro, unir con otro número, confirmar una
+   * unión dudosa, borrar y deshacer. Cada cambio se guarda en el resultado.
+   */
+  /**
+   * Dibujo al que se pueden anclar jugadores con un clic (como `isManualEnabled` de la
+   * referencia): uno solo elegido, con «Tracking de Jugadores» marcado, sin reproducir y
+   * con tracking en el video.
+   */
+  private readonly _anchoring = computed(() => {
+    const ids = this.session.selection();
+    if (ids.length !== 1 || this.playing() || this.preview()) return null;
+    const item = this.session.items().find((v) => v._id === ids[0]);
+    if (!item?.options?.['isTracking']?.checked) return null;
+    const mediaId = this._workspaceTimeline()?.timeline.medias[0]?.id;
+    // Sin tracking de clip completo también: un clic donde no hay caja crea al jugador.
+    return mediaId && !this._playerTracking.isFollowing(mediaId) && !this._playerTracking.isRunning(mediaId) ? item : null;
+  });
+
+  private _onPlayerPick(itemId: string, pick: PlayerPick): void {
+    if ('trackId' in pick) {
+      this._anchorPlayer(itemId, pick.trackId);
+      return;
+    }
+    const target = this._workspaceTimeline();
+    const seconds = this._video()?.nativeElement.currentTime;
+    if (!target || seconds === undefined) return;
+    this._statusBar.setMessage(FollowStatusId, 'Buscando al jugador en este cuadro…');
+    void this._playerTracking.addPlayerAt(target, seconds, pick.u, pick.v)
+      .then(({ id, detected }) => {
+        const item = this.session.items().find((v) => v._id === itemId);
+        if (item) this.editor.setTrackIds(target, itemId, [...trackIdsOf(item), String(id)]);
+        this._extendDrawing(target, itemId, seconds);
+        this._statusBar.setMessage(FollowStatusId, detected
+          ? `Jugador ${id} agregado`
+          : `Jugador ${id} agregado sin detectarlo: ajústalo con clic derecho → «Mover jugador ${id} aquí»`);
+      })
+      .catch((error) => window.alert(`No se pudo crear el jugador: ${error}`));
+  }
+
+  /** Como la referencia: si ese momento queda fuera del dibujo, el dibujo se alarga hasta ahí. */
+  private _extendDrawing(target: WorkspaceTimeline, itemId: string, mediaSeconds: number): void {
+    const item = this.session.items().find((v) => v._id === itemId);
+    if (!item) return;
+    const ms = mediaSeconds * 1000 - (target.timeline.medias[0]?.video.fromTime ?? 0);
+    if (ms >= item.startTime && ms <= item.endTime) return;
+    this.editor.updateInterval(target, itemId, Math.min(item.startTime, ms), Math.max(item.endTime, ms));
+  }
+
+  /** Inicia el tracking automático de los jugadores del dibujo desde el cuadro actual. */
+  private _startFollow(item: AnnotationDocument): void {
+    const target = this._workspaceTimeline();
+    const seconds = this._video()?.nativeElement.currentTime;
+    if (!target || seconds === undefined) return;
+    this.playback()?.pause();
+    void this._playerTracking.startFollow(target, trackIdsOf(item).map(Number), seconds, item._id)
+      .then(({ skipped }) => this._statusBar.setMessage(FollowStatusId, `Siguiendo jugadores… (cualquier clic o tecla lo detiene)${skipped.length ? ` · sin caja en este cuadro: ${skipped.join(', ')}` : ''}`))
+      .catch((error) => window.alert(`No se pudo iniciar el tracking de jugadores: ${error instanceof Error ? error.message : error}`));
+  }
+
+  /** Mueve a un jugador del dibujo al punto del clic derecho (corrige antes de seguir otra vez). */
+  private _movePlayer(trackId: number, uv: [number, number]): void {
+    const target = this._workspaceTimeline();
+    const seconds = this._video()?.nativeElement.currentTime;
+    if (!target || seconds === undefined) return;
+    void this._playerTracking.movePlayerTo(target, trackId, seconds, uv[0], uv[1])
+      .then((detected) => this._statusBar.setMessage(FollowStatusId, detected ? `Jugador ${trackId} movido` : `Jugador ${trackId} movido (no se detectó a nadie ahí: caja aproximada)`))
+      .catch((error) => window.alert(`No se pudo mover el jugador: ${error}`));
+  }
+
+  private _anchorPlayer(itemId: string, trackId: number): void {
+    const target = this._workspaceTimeline();
+    const item = this.session.items().find((v) => v._id === itemId);
+    if (!target || !item) return;
+    this.editor.setTrackIds(target, itemId, toggleTrack(trackIdsOf(item), String(trackId)));
+  }
+
+  private openPlayerTrackMenu(trackId: number, event: MouseEvent): void {
+    const target = this._workspaceTimeline();
+    const media = target?.timeline.medias[0];
+    const tracking = this._playerTracking;
+    const track = tracking.track(media?.id, trackId);
+    if (!target || !media || !track) return;
+    tracking.select(trackId);
+    this._canvasController?.refreshPlayerTracks();
+    const seconds = this._video()?.nativeElement.currentTime ?? 0;
+    const title = track.name ? `Jugador ${trackId} · ${track.name}` : `Jugador ${trackId}`;
+    const roles: TrackRole[] = ['team0', 'team1', 'referee', 'other'];
+    const menu: ContextMenuElement = {
+      id: 'player-track', label: title, children: [
+        { id: 'title', label: title, disabled: true },
+        { id: ContextMenuSeparator, label: '' },
+        ...roles.map((role) => ({ id: `role:${role}`, label: TrackRoleNames[role], checked: track.role === role })),
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'rename', label: 'Nombre o dorsal…' },
+        { id: 'split', label: 'Partir aquí (desde este cuadro es otro jugador)' },
+        { id: 'merge', label: 'Unir con otro número…' },
+        ...(tracking.hasReviewNear(media.id, trackId, seconds) ? [{ id: 'review-ok', label: 'La unión dudosa está bien' }] : []),
+        { id: ContextMenuSeparator, label: '' },
+        { id: 'delete', label: 'Borrar este jugador' },
+        { id: 'undo', label: 'Deshacer la última corrección', disabled: !tracking.canUndo(media.id) },
+      ],
+    };
+    const done = (promise: Promise<unknown>) => promise
+      .catch((error) => window.alert(error instanceof Error ? error.message : String(error)))
+      .finally(() => this._canvasController?.refreshPlayerTracks());
+    this._canvasMenu.open(event.clientX, event.clientY, menu, (id) => {
+      if (id.startsWith('role:')) return void done(tracking.setRole(target, trackId, id.slice(5) as TrackRole));
+      switch (id) {
+        case 'rename': {
+          const name = window.prompt(`Nombre o dorsal del jugador ${trackId}:`, track.name ?? '');
+          if (name !== null) void done(tracking.rename(target, trackId, name));
+          return;
+        }
+        case 'split':
+          return void done(tracking.split(target, trackId, seconds).then((created) => tracking.select(created)));
+        case 'merge': {
+          const answer = window.prompt(`¿Con qué número unir al jugador ${trackId}? El otro número desaparece.`, '');
+          const other = answer ? Number(answer.trim()) : NaN;
+          if (Number.isInteger(other)) void done(tracking.merge(target, trackId, other));
+          return;
+        }
+        case 'review-ok': return void done(tracking.confirmReview(target, trackId, seconds));
+        case 'delete':
+          if (window.confirm(`¿Borrar al jugador ${trackId}? Se puede deshacer con «Deshacer la última corrección».`)) void done(tracking.removeTrack(target, trackId));
+          return;
+        case 'undo': return void done(tracking.undo(target));
+      }
+    });
+  }
   private readonly _canvas = viewChild<ElementRef<HTMLCanvasElement>>('canvas');
   private readonly _stage = viewChild<ElementRef<HTMLElement>>('stage');
   private _selectionSubscription: Subscription | null = null;
@@ -681,8 +941,54 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private _autoNextTimer: ReturnType<typeof setTimeout> | null = null;
   private _autoPlayTimer: ReturnType<typeof setTimeout> | null = null;
   private _autoAdvancing = false;
+  private _fieldEditKey = '';
 
   constructor() {
+    effect(() => {
+      const edit = this.fieldTracking.manualEdit();
+      if (!edit) {
+        this._fieldEditKey = '';
+        return;
+      }
+      const media = edit.target.timeline.medias[0];
+      const file = this.fieldTracking.result(media?.id);
+      if (!media || !file) return;
+      const key = `${media.id}|${edit.timelineTimeMs}`;
+      if (key === this._fieldEditKey) return;
+      this._fieldEditKey = key;
+      const timestamp = fieldCalibrationTimestamp(file, edit.timelineTimeMs, media.video.fromTime ?? 0);
+      const frame = nearestEditableFieldFrame(file, timestamp);
+      untracked(() => {
+        this.playback()?.pause();
+        this.fieldCalibration.begin(frame);
+        this.fieldCalibration.select(frame?.observations[0]?.landmark ?? FootballLandmarks[0].id);
+        this.fieldCalibrationMessage.set(frame?.source === 'manual' ? 'Editando la ancla manual existente.' : 'Se cargó la propuesta del modelo; corrige solamente lo necesario.');
+      });
+    });
+    effect(() => {
+      this.canvasActive();
+      const edit = this.fieldTracking.manualEdit();
+      const points = this.fieldCalibration.manualPoints();
+      const selected = this.fieldCalibration.selected();
+      const media = edit?.target.timeline.medias[0];
+      const file = this.fieldTracking.result(media?.id);
+      untracked(() => {
+        if (!edit || !file) this._canvasController?.clearFieldCalibrationPoints();
+        else this._canvasController?.setFieldCalibrationPoints(
+          points,
+          file.videoWidth,
+          file.videoHeight,
+          points.findIndex((point) => point.landmark === selected),
+        );
+      });
+    });
+    // «Renderizado directo en GPU» se aplica en el momento al lienzo abierto.
+    effect(() => {
+      const playback = this.playback();
+      const kind = playback?.type === PlaybackKind.Coding ? 'Coding' : 'Annotation';
+      const enabled = this._canvasOptions.isDirectGpuRenderingEnabled(kind);
+      untracked(() => this._canvasController?.setDirectGpuRendering(enabled));
+    });
     // «Reproducir en pantalla completa» desde el organizador: se atiende cuando la secuencia ya está abierta.
     this._handledShowcaseRequest = this.showcase.startRequest();
     effect(() => {
@@ -775,6 +1081,74 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       this.canvasActive();
       this._canvasController?.setShowAnchorPoint(this._canvasOptions.showAnchorPoint());
     });
+    // Indicación de tracking de jugadores: se carga el resultado guardado del media al abrir la secuencia.
+    effect(() => {
+      const target = this._workspaceTimeline();
+      if (target && !this.preview()) void this._playerTracking.load(target).catch((error) => console.warn('No se pudo leer el tracking de jugadores', error));
+    });
+    effect(() => {
+      const target = this._workspaceTimeline();
+      if (target && !this.preview()) void this.fieldTracking.load(target).catch((error) => console.warn('No se pudo leer la calibración de campo', error));
+    });
+    effect(() => {
+      this.canvasActive();
+      const mediaId = this._workspaceTimeline()?.timeline.medias[0]?.id;
+      const draw = this.fieldTracking.shouldDrawLines({
+        editingPlayer: !this.preview() && !this.secondScreen() && !this.showcaseWindow(),
+        presenting: this.showcase.active(),
+      });
+      const player = this.fieldTracking.player(mediaId);
+      untracked(() => this._canvasController?.setFieldCalibrationPlayer(player, draw));
+    });
+    effect(() => {
+      this.canvasActive();
+      const show = this._playerTracking.showHint() || !!this._anchoring();
+      const mediaId = this._workspaceTimeline()?.timeline.medias[0]?.id;
+      const hasResult = !!this._playerTracking.result(mediaId);
+      this._canvasController?.setPlayerTrackSource(show && hasResult ? this._playerTracking : null);
+    });
+    // Dibujos con «Tracking de Jugadores»: siguen a sus jugadores aunque no se muestren las cajas.
+    effect(() => {
+      this.canvasActive();
+      const mediaId = this._workspaceTimeline()?.timeline.medias[0]?.id;
+      const hasResult = !!this._playerTracking.result(mediaId);
+      untracked(() => this._canvasController?.setPlayerPositionSource(hasResult ? this._playerTracking : null));
+    });
+    // Tracking de Jugadores: al terminar, alarga el dibujo, salta al cuadro donde se detuvo y avisa.
+    effect(() => {
+      const done = this._playerTracking.lastFollow();
+      const target = untracked(() => this._workspaceTimeline());
+      if (!done || !target || target.timeline.medias[0]?.id !== done.mediaId) return;
+      untracked(() => {
+        if (done.itemId) this._extendDrawing(target, done.itemId, done.reachedSeconds);
+        const fromTime = target.timeline.medias[0]?.video.fromTime ?? 0;
+        this.playback()?.seekTime(done.stopSeconds * 1000 - fromTime);
+        this._statusBar.setMessage(FollowStatusId, describeFollow(done, (id) => this._playerTracking.playerName(done.mediaId, id) ?? `Jugador ${id}`));
+      });
+    });
+    // Como la referencia: mientras sigue, cualquier clic, tecla o rueda lo detiene.
+    effect((onCleanup) => {
+      const target = this._workspaceTimeline();
+      if (!target || !this._playerTracking.isFollowing(target.timeline.medias[0]?.id)) return;
+      const stop = () => void this._playerTracking.cancelFollow(target);
+      const options = { capture: true } as const;
+      window.addEventListener('pointerdown', stop, options);
+      window.addEventListener('keydown', stop, options);
+      window.addEventListener('wheel', stop, options);
+      onCleanup(() => {
+        window.removeEventListener('pointerdown', stop, options);
+        window.removeEventListener('keydown', stop, options);
+        window.removeEventListener('wheel', stop, options);
+      });
+    });
+    // Anclar el dibujo elegido: con su «Tracking de Jugadores» marcado, un clic sobre la caja de un jugador lo agrega.
+    effect(() => {
+      this.canvasActive();
+      const item = this._anchoring();
+      this._playerTracking.setAnchoredTracks(trackIdsOf(item));
+      const id = item?._id ?? null;
+      untracked(() => this._canvasController?.setPlayerPick(id ? (pick) => this._onPlayerPick(id, pick) : null));
+    });
     effect(() => {
       this.canvasActive();
       const timeline = this._workspaceTimeline()?.timeline;
@@ -840,7 +1214,10 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     const element = this._video()?.nativeElement;
     const playback = this.playback();
     if (!element || !playback || !Number.isFinite(element.duration)) return;
-    if (shouldReloadLiveSnapshot(playback.time, element.duration * 1000, this.live.elapsed())) this._liveSnapshot.update((n) => n + 1);
+    // Se compara la posición dentro del archivo cargado (`currentTime`), no el tiempo de la
+    // secuencia: con un inicio desplazado (`fromTime`) o pausas de dibujos no coinciden, y el
+    // video se congelaba al final de lo cargado o se recargaba cada segundo y medio.
+    if (shouldReloadLiveSnapshot(element.currentTime * 1000, element.duration * 1000, this.live.elapsed())) this._liveSnapshot.update((n) => n + 1);
   }
 
   ngAfterViewInit(): void {
@@ -1074,6 +1451,65 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
 
   protected cancelColorPick(): void {
     this.session.cancelColorPick();
+  }
+
+  protected selectFieldLandmark(landmark: FootballLandmark | null): void {
+    this.fieldCalibration.select(landmark);
+  }
+
+  protected fieldLabel(landmark: FootballLandmark): string {
+    return FootballLandmarks.find((item) => item.id === landmark)?.label ?? landmark;
+  }
+
+  protected async pickFieldPoint(): Promise<void> {
+    const selected = this.fieldCalibration.selected();
+    const edit = this.fieldTracking.manualEdit();
+    const media = edit?.target.timeline.medias[0];
+    const file = this.fieldTracking.result(media?.id);
+    if (!selected || !file || !this._canvasController) return;
+    this.fieldPicking.set(true);
+    this.fieldCalibrationMessage.set('Haz clic exactamente sobre la referencia elegida.');
+    try {
+      const uv = await this._canvasController.pickVideoPoint();
+      if (!uv) {
+        this.fieldCalibrationMessage.set('El clic quedó fuera de la imagen del video.');
+        return;
+      }
+      this.fieldCalibration.setPoint(selected, uv[0] * file.videoWidth, uv[1] * file.videoHeight);
+      const current = FootballLandmarks.findIndex((item) => item.id === selected);
+      const next = FootballLandmarks.slice(current + 1).find((item) => !this.fieldCalibration.points().has(item.id));
+      if (next) this.fieldCalibration.select(next.id);
+      this.fieldCalibrationMessage.set('Punto actualizado. Puedes arrastrar la vista y seguir marcando.');
+    } finally {
+      this.fieldPicking.set(false);
+    }
+  }
+
+  protected removeFieldPoint(): void {
+    const selected = this.fieldCalibration.selected();
+    if (selected) this.fieldCalibration.remove(selected);
+  }
+
+  protected async saveFieldCalibration(): Promise<void> {
+    const edit = this.fieldTracking.manualEdit();
+    if (!edit || !this.fieldCalibration.canPreview()) return;
+    this.fieldSaving.set(true);
+    try {
+      const frame = await this.fieldTracking.saveManualAt(edit.target, edit.timelineTimeMs, this.fieldCalibration.manualPoints());
+      this.fieldCalibrationMessage.set(frame.state === 'confirmed'
+        ? 'Ancla manual confirmada. Tobby la está propagando hacia delante y atrás.'
+        : 'Vista previa guardada. Añade al menos seis puntos bien distribuidos para confirmar.');
+    } catch (error) {
+      this.fieldCalibrationMessage.set(`No se pudo guardar: ${error}`);
+    } finally {
+      this.fieldSaving.set(false);
+    }
+  }
+
+  protected closeFieldCalibration(): void {
+    this._canvasController?.cancelVideoPointPick();
+    this.fieldTracking.closeManual();
+    this.fieldPicking.set(false);
   }
 
   protected async toggleShowcase(): Promise<void> {
@@ -1391,4 +1827,16 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private _from<T>(select: (p: Playback) => Observable<T>): Observable<T> {
     return this._playback$.pipe(switchMap((p) => (p ? select(p) : EMPTY)));
   }
+}
+
+const FollowStatusId = 'player-follow';
+const StopReasons: Readonly<Record<string, string>> = { perdido: 'se perdió', duda: 'dudó entre dos jugadores parecidos', cambio: 'pudo cambiar de persona (no coincidió al verificar hacia atrás)', fin: 'llegó al final del clip', detenido: 'lo detuviste' };
+
+/** Aviso al terminar el Tracking de Jugadores: cuánto siguió y por qué se detuvo cada uno. */
+export function describeFollow(done: FollowSummary, name: (id: number) => string): string {
+  const seconds = Math.max(0, done.reachedSeconds - done.startSeconds).toFixed(1);
+  const problems = done.stops.filter((s) => s.reason === 'perdido' || s.reason === 'duda' || s.reason === 'cambio');
+  const head = done.canceled ? `Tracking de jugadores detenido (${seconds} s)` : `Tracking de jugadores: ${seconds} s seguidos`;
+  if (!problems.length) return head;
+  return `${head} · ${problems.map((s) => `${name(s.id)} ${StopReasons[s.reason] ?? s.reason}`).join(' · ')}: corrígelo con un clic y vuelve a iniciar`;
 }

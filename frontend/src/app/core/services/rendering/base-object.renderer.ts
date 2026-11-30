@@ -39,11 +39,29 @@ export interface RenderingContext {
    * animado). Sin esto, esas transiciones no muestran nada.
    */
   createAnimationSprite?(owner: BaseObjectRenderer<any>, spriteId: string, options: Record<string, unknown>): AnimationSprite | null;
+  /**
+   * Pies de un jugador del tracking en el cuadro que se muestra, en coordenadas del lienzo
+   * (`x`, `y` = centro abajo de su caja; `w`, `h` = tamaño de la caja). `null` si en ese
+   * cuadro no se lo ve. Con esto los dibujos con «Tracking de Jugadores» lo siguen.
+   */
+  playerPosition?(trackId: string): PlayerFoot | null;
+  /** Nombre o dorsal de un jugador del tracking (para %name%); `null` si no existe. */
+  playerName?(trackId: string): string | null;
   /** Posiciones de jugadores y equipos (estelas, fuera de juego...); llega con el tracking. */
   readonly trackingSource?: import('./effects/tracking-overlays.renderers').TrackingOverlaySource;
+  /** Dimensiones activas cuando el lienzo usa la cámara calibrada de cancha. */
+  getFieldCalibration?(): { lengthM: number; widthM: number } | null;
   /** Objeto que se puede elegir con el raton (lo usa la entrada, fase 5d). */
   addSelectableObject?(object: THREE.Object3D): void;
   removeSelectableObjects?(rendererId: string): void;
+}
+
+/** Pies de un jugador en el lienzo (ver `RenderingContext.playerPosition`). */
+export interface PlayerFoot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export enum RendererState {
@@ -89,6 +107,8 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   private _animationBase: { position: THREE.Vector3; rotation: THREE.Euler; scale: THREE.Vector3 } | null = null;
   private _shown = false;
   private _suppressed = false;
+  /** Sigue a un jugador que en este cuadro no se ve. */
+  private _trackingHidden = false;
   private _parentId: string | null = null;
   private _parentType: VideoComponentType | null = null;
   private _localOpacity = 1.0;
@@ -247,6 +267,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     }
     this._updateIsDirty = false;
     this.onUpdate(timeCode);
+    this._applyTracking();
     this._applyAnimationTransforms();
     if (this._opacityIsDirty) {
       this._opacityIsDirty = false;
@@ -504,7 +525,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
       object.visible = visible;
     } else {
       this._shown = visible;
-      this._rootGroupObject.visible = visible && !this._suppressed;
+      this._rootGroupObject.visible = visible && !this._suppressed && !this._trackingHidden;
     }
     this.markRenderAsDirty();
   }
@@ -522,7 +543,68 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   setSuppressed(suppressed: boolean): void {
     if (suppressed === this._suppressed) return;
     this._suppressed = suppressed;
-    this._rootGroupObject.visible = this._shown && !suppressed;
+    this._rootGroupObject.visible = this._shown && !suppressed && !this._trackingHidden;
+    this.markRenderAsDirty();
+  }
+
+  /** Jugadores del grupo al que pertenece (las piezas de un grupo anclado se mueven con él). */
+  get inheritedTrackIds(): readonly string[] {
+    return ((this.options as unknown as { inheritedTrackIds?: string[] }).inheritedTrackIds) ?? [];
+  }
+
+  /** Jugadores a los que sigue (vacío si no tiene «Tracking de Jugadores»). */
+  get trackIds(): readonly string[] {
+    const options = this.options as Partial<BaseRendererOptions>;
+    return options.isTracking?.checked ? (options.trackIds?.values ?? []) : [];
+  }
+
+  /**
+   * Como la referencia (object-tracking): el dibujo va a los pies del jugador más su
+   * posición (que pasa a ser un desplazamiento) y el anclaje de tracking (X en anchos de
+   * la caja, Y en altos). Si en el cuadro no se ve al jugador, el dibujo se esconde.
+   */
+  private _applyTracking(): void {
+    const ids = this.trackIds;
+    const source = this.context.playerPosition;
+    if (!ids.length || !source) {
+      this._setTrackingHidden(false);
+      return;
+    }
+    const feet = ids.map((id) => source.call(this.context, id));
+    if (this.applyTrackPositions(feet)) return;
+    const foot = feet[0];
+    this._setTrackingHidden(!foot);
+    if (!foot) return;
+    const root = this._rootGroupObject;
+    const anchor = this.options.anchorPointTracking;
+    const world = new THREE.Vector3(foot.x + (anchor?.x.value ?? 0) * foot.w, foot.y - (anchor?.y.value ?? 0) * foot.h, 0);
+    const parent = root.parent;
+    if (parent) {
+      parent.updateWorldMatrix(true, false);
+      parent.worldToLocal(world);
+    }
+    const position = this.options.position;
+    const base = this._animationBase?.position ?? root.position;
+    base.set(world.x + position.x.value, world.y + position.y.value, position.z.value);
+    if (this._animationBase) root.position.copy(base);
+  }
+
+  /**
+   * Dibujos que unen a varios jugadores (líneas y polígonos) ponen aquí sus puntos;
+   * devuelven `true` si se encargaron. El resto sigue al primero.
+   */
+  protected applyTrackPositions(_feet: readonly (PlayerFoot | null)[]): boolean {
+    return false;
+  }
+
+  protected setTrackingHidden(hidden: boolean): void {
+    this._setTrackingHidden(hidden);
+  }
+
+  private _setTrackingHidden(hidden: boolean): void {
+    if (hidden === this._trackingHidden) return;
+    this._trackingHidden = hidden;
+    this._rootGroupObject.visible = this._shown && !this._suppressed && !hidden;
     this.markRenderAsDirty();
   }
 

@@ -128,12 +128,12 @@
     }
     <label>Zoom
       <button type="button" (click)="setZoom(zoom() - 10)" [disabled]="zoom() <= 50" aria-label="Alejar panel">−</button>
-      <input class="zoom" type="range" min="50" max="200" step="10" [ngModel]="zoom()" (ngModelChange)="setZoom($event)" aria-label="Zoom del panel" />
+      <input class="zoom" type="range" min="50" max="200" step="10" [value]="zoom()" (input)="previewZoom(+$any($event.target).value)" (change)="setZoom(+$any($event.target).value)" aria-label="Zoom del panel" />
       <button type="button" (click)="setZoom(zoom() + 10)" [disabled]="zoom() >= 200" aria-label="Acercar panel">+</button>
       <button type="button" (click)="setZoom(100)" [disabled]="zoom() === 100">{{ zoom() }}%</button>
       <button type="button" (click)="zoomToFit()">Ajustar</button>
     </label>
-    <label>Fondo <input type="color" [ngModel]="background()" (ngModelChange)="setBackground($event)" aria-label="Color de fondo del panel" /></label>
+    <label>Fondo <input type="color" [value]="background()" (input)="background.set($any($event.target).value)" (change)="setBackground($any($event.target).value)" aria-label="Color de fondo del panel" /></label>
   </div>
   <div class="viewport">
     <div

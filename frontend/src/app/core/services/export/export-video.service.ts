@@ -10,11 +10,21 @@ import { AnnotationEditorService } from '../rendering/annotation-editor.service'
 import { CanvasService } from '../canvas.service';
 import { renderTimelineFrames } from './export-frame-renderer';
 import { FrameSocketSender, type FrameSocketInfo } from './frame-socket-sender';
+import type { ExportFrameFormat } from './export-frame-renderer';
+
+/**
+ * Los cuadros con dibujos se convierten a YUV 4:2:0 en la GPU: 2,7 veces menos bytes
+ * por la GPU, el socket y FFmpeg. `rgba` es el camino anterior (por si hiciera falta volver).
+ */
+const ExportFrameFormatUsed: ExportFrameFormat = 'yuv420p';
 import { ExportLayers, planExport, timelineRange, type ExportFilePlan, type ExportItem } from './export-video.utils';
 import { MediaProcessService } from './media-process.service';
 import type { WorkspaceInfo } from '../../utils/workspace.utils';
 import { NotificationType } from '../../components/notifications-center/notification-center.model';
 import { NotificationsCenterService, classifyDiskError } from '../notifications-center.service';
+import { AutomatedTrackingDataService } from '../automated-tracking-data.service';
+import { FieldTrackingService } from '../field-tracking.service';
+import { FrameSourceClient, type FrameSourceInfo } from './frame-source-client';
 
 /** Un archivo que se está exportando (o ya se exportó). */
 export interface ExportJob {
@@ -62,6 +72,8 @@ export class ExportVideoService {
   private readonly _processes = inject(MediaProcessService);
   private readonly _sources = inject(MediaSourceService);
   private readonly _editor = inject(AnnotationEditorService);
+  private readonly _playerTracking = inject(AutomatedTrackingDataService);
+  private readonly _fieldTracking = inject(FieldTrackingService);
   private readonly _canvas = inject(CanvasService);
   private readonly _notifications = inject(NotificationsCenterService);
   private readonly _jobs = signal<readonly ExportJob[]>([]);
@@ -211,6 +223,7 @@ export class ExportVideoService {
       audio: settings.hasAudio.checked,
       audioSampleRate: Math.round((Number(settings.audioSampleRate.selected) || 48) * 1000),
       frames,
+      frameFormat: ExportFrameFormatUsed,
     };
     this._update(id, { status: ExportStatus.Running, detail: frames ? 'Preparando el dibujo' : 'Codificando', progress: 0 });
     try {
@@ -260,7 +273,14 @@ export class ExportVideoService {
         const workspaceTimeline = { workspace: item.workspace as WorkspaceInfo, timeline: item.timeline };
         // Un evento exportado no es una secuencia guardada: los dibujos son los de su secuencia.
         const drawingsOf = item.sourceTimelineId ? { ...workspaceTimeline, timeline: { ...item.timeline, _id: item.sourceTimelineId } } : workspaceTimeline;
+        // Los dibujos que siguen a jugadores necesitan el tracking de ese video.
+        const media = item.timeline.medias[0];
+        if (media && !this._playerTracking.result(media.id)) await this._playerTracking.load(workspaceTimeline).catch(() => null);
+        if (media && !this._fieldTracking.player(media.id)) await this._fieldTracking.load(workspaceTimeline).catch(() => null);
         await renderTimelineFrames({
+          playerPositions: this._playerTracking,
+          fieldCalibration: this._fieldTracking.player(media?.id),
+          openFrameSource: async (videoPath, fps) => FrameSourceClient.open(await invoke<FrameSourceInfo>('export_frames_open', { request: { videoPath, fps } })),
           getUnits: () => ({ speedUnit: this._canvas.speedUnit(), distanceUnit: this._canvas.distanceUnit() }),
           workspaceTimeline,
           annotations: this._editor.items(drawingsOf),
@@ -271,6 +291,7 @@ export class ExportVideoService {
           resolveFileUrl: (path) => this._sources.getFileUrl(path),
           clipDescription: settings.hasClipDescription.checked ? this._canvas.clipDescriptionSettings() : null,
           asynchronousGpuReadback: settings.videoDirectGpuRendering.checked,
+          frameFormat: ExportFrameFormatUsed,
           isCanceled: () => this._canceled.has(id),
           sendFrame,
           onFrame: () => {

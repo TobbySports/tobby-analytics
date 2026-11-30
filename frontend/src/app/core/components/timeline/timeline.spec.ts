@@ -348,6 +348,7 @@ describe('línea de tiempo: rueda, zoom y tramo (como Metrica)', () => {
   it('al reproducir, la vista pasa de página cuando la aguja sale', () => {
     const { fixture, viewport } = setup(600_000);
     Object.defineProperty(viewport, 'clientWidth', { value: 480 });
+    viewport.dispatchEvent(new Event('scroll')); // en la app avisa el ResizeObserver
     fixture.componentRef.setInput('playing', true);
     fixture.componentRef.setInput('time', 30_000); // 720 px, fuera de una vista de 480 px
     fixture.detectChanges();
@@ -479,6 +480,7 @@ describe('línea de tiempo vinculada al video', () => {
     fixture.detectChanges();
     const viewport = (fixture.nativeElement as HTMLElement).querySelector('.viewport') as HTMLElement;
     Object.defineProperty(viewport, 'clientWidth', { value: 480 });
+    viewport.dispatchEvent(new Event('scroll')); // en la app avisa el ResizeObserver
     fixture.componentRef.setInput('time', 60_000); // 1440 px
     fixture.detectChanges();
     expect(viewport.scrollLeft).toBe(1440 - 48);

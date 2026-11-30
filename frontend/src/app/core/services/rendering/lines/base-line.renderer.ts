@@ -4,7 +4,7 @@ import type { ColorField, SelectedField, ValueField, Vector2 } from '../../../fa
 import type { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import { cssAlpha, cssToThreeColor } from '../../../utils/color.utils';
 import type { ReadonlyTimeCode } from '../../playback/playback.class';
-import { BaseObjectRenderer, RenderingContext } from '../base-object.renderer';
+import { BaseObjectRenderer, PlayerFoot, RenderingContext } from '../base-object.renderer';
 import type { Vec3 } from '../geometry/curve.utils';
 import { FillMaterial, FillType } from '../geometry/fill-material';
 import { RibbonLineMaterial } from '../geometry/line-material';
@@ -108,6 +108,37 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
   setPointsOverride(points: Vec3[] | null): void {
     this._pointsOverride = points;
     this.refreshGeometry();
+  }
+
+  /** Une a los jugadores que sigue (línea y polígono, como la referencia con dos jugadores por tramo). */
+  protected get joinsTracks(): boolean {
+    return false;
+  }
+
+  /**
+   * Con dos o más jugadores, la línea pasa por sus pies en el orden en que se agregaron
+   * (si el primero se repite al final, el polígono se cierra en él). Si alguno no se ve
+   * en el cuadro, la línea se esconde.
+   */
+  protected override applyTrackPositions(feet: readonly (PlayerFoot | null)[]): boolean {
+    if (!this.joinsTracks || feet.length < 2) {
+      if (this._pointsOverride && this.joinsTracks) this.setPointsOverride(null);
+      return false;
+    }
+    if (feet.some((f) => !f)) {
+      this.setTrackingHidden(true);
+      return true;
+    }
+    this.setTrackingHidden(false);
+    const root = this.rootGroupObject;
+    root.updateWorldMatrix(true, false);
+    const anchor = this.options.anchorPointTracking;
+    const points = (feet as PlayerFoot[]).map((f): Vec3 => {
+      const local = root.worldToLocal(new THREE.Vector3(f.x + (anchor?.x.value ?? 0) * f.w, f.y - (anchor?.y.value ?? 0) * f.h, 0));
+      return [local.x, local.y, 0];
+    });
+    this.setPointsOverride(points);
+    return true;
   }
 
   /** Color que pone el padre (ej. fuera de juego automatico); `null` vuelve al propio. */

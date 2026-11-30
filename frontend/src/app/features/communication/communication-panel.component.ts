@@ -76,7 +76,11 @@ export class CommunicationPanelComponent {
 
   protected async setLiveSharing(enabled: boolean): Promise<void> {
     this.error.set('');
-    try { await this.communication.setLiveSharing(enabled, this.live.source(), this.live.sharedSourceId()); }
+    try {
+      await this.communication.setLiveSharing(enabled, this.live.source(), this.live.sharedSourceId());
+      // Apagarlo retira también el video; al volver a encenderlo durante la captura, se ofrece de nuevo.
+      if (enabled) await this.live.resumeVideoSharing();
+    }
     catch (error) { this.error.set(String(error)); }
   }
 }

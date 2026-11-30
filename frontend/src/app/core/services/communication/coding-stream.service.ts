@@ -293,7 +293,11 @@ export class CodingStreamService {
       const existing = db.getById(DatabaseType.CodingEvent, id) as CodingEventDocument | null;
       if (existing && existing.timelineId !== stream.timelineId) continue;
       if (change.document === null) {
-        if (existing && codes.has(existing.codeId)) removed.push(existing);
+        // Un borrado también respeta «gana el más nuevo»: lleva la fecha en que se borró en el
+        // celular y no se aplica si la PC editó el evento después (o si no trae fecha).
+        const deletedAt = (change as { dateUpdate?: unknown }).dateUpdate;
+        if (!finite(deletedAt) || deletedAt <= 0 || deletedAt > now + MaxClockSkewMs) continue;
+        if (existing && codes.has(existing.codeId) && (existing.dateUpdate ?? 0) <= deletedAt) removed.push(existing);
         continue;
       }
       const incoming = change.document as Partial<CodingEventDocument> | undefined;

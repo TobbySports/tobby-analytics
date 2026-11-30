@@ -17,27 +17,67 @@ pub struct ContainerFile {
     pub name: String,
 }
 
-/// Cabecera ustar de 512 bytes para un archivo normal.
-fn header(name: &str, size: u64, mtime: u64) -> io::Result<[u8; 512]> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > 100 || name.contains(['/', '\\']) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("nombre no válido en el contenedor: '{name}'"),
-        ));
+/// Nombres más largos que esto se rechazan (también al leer, para no reservar memoria sin tope).
+const MAX_NAME_BYTES: usize = 1024;
+/// Nombre de la entrada GNU que lleva un nombre largo (más de 100 bytes) para la siguiente.
+const GNU_LONG_NAME: &str = "././@LongLink";
+
+/// Número en un campo de la cabecera: en octal si cabe (como ustar) y, si no, en base 256
+/// (extensión de GNU tar, la que usan tar, 7-Zip y libarchive). Un recorte de un partido entero
+/// puede pasar de 8 GiB, que en octal ya no cabe en los 12 bytes del tamaño: antes eso era un
+/// pánico que, además, dejaba el `.parcial` de varios GB en el disco.
+fn numeric_field(field: &mut [u8], value: u64) {
+    let digits = field.len() - 1;
+    if value < 1_u64.checked_shl(3 * digits as u32).unwrap_or(u64::MAX) {
+        let text = format!("{:0width$o}\0", value, width = digits);
+        field.copy_from_slice(text.as_bytes());
+    } else {
+        field.fill(0);
+        field[0] = 0x80;
+        let bytes = value.to_be_bytes();
+        let start = field.len() - bytes.len();
+        field[start..].copy_from_slice(&bytes);
     }
+}
+
+/// Lee un campo numérico en octal o en base 256.
+fn read_numeric_field(field: &[u8]) -> Option<u64> {
+    if field.first().is_some_and(|b| b & 0x80 != 0) {
+        let mut value = u64::from(field[0] & 0x7f);
+        for &byte in &field[1..] {
+            value = value.checked_mul(256)?.checked_add(u64::from(byte))?;
+        }
+        return Some(value);
+    }
+    let text = String::from_utf8_lossy(field)
+        .trim_matches(|c: char| c == '\0' || c == ' ')
+        .to_string();
+    if text.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(&text, 8).ok()
+}
+
+/// Corta un nombre a `max` bytes sin partir un carácter.
+fn truncate_bytes(name: &str, max: usize) -> &str {
+    let mut end = name.len().min(max);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
+/// Cabecera ustar de 512 bytes (`kind` `0` = archivo normal, `L` = nombre largo de GNU).
+fn raw_header(name: &str, size: u64, mtime: u64, kind: u8) -> [u8; 512] {
+    let bytes = truncate_bytes(name, 100).as_bytes();
     let mut block = [0_u8; 512];
     block[..bytes.len()].copy_from_slice(bytes);
-    let octal = |field: &mut [u8], value: u64| {
-        let text = format!("{:0width$o}\0", value, width = field.len() - 1);
-        field.copy_from_slice(text.as_bytes());
-    };
-    octal(&mut block[100..108], 0o644);
-    octal(&mut block[108..116], 0);
-    octal(&mut block[116..124], 0);
-    octal(&mut block[124..136], size);
-    octal(&mut block[136..148], mtime);
-    block[156] = b'0';
+    numeric_field(&mut block[100..108], 0o644);
+    numeric_field(&mut block[108..116], 0);
+    numeric_field(&mut block[116..124], 0);
+    numeric_field(&mut block[124..136], size);
+    numeric_field(&mut block[136..148], mtime);
+    block[156] = kind;
     block[257..263].copy_from_slice(b"ustar\0");
     block[263..265].copy_from_slice(b"00");
     // La suma se calcula con el campo de la suma lleno de espacios.
@@ -45,7 +85,30 @@ fn header(name: &str, size: u64, mtime: u64) -> io::Result<[u8; 512]> {
     let sum: u32 = block.iter().map(|&b| u32::from(b)).sum();
     let text = format!("{sum:06o}\0 ");
     block[148..156].copy_from_slice(text.as_bytes());
-    Ok(block)
+    block
+}
+
+/// Cabecera de un archivo. Un nombre de más de 100 bytes (un clip con un nombre largo) va antes
+/// en una entrada de nombre largo de GNU; antes hacía fallar el contenedor entero.
+fn header(name: &str, size: u64, mtime: u64) -> io::Result<Vec<u8>> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES || name.contains(['/', '\\']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("nombre no válido en el contenedor: '{name}'"),
+        ));
+    }
+    let mut out = Vec::with_capacity(512);
+    if bytes.len() > 100 {
+        let long = bytes.len() as u64 + 1;
+        out.extend_from_slice(&raw_header(GNU_LONG_NAME, long, mtime, b'L'));
+        out.extend_from_slice(bytes);
+        out.push(0);
+        let padding = (512 - (long % 512)) % 512;
+        out.extend(std::iter::repeat_n(0_u8, padding as usize));
+    }
+    out.extend_from_slice(&raw_header(name, size, mtime, b'0'));
+    Ok(out)
 }
 
 fn append(
@@ -97,6 +160,14 @@ pub fn write_container(output: &Path, json: &str, files: &[ContainerFile]) -> Re
     if let Err(error) = result {
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("no se pudo guardar el contenedor: {error}"));
+    }
+    // Nunca reemplazar un contenedor existente (dos exportaciones a la misma ruta).
+    if output.exists() {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!(
+            "ya existe '{}'; elige otro nombre para no reemplazarlo",
+            output.display()
+        ));
     }
     std::fs::rename(&temporary, output).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
@@ -174,6 +245,8 @@ fn extract_tar(input: &Path, dest: &Path) -> io::Result<Vec<String>> {
     let mut reader = io::BufReader::new(File::open(input)?);
     let mut names = Vec::new();
     let mut block = [0_u8; 512];
+    // Nombre largo de GNU para la entrada que sigue.
+    let mut long_name: Option<String> = None;
     loop {
         match reader.read_exact(&mut block) {
             Ok(()) => {}
@@ -183,7 +256,7 @@ fn extract_tar(input: &Path, dest: &Path) -> io::Result<Vec<String>> {
         if block.iter().all(|&b| b == 0) {
             break;
         }
-        let raw_name = String::from_utf8_lossy(
+        let header_name = String::from_utf8_lossy(
             &block[..100]
                 .iter()
                 .take_while(|&&b| b != 0)
@@ -191,16 +264,28 @@ fn extract_tar(input: &Path, dest: &Path) -> io::Result<Vec<String>> {
                 .collect::<Vec<u8>>(),
         )
         .into_owned();
-        let size_text = String::from_utf8_lossy(&block[124..136])
-            .trim_matches(|c: char| c == '\0' || c == ' ')
-            .to_string();
-        let size = u64::from_str_radix(&size_text, 8).map_err(|_| {
+        let size = read_numeric_field(&block[124..136]).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "tamaño no válido en el contenedor",
             )
         })?;
         let padded = size.div_ceil(512) * 512;
+        if block[156] == b'L' {
+            if size as usize > MAX_NAME_BYTES + 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "nombre demasiado largo en el contenedor",
+                ));
+            }
+            let mut data = vec![0_u8; padded as usize];
+            reader.read_exact(&mut data)?;
+            data.truncate(size as usize);
+            let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+            long_name = Some(String::from_utf8_lossy(&data[..end]).into_owned());
+            continue;
+        }
+        let raw_name = long_name.take().unwrap_or(header_name);
         let regular = block[156] == b'0' || block[156] == 0;
         match (regular, safe_name(&raw_name)) {
             (true, Some(name)) => {
@@ -496,6 +581,82 @@ mod tests {
             "faltan los bloques finales"
         );
         entries
+    }
+
+    #[test]
+    fn un_archivo_de_mas_de_8_gib_lleva_su_tamano_en_base_256_sin_panico() {
+        // 8 GiB exactos ya no caben en 11 dígitos octales.
+        for size in [
+            0_u64,
+            1300,
+            0o77777777777,
+            8 * 1024 * 1024 * 1024,
+            30 * 1024 * 1024 * 1024,
+        ] {
+            let block = raw_header("partido.mp4", size, 0, b'0');
+            assert_eq!(read_numeric_field(&block[124..136]), Some(size), "{size}");
+            if size >= 8 * 1024 * 1024 * 1024 {
+                assert_eq!(block[124], 0x80, "base 256 de GNU");
+            }
+        }
+        assert!(header("partido.mp4", 12 * 1024 * 1024 * 1024, 0).is_ok());
+    }
+
+    #[test]
+    fn un_nombre_largo_va_en_una_entrada_de_nombre_largo_y_se_lee_igual() {
+        let dir = crate::state::test_support::temp_dir();
+        let video = dir.join("clip.mp4");
+        std::fs::write(&video, vec![5_u8; 700]).unwrap();
+        let long = format!(
+            "{} - Contragolpe por la banda derecha tras recuperación.mp4",
+            "Á".repeat(60)
+        );
+        assert!(long.len() > 100);
+        let output = dir.join("Largo.tobbycontainer");
+        write_container(
+            &output,
+            r#"{"version":"0.1.0","elements":[]}"#,
+            &[ContainerFile {
+                path: video.to_string_lossy().into(),
+                name: long.clone(),
+            }],
+        )
+        .unwrap();
+        let out = dir.join("extraido");
+        std::fs::create_dir_all(&out).unwrap();
+        let names = extract_tar(&output, &out).unwrap();
+        assert_eq!(names, [long.clone(), CONTAINER_FILE_NAME.to_string()]);
+        assert_eq!(std::fs::read(out.join(&long)).unwrap(), vec![5_u8; 700]);
+        // El `tar` del sistema (bsdtar en Windows) también entiende el nombre largo.
+        if let Ok(listed) = std::process::Command::new("tar")
+            .arg("-tf")
+            .arg(&output)
+            .output()
+        {
+            if listed.status.success() {
+                // La consola de Windows no imprime los acentos en UTF-8: se comprueba que el
+                // nombre salga entero (no cortado en 100 bytes) por su parte sin acentos.
+                let text = String::from_utf8_lossy(&listed.stdout);
+                assert!(
+                    text.lines().any(|line| line == long
+                        || (line.len() > 100
+                            && line.contains("Contragolpe por la banda derecha")
+                            && line.ends_with(".mp4"))),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_reemplaza_un_contenedor_que_ya_existe() {
+        let dir = crate::state::test_support::temp_dir();
+        let output = dir.join("Gol.tobbycontainer");
+        std::fs::write(&output, b"primero").unwrap();
+        let error = write_container(&output, "{}", &[]).unwrap_err();
+        assert!(error.contains("ya existe"), "{error}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"primero");
+        assert!(!Path::new(&format!("{}.parcial", output.display())).exists());
     }
 
     #[test]

@@ -126,6 +126,8 @@ export interface TimelineStrip {
   /** Visible pero todavía sin funcionar. */
   disabled?: boolean;
   hint?: string;
+  /** Proceso en curso (0..1): la barra se llena hasta ahí y el botón muestra el porcentaje. */
+  progress?: number | null;
 }
 
 /** Una fila: un encabezado o varias barras que no se superponen. */
@@ -260,7 +262,7 @@ const WheelZoomStep = 0.1;
           @for (strip of strips(); track strip.id) {
             <button type="button" class="strip-button" [class.off]="strip.disabled" [attr.title]="strip.hint ?? strip.label"
               [attr.aria-label]="'Menú de ' + strip.label" (click)="openStrip($event, strip)">
-              <span class="dot" [style.background]="strip.color"></span>{{ strip.label }} <span class="lines" aria-hidden="true">≡</span></button>
+              <span class="dot" [style.background]="strip.color"></span>{{ strip.label }}@if (strip.progress != null) { <span style="color: #ffd84d; font-variant-numeric: tabular-nums">{{ (strip.progress * 100).toFixed(0) }} %</span>} <span class="lines" aria-hidden="true">≡</span></button>
           }
         </div>
       }
@@ -320,8 +322,8 @@ const WheelZoomStep = 0.1;
             }
           </div>
           @for (strip of activeStrips(); track strip.id; let i = $index) {
-            <div class="strip-bar" [style.top.px]="32 + i * 4" [style.left.px]="x(start())" [style.width.px]="x(end()) - x(start())"
-              [style.background]="strip.color" [attr.title]="strip.label" aria-hidden="true"></div>
+            <div class="strip-bar" [style.top.px]="32 + i * 4" [style.left.px]="x(start())" [style.width.px]="(x(end()) - x(start())) * (strip.progress ?? 1)"
+              [style.background]="strip.color" [style.opacity]="strip.progress != null ? 0.6 : null" [attr.title]="strip.label" aria-hidden="true"></div>
           }
           @if (recordingStart() !== null) {
             <!-- Como Metrica: el tramo que se está grabando, en rojo, desde donde se pulsó R hasta la aguja. -->
@@ -657,7 +659,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   private readonly minZoom = computed(() => Math.min(2, this.fitZoom()));
   /** Como Metrica: se puede acercar hasta ver 10 cuadros a lo ancho. */
   private readonly maxZoom = computed(() => Math.max(MaxZoom, (this.viewportWidth() - this.gutter()) / (10 * this.frameMs() / 1000)));
-  protected readonly activeStrips = computed(() => this.strips().filter((strip) => strip.active && !strip.disabled));
+  protected readonly activeStrips = computed(() => this.strips().filter((strip) => (strip.active || strip.progress != null) && !strip.disabled));
   /** Las franjas activas ocupan 4 px cada una debajo de la regla. */
   protected readonly mediaHeight = computed(() => (this.showMedia() || (this.gutter() && this.codingActive()) ? 22 : 0) + this.activeStrips().length * 4);
   /** Medios: pausas y dibujos; codificación: los eventos. Sin pestañas (cámara), todo. */
@@ -799,9 +801,13 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   private followNeedle(time: number): void {
     const el = this.viewport()?.nativeElement;
     if (!el || this.dragState() || this.scrubbingPointer !== null || this.focusDrag) return;
+    // Se usa lo que ya guardan el scroll y el ResizeObserver: leer clientWidth/scrollLeft en cada
+    // cuadro obligaba al navegador a recalcular el diseño (10 % del CPU de JS al reproducir).
     const x = this.x(time);
-    const margin = Math.min(80, el.clientWidth * 0.1);
-    if (x < el.scrollLeft + this.gutter() || x > el.scrollLeft + el.clientWidth - margin) {
+    const left = this.scrollLeft();
+    const width = this.viewportWidth();
+    const margin = Math.min(80, width * 0.1);
+    if (x < left + this.gutter() || x > left + width - margin) {
       el.scrollLeft = Math.max(0, x - this.gutter() - margin);
       this.onScroll();
     }

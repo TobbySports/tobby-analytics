@@ -137,6 +137,7 @@ export class App implements OnInit, OnDestroy {
   private readonly activeTimelineByWorkspace = new Map<string, string>();
   private readonly databaseErrors = this.databases.errors$.subscribe((error) => displayNotificationFromError(this.notifications, error));
   private unlistenFileDrop: (() => void) | null = null;
+  private unlistenCloseRequest: (() => void) | null = null;
 
   ngOnInit(): void {
     if (isTauri()) {
@@ -148,6 +149,14 @@ export class App implements OnInit, OnDestroy {
         if (this.explorer.isOpen() && !this.explorer.minimized()) void this.injector.get(ExplorerImportService).handle(payload.paths);
         else void this.run(() => this.importDroppedFiles(payload.paths, this.dropFolderAt(payload.position)));
       }).then((unlisten) => { this.unlistenFileDrop = unlisten; }).catch(() => undefined);
+      // Al cerrar la app con la sesión del Explorador modificada, se pregunta antes (como al
+      // cerrar el Explorador): antes los cambios se perdían sin aviso.
+      void getCurrentWindow().onCloseRequested(async (event) => {
+        if (!this.explorer.isDirty()) return;
+        event.preventDefault();
+        const { ExplorerFlowsService } = await import('./features/explorer/explorer-flows.service');
+        if (await this.injector.get(ExplorerFlowsService).confirmExit()) await getCurrentWindow().destroy();
+      }).then((unlisten) => { this.unlistenCloseRequest = unlisten; }).catch(() => undefined);
     } else this.startupReady.set(true);
     void this.menuBar.setup({
       newWorkspace: () => void this.run(() => this.open(true)),
@@ -185,6 +194,7 @@ export class App implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.unlistenFileDrop?.();
+    this.unlistenCloseRequest?.();
     this.followPlaybackTimeline?.unsubscribe();
     this.databaseErrors.unsubscribe();
     this.recentWorkspacesSubscription?.unsubscribe();
@@ -210,12 +220,27 @@ export class App implements OnInit, OnDestroy {
    * reglas de selección, portapapeles ni deshacer.
    */
   private dispatchEditCommand(command: 'cut' | 'copy' | 'paste' | 'duplicate' | 'selectAll' | 'delete'): void {
+    const active = document.activeElement as HTMLElement | null;
+    // En un campo de texto, la operación del navegador (una tecla sintética no escribe ni pega).
+    const editable = active && (active.isContentEditable || /^(INPUT|TEXTAREA)$/.test(active.tagName));
+    if (editable) {
+      const native: Partial<Record<typeof command, string>> = { cut: 'cut', copy: 'copy', paste: 'paste', selectAll: 'selectAll', delete: 'delete' };
+      if (native[command]) document.execCommand(native[command]!);
+      return;
+    }
     const init: KeyboardEventInit = { bubbles: true, cancelable: true };
     const keys: Record<typeof command, KeyboardEventInit> = {
       cut: { key: 'x', ctrlKey: true }, copy: { key: 'c', ctrlKey: true }, paste: { key: 'v', ctrlKey: true },
       duplicate: { key: 'd', ctrlKey: true }, selectAll: { key: 'a', ctrlKey: true }, delete: { key: 'Delete' },
     };
-    document.dispatchEvent(new KeyboardEvent('keydown', { ...init, ...keys[command] }));
+    // Sobre el elemento con el foco (y desde ahí sube hasta la ventana): el lienzo y el panel de
+    // codificación escuchan las teclas en su propio elemento y no recibían el evento lanzado
+    // sobre `document`, así que Copiar, Pegar, Duplicar o Eliminar desde el menú no hacían nada.
+    const target: EventTarget = active && active !== document.body ? active : document;
+    // «Eliminar» en el organizador es Ctrl+Supr (en el lienzo y el panel, Supr).
+    const inOrganizer = !!active?.closest?.('app-organizer-panel');
+    const init2 = command === 'delete' && inOrganizer ? { ...keys[command], ctrlKey: true } : keys[command];
+    target.dispatchEvent(new KeyboardEvent('keydown', { ...init, ...init2 }));
   }
 
   protected async run(action: () => unknown): Promise<void> {
@@ -387,7 +412,13 @@ export class App implements OnInit, OnDestroy {
     const backup = this.repairBackup();
     if (!backup) return;
     if (!(await this._confirm('restore-backup'))) return;
-    await this.closeActiveProject();
+    // Se cierra el proyecto reparado, esté o no en la pestaña activa, y también si el Explorador
+    // lo tiene cargado: restaurar con la base abierta mezclaba los dos estados.
+    const id = await this.databases.getId(backup.path);
+    const repaired = id ? this.databases.get(id) : null;
+    if (repaired && this.workspace()?.id === repaired.id) await this.closeActiveProject();
+    else if (repaired) await this.organizer.closeWorkspace(repaired.id);
+    if (id && (await this.databases.isOpened(backup.path))) await this.databases.forceClose(id);
     await this._showTaskProgress('restore-backup', 'Restaurando la copia anterior');
     const restored = await this.databases.restoreBackup(backup.path, backup.suffix);
     if (!restored) throw new Error('No se encontró la copia anterior del proyecto');

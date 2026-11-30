@@ -189,6 +189,18 @@ describe('marcadores', () => {
     expect(engine.getCamera3d()).toBeInstanceOf(THREE.PerspectiveCamera);
     expect(engine.getCamera3d().near).toBeGreaterThan(0);
   });
+
+  it('la forma 3D usa su posición estable de cancha cuando hay calibración', () => {
+    const { add } = setup({ getFieldCalibration: () => ({ lengthM: 105, widthM: 68 }) });
+    const options = createShape3dOptions({
+      position: { x: { value: 0.8 }, y: { value: 0.7 }, z: { value: 0.02 } },
+      fieldPosition: { x: 0.25, y: 0.3 },
+    } as any, null, 'field-shape', null) as any;
+    const shape = add<Shape3dRenderer>('field-shape', VideoComponentType.Shape3d, options);
+    shape.update(null);
+    // fieldPosition es el apoyo sobre el césped; el centro sube medio alto.
+    expect(shape.rootGroupObject.position.toArray()).toEqual([0.25, 0.3, 0.03]);
+  });
 });
 
 describe('transiciones propias de cada tipo (como la referencia)', () => {

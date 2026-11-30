@@ -1,0 +1,313 @@
+{
+  "schema_version": 1,
+  "truth": {
+    "overall": {
+      "total": 84,
+      "measured": 79,
+      "reliable": 75,
+      "reliable_rate": 0.893,
+      "mean_m": 0.453,
+      "p50_m": 0.373,
+      "p95_m": 1.084,
+      "max_m": 2.224,
+      "within_1_5m": 77,
+      "false_accept": 1,
+      "false_reject": 3,
+      "no_solution": 5
+    },
+    "by_group": {
+      "coco-test": {
+        "total": 32,
+        "measured": 32,
+        "reliable": 31,
+        "reliable_rate": 0.969,
+        "mean_m": 0.5,
+        "p50_m": 0.43,
+        "p95_m": 0.709,
+        "max_m": 1.663,
+        "within_1_5m": 31,
+        "false_accept": 0,
+        "false_reject": 0,
+        "no_solution": 0
+      },
+      "coco-valid": {
+        "total": 32,
+        "measured": 32,
+        "reliable": 31,
+        "reliable_rate": 0.969,
+        "mean_m": 0.445,
+        "p50_m": 0.316,
+        "p95_m": 0.623,
+        "max_m": 2.224,
+        "within_1_5m": 31,
+        "false_accept": 1,
+        "false_reject": 1,
+        "no_solution": 0
+      },
+      "propios-train": {
+        "total": 14,
+        "measured": 10,
+        "reliable": 9,
+        "reliable_rate": 0.643,
+        "mean_m": 0.41,
+        "p50_m": 0.278,
+        "p95_m": 0.959,
+        "max_m": 1.084,
+        "within_1_5m": 10,
+        "false_accept": 0,
+        "false_reject": 1,
+        "no_solution": 4
+      },
+      "propios-valid": {
+        "total": 6,
+        "measured": 5,
+        "reliable": 4,
+        "reliable_rate": 0.667,
+        "mean_m": 0.293,
+        "p50_m": 0.298,
+        "p95_m": 0.322,
+        "max_m": 0.385,
+        "within_1_5m": 5,
+        "false_accept": 0,
+        "false_reject": 1,
+        "no_solution": 1
+      }
+    }
+  },
+  "videos": {
+    "by_camera": {
+      "tactical": {
+        "frames": 40,
+        "reliable": 39,
+        "reliable_rate": 0.975,
+        "mean_inliers": 13.225,
+        "mean_coherence": 0.899,
+        "mean_coverage": 0.934
+      },
+      "tv": {
+        "frames": 40,
+        "reliable": 14,
+        "reliable_rate": 0.35,
+        "mean_inliers": 3.7,
+        "mean_coherence": 0.532,
+        "mean_coverage": 0.432
+      },
+      "own": {
+        "frames": 8,
+        "reliable": 5,
+        "reliable_rate": 0.625,
+        "mean_inliers": 6.25,
+        "mean_coherence": 0.713,
+        "mean_coverage": 0.67
+      }
+    },
+    "by_video": {
+      "Napoli vs Como Tactical Cam": {
+        "frames": 8,
+        "reliable": 8,
+        "reliable_rate": 1.0,
+        "mean_inliers": 13.5,
+        "mean_coherence": 0.95,
+        "mean_coverage": 0.984
+      },
+      "Spain vs Argentina Tactical Camera WC26 - World Cup 2026": {
+        "frames": 8,
+        "reliable": 8,
+        "reliable_rate": 1.0,
+        "mean_inliers": 10.75,
+        "mean_coherence": 0.806,
+        "mean_coverage": 0.905
+      },
+      "Tottenham vs Watford Tactical Camera 2019": {
+        "frames": 8,
+        "reliable": 7,
+        "reliable_rate": 0.875,
+        "mean_inliers": 12.625,
+        "mean_coherence": 0.85,
+        "mean_coverage": 0.883
+      },
+      "bayern-arsenal-tactica": {
+        "frames": 8,
+        "reliable": 8,
+        "reliable_rate": 1.0,
+        "mean_inliers": 14.0,
+        "mean_coherence": 0.981,
+        "mean_coverage": 0.937
+      },
+      "colombia-sub17": {
+        "frames": 8,
+        "reliable": 3,
+        "reliable_rate": 0.375,
+        "mean_inliers": 3.75,
+        "mean_coherence": 0.601,
+        "mean_coverage": 0.428
+      },
+      "fenerbahce-slavia-tactica": {
+        "frames": 8,
+        "reliable": 8,
+        "reliable_rate": 1.0,
+        "mean_inliers": 15.25,
+        "mean_coherence": 0.91,
+        "mean_coverage": 0.962
+      },
+      "m5_(cámara_propia)_-_curso_básico_de_análisis_táctico_-_darío_curti (720p)": {
+        "frames": 8,
+        "reliable": 5,
+        "reliable_rate": 0.625,
+        "mean_inliers": 6.25,
+        "mean_coherence": 0.713,
+        "mean_coverage": 0.67
+      },
+      "mancity-chelsea-tactica": {
+        "frames": 8,
+        "reliable": 0,
+        "reliable_rate": 0.0,
+        "mean_inliers": 2.0,
+        "mean_coherence": 0.389,
+        "mean_coverage": 0.272
+      },
+      "nacional-rosario-tv": {
+        "frames": 8,
+        "reliable": 3,
+        "reliable_rate": 0.375,
+        "mean_inliers": 4.25,
+        "mean_coherence": 0.479,
+        "mean_coverage": 0.536
+      },
+      "realmadrid-america-tv": {
+        "frames": 8,
+        "reliable": 2,
+        "reliable_rate": 0.25,
+        "mean_inliers": 2.25,
+        "mean_coherence": 0.383,
+        "mean_coverage": 0.242
+      },
+      "realmadrid-villarreal-tv": {
+        "frames": 8,
+        "reliable": 6,
+        "reliable_rate": 0.75,
+        "mean_inliers": 6.25,
+        "mean_coherence": 0.81,
+        "mean_coverage": 0.681
+      }
+    }
+  },
+  "temporal": {
+    "runs": [
+      {
+        "id": "psg-barcelona-tactical-1080p",
+        "camera": "tactical",
+        "resolution": "1920x1080",
+        "duration_s": 20.0,
+        "device": "DirectML GPU 0",
+        "anchors": 10,
+        "candidates": 0,
+        "propagated": 240,
+        "gaps": 0,
+        "processing_s": 17.3,
+        "expected": "accept"
+      },
+      {
+        "id": "bayern-arsenal-tactical-1080p",
+        "camera": "tactical",
+        "resolution": "1920x1080",
+        "duration_s": 10.0,
+        "device": "DirectML GPU 0",
+        "anchors": 5,
+        "candidates": 0,
+        "propagated": 120,
+        "gaps": 0,
+        "processing_s": 6.7,
+        "expected": "accept"
+      },
+      {
+        "id": "real-madrid-villarreal-tv-1080p",
+        "camera": "tv",
+        "resolution": "1920x1080",
+        "duration_s": 10.0,
+        "device": "DirectML GPU 0",
+        "anchors": 5,
+        "candidates": 1,
+        "propagated": 119,
+        "gaps": 0,
+        "processing_s": 7.8,
+        "expected": "accept"
+      },
+      {
+        "id": "bayern-arsenal-upscaled-4k",
+        "camera": "tactical",
+        "resolution": "3840x2160",
+        "duration_s": 5.0,
+        "device": "DirectML GPU 0",
+        "anchors": 3,
+        "candidates": 0,
+        "propagated": 60,
+        "gaps": 0,
+        "processing_s": 6.7,
+        "peak_memory_mib": 210.7,
+        "expected": "accept",
+        "note": "El clip 4K fue reescalado desde la fuente táctica 1080p; valida resolución y memoria, no detalle óptico 4K nativo."
+      },
+      {
+        "id": "man-city-chelsea-behind-goal-negative",
+        "camera": "tv",
+        "resolution": "1920x1080",
+        "duration_s": 10.0,
+        "device": "DirectML GPU 0",
+        "anchors": 0,
+        "candidates": 63,
+        "propagated": 0,
+        "gaps": 62,
+        "processing_s": 42.0,
+        "expected": "reject",
+        "note": "Toma detrás del arco con geometría insuficiente; no debe dibujar una cancha sólida."
+      }
+    ],
+    "accepted_without_gaps": 4,
+    "accepted_total": 4,
+    "negative_rejected": 1,
+    "negative_total": 1
+  },
+  "checks": {
+    "static_p95_le_1_5m": {
+      "passed": true,
+      "status": "PASS"
+    },
+    "zero_false_accepts": {
+      "passed": false,
+      "status": "FAIL"
+    },
+    "static_reliable_rate_ge_90pct": {
+      "passed": false,
+      "status": "FAIL"
+    },
+    "tactical_random_rate_ge_95pct": {
+      "passed": true,
+      "status": "PASS"
+    },
+    "tv_random_rate_ge_80pct": {
+      "passed": false,
+      "status": "FAIL"
+    },
+    "own_camera_random_rate_ge_75pct": {
+      "passed": false,
+      "status": "FAIL"
+    },
+    "accepted_clips_have_zero_gaps": {
+      "passed": true,
+      "status": "PASS"
+    },
+    "negative_clips_are_rejected": {
+      "passed": true,
+      "status": "PASS"
+    },
+    "4k_engine_peak_le_512mib": {
+      "passed": true,
+      "status": "PASS"
+    },
+    "own_camera_temporal_present": {
+      "passed": false,
+      "status": "FAIL"
+    }
+  }
+}

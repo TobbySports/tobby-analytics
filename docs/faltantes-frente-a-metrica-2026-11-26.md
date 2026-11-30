@@ -6,6 +6,7 @@ Comparación del código reconstruido de Nexus (`metrica-nexus-research/reconstr
 
 1. Primera pasada (módulos/servicios/paneles/atajos) — 26 noviembre 2026.
 2. Pasada exhaustiva (1620 claves de texto de Metrica × código de Tobby) — 27 noviembre 2026. Aclaró varios puntos del informe original: algunas funciones dadas por faltantes están implementadas en Tobby con texto diferente.
+3. Verificación contra el código actual — 27 noviembre 2026 (tarde). Pasaron a «implementado» los ajustes de evento y de etiqueta, las etiquetas de un código, la fusión de secuencias y las formas de cancha del pad; se corrigió el conteo de atajos (80 de 130 conectados).
 
 ---
 
@@ -25,27 +26,28 @@ Dependen de esto: 13 de las 70 visualizaciones, las variables de velocidad y dis
 
 ## 2. Falta en la codificación (no depende del tracking)
 
-### 2a. Ajustes de evento y de etiqueta
+> **Verificado contra el código el 27-nov (tarde).** Varias faltas de las pasadas anteriores ya se implementaron; quedan en la tabla de «Ya implementado» con su evidencia.
+
+### 2a. Sigue faltando
 
 | Qué | En Nexus | En Tobby |
 |---|---|---|
-| **Ajustes de evento** | `coding-event-layout`: color del evento, etiquetas del evento, notas | Solo notas (desde la tabla). No se puede cambiar el color de un evento ni **editar sus etiquetas** después de creado: `pressTag` solo agrega al último evento |
-| **Ajustes de etiqueta** | `coding-tag-layout`: atajo, grupo de etiqueta (o sin grupo / nuevo), tipo de inserción (antes / después del código), «siempre activa» | No hay panel. La lógica de inserción existe (`pressTag` lee `insertionType`), pero la interfaz no deja elegirla: toda etiqueta nueva queda «antes del código» y sin grupo |
-| Etiquetas de un código | «Etiquetas de secuencia» en los ajustes del código (`CodingCodeTagsComponent`) | Los ajustes del código no tienen esa sección (solo vínculos del panel) |
+| **Modos de selección del pad** | Tres modos: «Selección de Eventos», «Selección de Etiquetas», «Selección de Estáticos» | No hay selector de modo; el pad siempre actúa sobre eventos |
+| **Ordenar en reversa** | Ordenar por número de eventos y por color, en orden inverso | No encontrado en el pad (solo «Ordenar en cuadrícula») |
+| **Filtrar por texto en el pad** | Filtro de texto sobre los elementos del pad | No encontrado |
 | Ajustes de texto estático | `coding-static-layout` | No hay panel de ajustes; se edita en el panel de codificación |
 | Filtros como panel de ajustes | `coding-filters-layout` | Existe el bloque «Filtros» en la línea de tiempo (equivalente funcional) |
 
-### 2b. Funciones del pad de codificación
+### 2b. Ya implementado (estaba como faltante)
 
-| Qué | En Nexus | En Tobby |
-|---|---|---|
-| **Merge de secuencias** | Panel para combinar eventos de varios códigos en una secuencia nueva; control de orden, brecha máxima, condiciones de parada | `coding-merge-sequences.utils.ts` tiene la lógica (prueba pasa), pero no hay componente de UI. No se puede activar desde la interfaz |
-| **Modos de selección** | Tres modos en el pad: «Selección de Eventos», «Selección de Etiquetas», «Selección de Estáticos» | No hay selector de modo; el pad siempre actúa sobre eventos |
-| **Formas de campo** | Herramientas para insertar campo de fútbol (bordes/relleno), medio campo, portería, camiseta como elementos del pad | Tobby tiene formas genéricas (círculo, hexágono, triángulo) pero no las específicas de fútbol |
-| **Ordenar en reversa** | Ordenar por número de eventos (inverso) y por color (inverso) en el pad | No encontrado |
-| **Filtrar por texto** | Filtro de texto sobre los elementos del pad | No encontrado |
-
-> **Corrección al informe del 26-nov:** los conectores (Absoluto, Activación, Desactivación) **sí están implementados** en `coding-pad.service.ts` y `coding-pad.component.ts`. El informe anterior los daba por faltantes.
+| Qué | Dónde está en Tobby |
+|---|---|
+| Ajustes de evento: color y etiquetas de un evento ya creado | Inspector: `app.html:129` (color, `setEventColor`) y `app.ts:602` (etiquetas, `setEventTags`); notas desde la tabla de eventos |
+| Ajustes de etiqueta: grupo, tipo de inserción (incluida «Siempre activa») y atajo | `features/playback/element-settings/tag-settings.component.ts` |
+| Etiquetas de un código («Etiquetas de secuencia») | `features/playback/element-settings/code-settings.component.ts` |
+| Fusionar secuencias (merge) | Menú de la línea de tiempo de codificación: `timeline-panel.component.ts:605` (por códigos y por eventos) |
+| Formas de cancha en el pad | Campo (bordes y relleno), Medio campo, Portería y Camiseta en `coding-pad.component.html` |
+| Conectores del pad (Absoluto, Activación, Desactivación) | `coding-pad.service.ts` y `coding-pad.component.ts` |
 
 ---
 
@@ -53,15 +55,15 @@ Dependen de esto: 13 de las 70 visualizaciones, las variables de velocidad y dis
 
 | Qué | En Nexus | En Tobby |
 |---|---|---|
-| **Atajos de teclado** | Usa 124 de sus 130 acciones | Tiene **95** acciones con binding (corrección: el informe anterior decía 80 basándose en un conteo sobre la ruta incorrecta del archivo). Faltan ≈ 29 que Nexus usa; 6 de ellas son de tracking |
-| Pistas guiadas | `features/hints` (componentes) + `hint.service` | `hint.service.ts` existe (lo usa el organizador), pero no hay ningún componente que muestre las pistas |
-| Ventanas de instancia única | `single-instance-popup` con anfitrión | El tipo `SingleInstancePopupType` está definido; el `single-instance-popup-layer.constants.ts` lo registra, pero no hay componente de anfitrión que lo dibuje |
+| **Atajos de teclado** | Usa 124 de sus 130 acciones | **80 de 130 con un manejador conectado** (conteo del 27-nov: acciones de `shortcut-actions.model.ts` usadas fuera de los modelos). La cifra de 95 de la pasada anterior contaba teclas asignadas en el modelo, no atajos que hagan algo |
+| Pistas guiadas | `features/hints` (componentes) + `hint.service` | `hint.service.ts` existe (lo usa el organizador), pero ningún componente muestra las pistas |
+| Ventanas de instancia única | `single-instance-popup` con anfitrión | Solo `single-instance-popup.service.ts` y sus tipos; ningún componente las dibuja |
 | Selector de idioma | `language`, `language-mini` | `LanguageService` sin selector; casi toda la interfaz está escrita en español |
 | Opacidad de video agrupado | `group-video-layout` | No encontrado |
 
-> **Corrección al informe del 26-nov:** la navegación ±1 cuadro, ±1 s, ±5 s y ±15 s **sí está implementada** en Tobby: hay shortcuts en `shortcut-layout.model.ts` y botones en `playback-panel.component.ts` para todas estas acciones. El informe anterior las ponía como atajos faltantes.
+> La navegación ±1 cuadro, ±1 s, ±5 s y ±15 s sí está implementada (atajos y botones del reproductor).
 
-Atajos que Nexus usa y Tobby no (sin contar tracking, ni los de navegación que ya existen):
+Atajos que Nexus usa y Tobby no conecta (sin contar tracking ni la navegación por tiempo):
 
 - **General:** Enviar, Cerrar, Acercar, Alejar, Zoom 100 %, Ajustar a la vista.
 - **Organizador:** Exportar como contenedor.
@@ -69,6 +71,8 @@ Atajos que Nexus usa y Tobby no (sin contar tracking, ni los de navegación que 
 - **Dibujos:** Traer al frente, Enviar atrás, Agregar pausa, Agrupar (estándar y con padre), Desagrupar, Expandir, Contraer, Guardar como preset, Ir a ajustes de croma.
 - **Codificación:** Agregar código, Ver/ocultar códigos vacíos, Agregar etiqueta, Agregar imagen, Mostrar/ocultar vínculos.
 - **Visualizaciones:** Agregar a la línea de tiempo, Nueva carpeta, Importar carpeta, Exportar carpeta.
+
+Varias de estas acciones ya existen por menú o botón: lo que falta es el atajo.
 
 ---
 
@@ -90,9 +94,7 @@ Organizador, línea de tiempo de codificación y de dibujos, reproductor, segund
 
 ## Orden sugerido
 
-1. **Codificación: ajustes de evento y de etiqueta** (editar etiquetas y color de un evento; grupo, inserción y atajo de una etiqueta; etiquetas de un código). Es lo que más se nota al codificar un partido y no depende del tracking.
-2. **Merge de secuencias** (UI): la lógica ya existe; solo falta exponer el panel.
-3. **Modos de selección y formas de campo** en el pad de codificación.
-4. **Atajos que faltan** (~23 sin tracking): la mayoría solo conecta acciones que ya existen.
-5. **Pistas guiadas, anfitrión de ventanas, selector de idioma.**
-6. **Calibración de cancha y tracking** (el bloque grande, ya en marcha fuera de la app).
+1. **Atajos que faltan** (unos 38 sin tracking): la mayoría solo conecta acciones que ya existen en menús o botones.
+2. **Modos de selección, orden inverso y filtro de texto** en el pad de codificación.
+3. **Pistas guiadas, anfitrión de ventanas y selector de idioma.**
+4. **Calibración de cancha y tracking** (el bloque grande, en marcha fuera de la app).

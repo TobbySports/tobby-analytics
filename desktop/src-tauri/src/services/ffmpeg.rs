@@ -54,6 +54,31 @@ pub fn command(name: &str) -> Command {
     command
 }
 
+/// Lanza una vez `ffprobe -version` y `ffmpeg -version` en segundo plano, con
+/// prioridad baja: Windows carga los binarios (228 MB cada uno) y el antivirus los
+/// revisa ahora, no en la primera importacion (arranque en frio medido: ~14 s).
+pub fn warm_up() {
+    let _ = std::thread::Builder::new()
+        .name("ffmpeg-warm-up".into())
+        .spawn(|| {
+            for name in ["ffprobe", "ffmpeg"] {
+                let mut warm = command(name);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+                    warm.creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS);
+                }
+                let _ = warm
+                    .arg("-version")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        });
+}
+
 /// Lee una linea de `-progress`: devuelve los milisegundos procesados
 /// (`out_time_us`/`out_time_ms`, ambos en microsegundos en FFmpeg).
 pub fn parse_progress_line(line: &str) -> Option<f64> {

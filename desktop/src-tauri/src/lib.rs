@@ -3,16 +3,16 @@
 mod services;
 mod state;
 
-use core_db::Db;
 use core_db::local_storage::LocalStore;
+use core_db::Db;
 use services::database::{tracking_event, workspace_databases, workspace_files};
 use services::{
     capture_devices, communication, container, export, file_system, fonts, live_recorder,
     local_storage::storage, media, media_process, recording, video_conversion,
 };
 use state::AppState;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tauri::Manager;
 
 // DIAGNOSTICO TEMPORAL: a veces la ventana ignora la orden de cierre y no se
@@ -67,11 +67,17 @@ pub fn run() {
                     window.app_handle(),
                     &format!("window '{}' Destroyed", window.label()),
                 );
-                // La segunda pantalla depende de la principal: se cierra con ella.
+                // Las demás ventanas (segunda pantalla, Showcase) dependen de la principal: se
+                // cierran con ella, para que no quede ninguna huérfana con el proceso vivo.
+                // También se cierran las fuentes de captura: la grabación en curso queda bien
+                // cerrada y no queda ningún FFmpeg vivo ocupando la cámara o el puerto RTMP.
                 if window.label() == "main" {
-                    if let Some(second) = window.app_handle().get_webview_window("second-screen") {
-                        let _ = second.destroy();
+                    for (label, other) in window.app_handle().webview_windows() {
+                        if label != "main" {
+                            let _ = other.destroy();
+                        }
                     }
+                    live_recorder::close_all();
                 }
             }
             _ => {}
@@ -101,8 +107,20 @@ pub fn run() {
             app.manage(Arc::new(media_process::MediaProcesses::default()));
             app.manage(Arc::new(recording::Recordings::default()));
             app.manage(Arc::new(communication::LocalRoom::default()));
+            app.manage(Arc::new(
+                services::tracking::automated_tracking::PlayerTrackingJobs::default(),
+            ));
+            app.manage(Arc::new(
+                services::tracking::player_tracking::PlayerFollowJobs::default(),
+            ));
+            app.manage(Arc::new(
+                services::tracking::field_calibration::FieldCalibrationJobs::default(),
+            ));
             // Listas HLS de una captura compartida que quedó a medias en la sesión anterior.
             live_recorder::cleanup_stale_hls();
+            // Carpetas de «Compartir al móvil» de sesiones anteriores.
+            communication::cleanup_stale_share_dirs();
+            services::ffmpeg::warm_up();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -147,12 +165,25 @@ pub fn run() {
             media::allow_media_file,
             // export, conversion y miniaturas (FFmpeg)
             export::export_video_start,
+            services::frame_source::export_frames_open,
             export::export_video_frame,
             export::export_video_finish,
             video_conversion::convert_video_start,
             video_conversion::trim_video_start,
             video_conversion::media_thumbnail,
             media_process::media_process_cancel,
+            // seguimiento de jugadores (tracking-engine)
+            services::tracking::automated_tracking::player_tracking_start,
+            services::tracking::automated_tracking::player_tracking_cancel,
+            services::tracking::automated_tracking::player_tracking_status,
+            services::tracking::player_tracking::player_follow_snap,
+            services::tracking::player_tracking::player_follow_start,
+            services::tracking::player_tracking::player_follow_cancel,
+            services::tracking::field_calibration::field_calibration_start,
+            services::tracking::field_calibration::field_calibration_cancel,
+            services::tracking::field_calibration::field_calibration_status,
+            services::tracking::field_calibration::field_calibration_save_manual,
+            services::tracking::field_calibration::field_calibration_improve_frame,
             recording::recording_start,
             recording::recording_write,
             recording::recording_finish,

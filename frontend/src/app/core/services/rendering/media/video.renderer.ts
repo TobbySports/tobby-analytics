@@ -129,6 +129,8 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
 
   protected override onDestroy(): void {
     this._detachElement();
+    this._external?.dispose();
+    this._external = null;
     this._mesh.geometry.dispose();
     this._mesh.material.dispose();
   }
@@ -181,12 +183,50 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
     }
     this._frameCallbackId = null;
     this._element = null;
-    this._texture?.dispose();
+    if (this._texture !== this._external) this._texture?.dispose();
     this._texture = null;
     this._copy = null;
     this._mesh.material.map = null;
     this._mesh.material.color.set(0x000000);
     this._mesh.material.needsUpdate = true;
+  }
+
+  private _external: THREE.DataTexture | null = null;
+  private _externalSeconds: number | null = null;
+
+  /** Segundo del archivo del último cuadro recibido con `setExternalFrame` (null si se muestra el `<video>`). */
+  get externalFrameSeconds(): number | null {
+    return this._externalSeconds;
+  }
+
+  /**
+   * Muestra un cuadro ya decodificado (RGBA, sin rotar, fila de arriba primero) en vez del
+   * `<video>`: el export lo usa con los cuadros que decodifica Rust. El resto (tamaño,
+   * rotación, efectos que leen la textura) sigue igual.
+   */
+  setExternalFrame(data: Uint8Array<ArrayBuffer>, width: number, height: number, seconds: number): void {
+    this._externalSeconds = seconds;
+    let texture = this._external;
+    if (!texture || texture.image.width !== width || texture.image.height !== height) {
+      texture?.dispose();
+      texture = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.minFilter = THREE.LinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.generateMipmaps = false;
+      texture.flipY = false;
+      this._external = texture;
+    } else {
+      (texture.image as { data: Uint8Array<ArrayBuffer> }).data = data;
+    }
+    texture.needsUpdate = true;
+    if (this._texture !== texture) {
+      this._texture = texture;
+      this._mesh.material.map = texture;
+      this._mesh.material.color.set(0xffffff);
+      this._mesh.material.needsUpdate = true;
+    }
+    this.markRenderAsDirty();
   }
 
   /** Elige si el cuadro va directo a la GPU (por defecto) o se copia por la CPU; se aplica al tomar el video. */

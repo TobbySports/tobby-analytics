@@ -20,6 +20,8 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { FileDialogService } from './file-dialog.service';
 import { buildPresetFile, packPresetAssets, PresetFileExtension, readPresetFile, unpackPresetAssets } from './visualization-preset-file';
 import { VideoComponentType } from '../models/rendering/video-component-type.model';
+import { FieldTrackingService } from './field-tracking.service';
+import { AutomatedTrackingDataService } from './automated-tracking-data.service';
 
 /** Un grupo de herramientas del catálogo. */
 export interface VisualizationToolGroup {
@@ -171,6 +173,8 @@ export class VisualizationService {
   private readonly _storage = inject(LocalStorageService);
   private readonly _editor = inject(AnnotationEditorService);
   private readonly _dialogs = inject(FileDialogService);
+  private readonly _fieldTracking = inject(FieldTrackingService);
+  private readonly _playerTracking = inject(AutomatedTrackingDataService);
   private readonly _data = toSignal(this._storage.ready$.pipe(switchMap((ready) => (ready ? this._storage.visualizations.data$ : of(null)))), { initialValue: null });
 
   readonly presets = computed<readonly VisualizationPreset[]>(() => (this._data()?.customPresets ?? []) as VisualizationPreset[]);
@@ -226,14 +230,13 @@ export class VisualizationService {
     return this.presets().find((p) => p.id === id) ?? this._builtins().find((p) => p.id === id) ?? null;
   }
 
-  /**
-   * Calibración de cancha y datos de seguimiento de la secuencia. Todavía no
-   * existen en Tobby (llegan con el tracking): hasta entonces, como en la
-   * referencia sin calibración, lo que necesita la cancha queda deshabilitado
-   * y lo demás se inserta en 2D.
-   */
-  sceneContext(_target: WorkspaceTimeline | null): { hasCalibration: boolean; hasTracking: boolean } {
-    return { hasCalibration: false, hasTracking: false };
+  /** Calibración y tracking realmente cargados para el primer video de la secuencia. */
+  sceneContext(target: WorkspaceTimeline | null): { hasCalibration: boolean; hasTracking: boolean } {
+    const mediaId = target?.timeline.medias[0]?.id;
+    return {
+      hasCalibration: !!mediaId && !!this._fieldTracking.player(mediaId),
+      hasTracking: !!mediaId && !!this._playerTracking.result(mediaId),
+    };
   }
 
   /** Por qué no se puede usar (null = se puede). Los presets propios siempre se pueden. */

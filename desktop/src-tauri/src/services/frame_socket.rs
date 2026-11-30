@@ -15,7 +15,7 @@ use rand::RngCore;
 use serde::Serialize;
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio::time::{Duration, timeout};
+use tokio::time::{timeout, Duration};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{accept_async_with_config, tungstenite::Message};
 

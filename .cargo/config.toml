@@ -1,3 +1,7 @@
+[build]
+# Compilación en el disco D: (C: se quedaba sin espacio; el código sigue en C:).
+target-dir = "D:/tobby-build/target"
+
 [env]
 # Donde ts-rs escribe los tipos TypeScript generados desde Rust (`cargo test -p shared-types`).
 TS_RS_EXPORT_DIR = { value = "frontend/src/app/core/models/generated", relative = true }

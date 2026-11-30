@@ -1,6 +1,6 @@
 import type { TimelineMedia } from '../../models/database/media.model';
 import { NotificationType } from '../../components/notifications-center/notification-center.model';
-import { NotificationsCenterService } from '../notifications-center.service';
+import { classifyDiskError, NotificationsCenterService } from '../notifications-center.service';
 import { DatabaseService } from '../database/database-service/database.service';
 import { Injectable, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
@@ -98,6 +98,8 @@ interface LiveStatusReply {
 interface LiveStopReply {
   path: string;
   durationMs: number;
+  /** FFmpeg terminó con error pero el archivo tiene lo grabado: se conserva y se avisa. */
+  warning?: string | null;
 }
 
 const QualityFactor: Record<CaptureQuality, number> = { highest: 10, high: 6.5, medium: 4.8, low: 3, lowest: 1.5 };
@@ -141,6 +143,8 @@ export class LiveCaptureService {
   private _workspaceId: string | null = null;
   /** Anuncio del video compartido en curso (ver `start` y `stop`). */
   private _videoStarting: Promise<void> | null = null;
+  /** La captura en curso se graba también como lista HLS para los celulares. */
+  private _videoStreaming = false;
   private _outputPath: string | null = null;
   private _lastPersist = 0;
   private _fps = LiveDefaultFps;
@@ -184,7 +188,10 @@ export class LiveCaptureService {
     // Se conserva también si falla la apertura para que «Reconectar» pueda reintentar exactamente
     // la misma fuente sin obligar al usuario a volver a configurar cámara, URL o servidor.
     this._source.set(source);
-    this._fps = Math.min(120, Math.max(1, Math.round(source.fps)));
+    // Fps exactos (29,97, 59,94…): Rust cuenta los cuadros que llegan y el codificador usa esa
+    // misma frecuencia. Redondear a 30 atrasaba la línea de tiempo unos 5 s a los 90 min, y los
+    // eventos marcados en vivo quedaban corridos en la secuencia final.
+    this._fps = Number.isFinite(source.fps) ? Math.min(120, Math.max(1, source.fps)) : LiveDefaultFps;
     this._virtual = source.input.kind === 'none';
     if (this._virtual) {
       this._sourceState.set('ready');
@@ -346,6 +353,7 @@ export class LiveCaptureService {
     this._storage.ongoingMetadata.setCaptureTimeline(timelineId, { filePath: options.outputPath, duration: 0 });
     this._timelineId.set(timelineId);
     // Se guarda la promesa: `stop()` la espera para no anunciar el video después de retirarlo.
+    this._videoStreaming = streamVideo;
     this._videoStarting = streamVideo ? this._communication.startVideo(timelineId, SourceId).catch(() => undefined) : null;
     this._elapsed.set(0);
     this._lastPersist = 0;
@@ -366,6 +374,7 @@ export class LiveCaptureService {
     // El video compartido se deja de ofrecer antes de que Rust borre su lista HLS.
     if (this._videoStarting) await this._videoStarting;
     this._videoStarting = null;
+    this._videoStreaming = false;
     if (timelineId) await this._communication.stopVideo(timelineId);
     try {
       const result = this._virtual
@@ -376,11 +385,17 @@ export class LiveCaptureService {
       const finalMs = result.durationMs > 0 ? this.frameAligned(result.durationMs) : seen;
       this._elapsed.set(finalMs);
       if (timelineId && workspaceId && outputPath !== null) this.finalize(workspaceId, timelineId, outputPath, finalMs, !!result.path);
+      if (result.warning) this._warning.set(result.warning);
       this._state.set('idle');
       if (!this._stopWithoutNotice) this._notifications.notify('captureFinished', NotificationType.Info);
       return timelineId;
     } catch (error) {
-      if (timelineId && workspaceId && outputPath !== null) this.finalize(workspaceId, timelineId, outputPath, seen, false);
+      // Si el archivo existe, la secuencia y sus eventos se conservan aunque el cierre haya
+      // fallado: perder el análisis de un partido entero por un error al cerrar sería lo peor.
+      const kept = !this._virtual && outputPath !== null && seen > 0
+        && await invoke<boolean>('path_exists', { path: outputPath }).catch(() => false);
+      if (timelineId && workspaceId && outputPath !== null) this.finalize(workspaceId, timelineId, outputPath, seen, kept);
+      if (kept) this._warning.set(`La captura se cerró con un error, pero se conserva lo grabado en «${outputPath}».`);
       this._state.set('error');
       // Si ya había un motivo (cámara desconectada, sin señal), se conserva: es el más útil.
       if (!this._error()) this._error.set(String(error));
@@ -421,6 +436,16 @@ export class LiveCaptureService {
     if (free >= needed) return;
     const gb = (bytes: number) => `${(bytes / 1e9).toLocaleString('es', { maximumFractionDigits: 1 })} GB`;
     this._warning.set(`Queda poco espacio en el disco de la grabación: ${gb(free)} libres. Un partido de 2 h ${streamVideo ? 'con el video compartido con los celulares ' : ''}necesita unos ${gb(needed)}.`);
+  }
+
+  /**
+   * Vuelve a ofrecer el video a los celulares si se reactiva «Compartir Live» durante una
+   * captura que se graba con lista HLS (apagarlo lo retira).
+   */
+  async resumeVideoSharing(): Promise<void> {
+    const timelineId = this._timelineId();
+    if (!this._videoStreaming || !timelineId || !this.isCapturing()) return;
+    await this._communication.startVideo(timelineId, SourceId);
   }
 
   /** Proyecto de la captura en curso. */
@@ -529,7 +554,9 @@ export class LiveCaptureService {
     else if (denied) this._notifications.notify('cameraAccessDenied', NotificationType.Error);
     else if (/in use|en uso|being used|otro proceso|os error 32\b/i.test(text)) this._notifications.notify('captureVideoFileInUse', NotificationType.Error, {}, 'description', [text]);
     else if (/connect|conexi[oó]n|refused|rechaz|timed? ?out|unreachable|inalcanzable|rtmp|http/i.test(text)) this._notifications.notify('captureConnectionError', NotificationType.Error, {}, 'description', [text]);
-    else this._notifications.notifyError(error, 'captureError', { value: text });
+    // El título lleva el mensaje en `{{value}}`: no se repite como descripción.
+    else if (classifyDiskError(error)) this._notifications.notifyError(error, 'captureError', { value: '' });
+    else this._notifications.notify('captureError', NotificationType.Error, { value: text });
   }
 
   /** Cada tick: estado de la fuente y cuadros grabados. Si algo se detuvo solo, se cierra y se avisa. */

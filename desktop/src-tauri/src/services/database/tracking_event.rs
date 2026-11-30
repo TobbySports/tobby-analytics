@@ -1,6 +1,6 @@
 // Evento de tracking de prueba (el boton del componente raiz). No existe en
 // Metrica; queda aca hasta que tracking-engine produzca eventos reales.
-use crate::state::{AppState, err};
+use crate::state::{err, AppState};
 use shared_types::TrackingEvent;
 use tauri::State;
 

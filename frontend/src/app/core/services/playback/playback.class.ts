@@ -298,6 +298,10 @@ export class Playback {
   get allowBuffering(): boolean {
     return this._allowBuffering;
   }
+  /** Necesita ticks a 60 Hz (reproduce, se arrastra, en vivo o con buffer); si no, alcanzan pocos. */
+  get needsSmoothTicks(): boolean {
+    return this._isPlaying || this._isSeeking || this._isLive || this._allowBuffering;
+  }
   /** Hay algo para reproducir (la zona enfocada no esta vacia). */
   get isAvailable(): boolean {
     return this._startFocus < this._endFocus;
@@ -467,6 +471,7 @@ export class Playback {
 
     const wasSeeking = this._isSeeking;
     this._isSeeking = seeking;
+    if (seeking && !wasSeeking && this._isAnimated) this._onAnimationChange(this);
     this._seek$.next({ timeCode: this._timeCode, previousTimeCode: this._previousTimeCode, timeCodeEnd: this._timeCodeEnd, isSeeking: seeking, wasSeeking, force });
     if (seeking !== wasSeeking) {
       this._seekChanged$.next({ timeCode: this._timeCode, previousTimeCode: this._previousTimeCode, timeCodeEnd: this._timeCodeEnd, isSeeking: seeking });
@@ -683,6 +688,7 @@ export class Playback {
       return;
     }
     this._isLive = live;
+    if (live && this._isAnimated) this._onAnimationChange(this);
     this._live$.next(live);
   }
 
@@ -695,6 +701,7 @@ export class Playback {
   /** Con buffer (captura), llegar al final espera a que haya mas material. */
   setAllowBuffering(allowBuffering: boolean): void {
     this._allowBuffering = allowBuffering;
+    if (allowBuffering && this._isAnimated) this._onAnimationChange(this);
   }
 
   /** Reenvia todo el estado (ej. a una ventana que se acaba de abrir). */
@@ -800,6 +807,8 @@ export class Playback {
     }
     this._isPlaying = true;
     this._isPlayingReverse = reverse;
+    // Despierta el bucle si estaba en ticks lentos (todo en pausa).
+    if (this._isAnimated) this._onAnimationChange(this);
     this._playing$.next(true);
     this._play$.next({ reverse });
     if (broadcast) {
@@ -986,6 +995,10 @@ export class Playback {
         this.setCanNavigate(message.canNavigate, false);
         break;
       case 'element':
+        // «Anterior / siguiente» de otra ventana (la segunda pantalla) navega la lista de la
+        // ventana principal. Las demás ventanas no lo atienden: antes el Showcase, que acepta
+        // mensajes de cualquier tipo, también movía su propia lista con cada paso de la principal.
+        if (!this._isMainWindow) break;
         if (message.direction === 'next') this.nextElement(false);
         else this.previousElement(false);
         break;

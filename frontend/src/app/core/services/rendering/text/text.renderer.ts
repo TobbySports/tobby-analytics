@@ -183,6 +183,11 @@ export class TextRenderer extends BaseObjectRenderer<TextOptions> {
         notes: info?.notes ?? null,
         tags: info?.tags ?? null,
         teamDimension: (team, dimension) => this._teamDimension(team, dimension),
+        // %name% es el jugador al que sigue el texto; %name.track-N%, el jugador N.
+        name: (trackId) => {
+          const id = trackId ?? this.trackIds[0] ?? this.inheritedTrackIds[0] ?? null;
+          return id !== null ? (this.context.playerName?.(id) ?? null) : null;
+        },
         ...(this.context.getUnits?.() ?? {}),
       },
       this._variables,

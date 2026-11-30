@@ -397,7 +397,9 @@ pub fn encoder_args(
         "-f".into(),
         "tee".into(),
         format!(
-            "[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof]{}|[f=hls:hls_time=2:hls_list_size=0:hls_playlist_type=event:hls_flags=independent_segments:hls_segment_type=fmp4]{}",
+            "[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof]{}|[f=hls:onfail=ignore:hls_time=2:hls_list_size=0:hls_playlist_type=event:hls_flags=independent_segments:hls_segment_type=fmp4]{}",
+            // `onfail=ignore` en la lista HLS: si su escritura falla (disco, antivirus), el MP4
+            // sigue grabándose; por defecto el muxer `tee` cortaría las dos salidas.
             tee_quote(output),
             tee_quote(Path::new(HLS_PLAYLIST)),
         ),
@@ -436,7 +438,8 @@ fn create_hls_dir(output: &Path) -> Result<PathBuf, String> {
     let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let parent = output.parent().ok_or("la grabación no tiene carpeta")?;
     let dir = parent.join(format!("{HLS_DIR_PREFIX}{name}"));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("no se pudo preparar el video compartido: {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("no se pudo preparar el video compartido: {e}"))?;
     let _guard = hls_registry_lock().lock();
     let _ = std::fs::create_dir_all(hls_root());
     let mut listed = std::fs::read_to_string(hls_registry()).unwrap_or_default();
@@ -453,6 +456,10 @@ fn remove_hls_dir(dir: &Path) {
         .is_some_and(|name| name.to_string_lossy().starts_with(HLS_DIR_PREFIX));
     if ours {
         let _ = std::fs::remove_dir_all(dir);
+        // Si no se pudo borrar (un archivo en uso), queda anotada para borrarla al próximo arranque.
+        if dir.exists() {
+            return;
+        }
     }
     let _guard = hls_registry_lock().lock();
     let listed = std::fs::read_to_string(hls_registry()).unwrap_or_default();
@@ -467,6 +474,10 @@ fn remove_hls_dir(dir: &Path) {
 /// Borra las carpetas HLS que quedaron de una sesión anterior (la app se cerró a mitad de una
 /// captura compartida). Solo toca carpetas anotadas y con el nombre de Tobby.
 pub fn cleanup_stale_hls() {
+    // Con otra instancia de Tobby abierta, sus carpetas siguen en uso: no se toca nada.
+    if !holds_instance_lock() {
+        return;
+    }
     let listed = std::fs::read_to_string(hls_registry()).unwrap_or_default();
     for line in listed.lines().filter(|line| !line.is_empty()) {
         let dir = Path::new(line);
@@ -477,8 +488,36 @@ pub fn cleanup_stale_hls() {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
-    // También la carpeta temporal entera (ahí iban las listas antes).
-    let _ = std::fs::remove_dir_all(hls_root());
+    let _guard = hls_registry_lock().lock();
+    let _ = std::fs::remove_file(hls_registry());
+    // Las listas que antes iban en la carpeta temporal (todo menos el candado de instancia).
+    if let Ok(entries) = std::fs::read_dir(hls_root()) {
+        for entry in entries.flatten() {
+            if entry.file_name() != INSTANCE_LOCK && entry.path().is_dir() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+const INSTANCE_LOCK: &str = "instancia.lock";
+
+/// ¿Esta es la única instancia de Tobby? Abre `instancia.lock` sin compartir y lo mantiene
+/// abierto mientras viva el proceso: una segunda instancia no lo puede abrir.
+fn holds_instance_lock() -> bool {
+    static LOCK: OnceLock<Option<std::fs::File>> = OnceLock::new();
+    LOCK.get_or_init(|| {
+        let _ = std::fs::create_dir_all(hls_root());
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        options.open(hls_root().join(INSTANCE_LOCK)).ok()
+    })
+    .is_some()
 }
 
 /// Espacio libre (bytes) del disco de `path` (o de su carpeta), si se puede saber.
@@ -497,7 +536,14 @@ fn free_bytes_of(dir: &Path) -> Option<u64> {
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut available = 0_u64;
     // SAFETY: `wide` termina en 0 y vive durante la llamada; los otros punteros pueden ser nulos.
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
     (ok != 0).then_some(available)
 }
 
@@ -726,14 +772,20 @@ fn audio_pump(mut source: impl Read, shared: Arc<Shared>) {
         };
         if let Some(socket) = sink.as_mut() {
             if socket.write_all(&buf[..n]).is_err() {
-                *sink = None;
+                if let Some(socket) = sink.take() {
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                }
             }
         }
     }
-    // El audio se cortó: se cierra su canal para que el codificador siga solo con video
-    // en vez de quedarse esperando muestras que no van a llegar.
+    // El audio se cortó: se cierra su canal para que el codificador siga solo con video en vez
+    // de quedarse esperando muestras que no van a llegar. Hay que cerrar la conexión (no solo
+    // soltar este extremo): la grabación guarda un clon (`audio_control`) que la mantenía
+    // abierta, FFmpeg nunca veía el fin del audio, dejaba de leer video y la imagen se congelaba.
     if let Ok(mut sink) = shared.audio_sink.lock() {
-        *sink = None;
+        if let Some(socket) = sink.take() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
     }
     shared.audio_lost.store(true, Ordering::SeqCst);
 }
@@ -934,7 +986,11 @@ pub fn start(
     // El codificador corre en la carpeta HLS: la salida MP4 tiene que ser absoluta. Se resuelve
     // antes de crear la carpeta para no dejarla huérfana si falla.
     let output = std::path::absolute(&output).map_err(|e| e.to_string())?;
-    let hls_dir = if hls { Some(create_hls_dir(&output)?) } else { None };
+    let hls_dir = if hls {
+        Some(create_hls_dir(&output)?)
+    } else {
+        None
+    };
     let remove_hls = |dir: &Option<PathBuf>| {
         if let Some(dir) = dir {
             remove_hls_dir(dir);
@@ -972,7 +1028,11 @@ pub fn start(
     source.shared.frames.store(0, Ordering::SeqCst);
     source.shared.started.store(false, Ordering::SeqCst);
     // Un candado envenenado no corta aquí: dejaría el codificador y la carpeta HLS sueltos.
-    *source.shared.video_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(encoder_in);
+    *source
+        .shared
+        .video_sink
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(encoder_in);
     source.shared.recording.store(true, Ordering::SeqCst);
     if let Some(listener) = audio_listener {
         let connected = accept_until(
@@ -991,11 +1051,19 @@ pub fn start(
         match connected {
             Some(socket) => {
                 audio_control = socket.try_clone().ok();
-                *source.shared.audio_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(socket);
+                *source
+                    .shared
+                    .audio_sink
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(socket);
             }
             None => {
                 source.shared.recording.store(false, Ordering::SeqCst);
-                *source.shared.video_sink.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *source
+                    .shared
+                    .video_sink
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
                 let _ = encoder.kill();
                 let _ = encoder.wait();
                 let _ = std::fs::remove_file(&output);
@@ -1137,6 +1205,8 @@ pub struct LiveStopResult {
     pub path: String,
     /// Duración del archivo en ms; 0 si no se pudo leer.
     pub duration_ms: u64,
+    /// Algo salió mal al cerrar, pero el archivo tiene lo grabado (se conserva y se avisa).
+    pub warning: Option<String>,
 }
 
 /// Duración de un archivo en ms (ffprobe); 0 si no se puede leer.
@@ -1193,16 +1263,30 @@ fn finish_recording(source: &mut Source) -> Result<LiveStopResult, String> {
         let _ = std::fs::remove_file(&recording.output);
         return Err("no se grabó nada".into());
     }
-    if !encoded.success() {
-        return Err(format!(
-            "FFmpeg no pudo cerrar el archivo '{}'",
-            recording.output.display()
-        ));
-    }
     let duration_ms = duration_ms(&recording.output);
+    if !encoded.success() {
+        // El MP4 es fragmentado: aunque FFmpeg termine mal, lo escrito hasta ahí se puede leer.
+        // Si el archivo tiene duración, la captura no se pierde (en un partido, perder la
+        // secuencia y sus eventos por un error al cerrar sería lo peor); solo se avisa.
+        if duration_ms == 0 {
+            return Err(format!(
+                "FFmpeg no pudo cerrar el archivo '{}'",
+                recording.output.display()
+            ));
+        }
+        return Ok(LiveStopResult {
+            path: recording.output.to_string_lossy().into_owned(),
+            duration_ms,
+            warning: Some(format!(
+                "FFmpeg terminó con un error al cerrar '{}'; se conserva lo grabado (puede faltar el último segundo).",
+                recording.output.display()
+            )),
+        });
+    }
     Ok(LiveStopResult {
         path: recording.output.to_string_lossy().into_owned(),
         duration_ms,
+        warning: None,
     })
 }
 
@@ -1235,6 +1319,19 @@ pub fn close(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Cierra todas las fuentes (al cerrar la app): termina la grabación en curso, de modo que el MP4
+/// queda bien cerrado, y no deja procesos FFmpeg vivos (un servidor RTMP ocuparía el puerto en
+/// la siguiente sesión).
+pub fn close_all() {
+    let ids: Vec<String> = sources()
+        .lock()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    for id in ids {
+        let _ = close(&id);
+    }
+}
+
 /// Lo que el sondeo dice de una transmisión (como `openAsync` de Metrica).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1256,7 +1353,11 @@ pub fn parse_rate(text: &str) -> f64 {
                 n.trim().parse::<f64>().unwrap_or(0.0),
                 d.trim().parse::<f64>().unwrap_or(0.0),
             );
-            if d > 0.0 { n / d } else { 0.0 }
+            if d > 0.0 {
+                n / d
+            } else {
+                0.0
+            }
         }
         None => text.trim().parse::<f64>().unwrap_or(0.0),
     };
@@ -1420,7 +1521,10 @@ pub async fn live_start(
 /// Espacio libre del disco donde se va a grabar (`None` si no se sabe).
 #[tauri::command]
 pub async fn live_disk_free(path: String) -> Option<u64> {
-    run(move || Ok::<_, String>(disk_free_bytes(Path::new(&path)))).await.ok().flatten()
+    run(move || Ok::<_, String>(disk_free_bytes(Path::new(&path))))
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]
@@ -1532,11 +1636,8 @@ mod tests {
             !joined.contains("-re"),
             "una transmisión en vivo no se frena con -re"
         );
-        assert!(
-            joined.contains(
-                "-map 0:v:1 -vf scale=1920:1080,fps=25 -pix_fmt yuv420p -f rawvideo pipe:1"
-            )
-        );
+        assert!(joined
+            .contains("-map 0:v:1 -vf scale=1920:1080,fps=25 -pix_fmt yuv420p -f rawvideo pipe:1"));
         assert!(joined.contains("-map 0:a:0 -ar 48000 -ac 2 -f s16le tcp://127.0.0.1:7002"));
     }
 
@@ -1552,11 +1653,9 @@ mod tests {
             height: 720,
             fps: 30.0,
         };
-        assert!(
-            source_args(&spec, 7001, None)
-                .join(" ")
-                .contains("-re -i C:/videos/partido.mp4")
-        );
+        assert!(source_args(&spec, 7001, None)
+            .join(" ")
+            .contains("-re -i C:/videos/partido.mp4"));
     }
 
     #[test]
@@ -1597,11 +1696,8 @@ mod tests {
             false,
         )
         .join(" ");
-        assert!(
-            joined.contains(
-                "-f rawvideo -pix_fmt yuv420p -video_size 1280x720 -framerate 30 -i pipe:0"
-            )
-        );
+        assert!(joined
+            .contains("-f rawvideo -pix_fmt yuv420p -video_size 1280x720 -framerate 30 -i pipe:0"));
         assert!(joined.contains("-f s16le -ar 48000 -ac 2 -i tcp://127.0.0.1:5555"));
         assert!(joined.contains("-map 0:v -map 1:a"));
         assert!(joined.contains("-b:v 4492800 -g 30"));
@@ -1636,7 +1732,11 @@ mod tests {
         let output = root.join("partido.mp4");
         let dir = create_hls_dir(&output).unwrap();
         assert_eq!(dir.parent().unwrap(), root.as_path());
-        assert!(dir.file_name().unwrap().to_string_lossy().starts_with(HLS_DIR_PREFIX));
+        assert!(dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(HLS_DIR_PREFIX));
         std::fs::write(dir.join("live0.m4s"), b"x").unwrap();
         // Una carpeta ajena anotada a mano no se toca.
         let ajena = root.join("mis-videos");
@@ -1655,7 +1755,9 @@ mod tests {
         let dir = create_hls_dir(&output).unwrap();
         remove_hls_dir(&dir);
         assert!(!dir.exists());
-        assert!(!std::fs::read_to_string(hls_registry()).unwrap_or_default().contains(&dir.to_string_lossy().to_string()));
+        assert!(!std::fs::read_to_string(hls_registry())
+            .unwrap_or_default()
+            .contains(&dir.to_string_lossy().to_string()));
         assert!(disk_free_bytes(&output).is_none_or(|free| free > 0));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1676,7 +1778,7 @@ mod tests {
         assert!(tee.starts_with(
             "[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof]'C:\\Capturas\\it'\\''s|1.mp4'|"
         ));
-        assert!(tee.ends_with("[f=hls:hls_time=2:hls_list_size=0:hls_playlist_type=event:hls_flags=independent_segments:hls_segment_type=fmp4]'live.m3u8'"));
+        assert!(tee.ends_with("[f=hls:onfail=ignore:hls_time=2:hls_list_size=0:hls_playlist_type=event:hls_flags=independent_segments:hls_segment_type=fmp4]'live.m3u8'"));
         // Un solo -c:v: no se codifica dos veces.
         assert_eq!(args.iter().filter(|a| *a == "-c:v").count(), 1);
     }
@@ -1721,16 +1823,33 @@ mod tests {
             }
         }
         let out = child.wait_with_output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let codec = crate::services::ffmpeg::command("ffprobe")
-            .args(["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "csv=p=0",
+            ])
             .arg(&output)
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&codec.stdout).trim(), "h264");
         let playlist = std::fs::read_to_string(hls.join(HLS_PLAYLIST)).unwrap();
-        assert!(playlist.contains("#EXT-X-PLAYLIST-TYPE:EVENT"), "lista de la captura entera: {playlist}");
-        assert!(playlist.contains("#EXT-X-MAP:URI=\"init.mp4\""), "{playlist}");
+        assert!(
+            playlist.contains("#EXT-X-PLAYLIST-TYPE:EVENT"),
+            "lista de la captura entera: {playlist}"
+        );
+        assert!(
+            playlist.contains("#EXT-X-MAP:URI=\"init.mp4\""),
+            "{playlist}"
+        );
         assert!(playlist.contains("live0.m4s"), "{playlist}");
         assert!(hls.join("init.mp4").is_file());
         let _ = std::fs::remove_dir_all(root);
@@ -1791,12 +1910,10 @@ mod tests {
                 audio_stream: Some(1)
             }
         );
-        assert!(
-            pick_streams(
-                r#"{"streams":[{"codec_type":"audio","sample_rate":"44100","channels":2}]}"#
-            )
-            .is_err()
-        );
+        assert!(pick_streams(
+            r#"{"streams":[{"codec_type":"audio","sample_rate":"44100","channels":2}]}"#
+        )
+        .is_err());
     }
 
     #[test]

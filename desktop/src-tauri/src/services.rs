@@ -12,6 +12,7 @@ pub mod ffmpeg;
 pub mod file_system;
 pub mod fonts;
 pub mod frame_socket;
+pub mod frame_source;
 pub mod live_recorder;
 pub mod local_storage;
 pub mod media;

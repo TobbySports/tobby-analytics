@@ -21,7 +21,7 @@ const toHex = (c: ChromaKeyColor) => `#${[c.r, c.g, c.b].map((v) => Math.round(M
         <label><input type="checkbox" [checked]="canvas.showClipDescription()" (change)="canvas.toggleClipDescription()"> Descripción del clip (título, notas y etiquetas)</label>
         <label><input type="checkbox" [checked]="canvas.showCodingEventDescription()" (change)="canvas.toggleCodingEventDescription()"> Nombre del evento codificado</label>
         <label><input type="checkbox" [checked]="canvas.isAllHardwareAccelerationEnabled()" (change)="canvas.setAllHardwareAcceleration($any($event.target).checked)"> Aceleración por hardware (se aplica al abrir otra secuencia)</label>
-        <label><input type="checkbox" [checked]="canvas.isAllDirectGpuRenderingEnabled()" (change)="canvas.setAllDirectGpuRendering($any($event.target).checked)"> Renderizado directo en GPU (se aplica al abrir otra secuencia)</label>
+        <label><input type="checkbox" [checked]="canvas.isAllDirectGpuRenderingEnabled()" (change)="canvas.setAllDirectGpuRendering($any($event.target).checked)"> Renderizado directo en GPU</label>
         <output>Estado: {{ canvas.isAllHardwareAccelerationEnabled() ? 'aceleración activa' : 'aceleración parcial o desactivada' }} · {{ canvas.isAllDirectGpuRenderingEnabled() ? 'GPU directa activa' : 'GPU directa parcial o desactivada' }}</output>
         <label>Distancias
           <select [value]="canvas.distanceUnit()" (change)="canvas.setDistanceUnit($any($event.target).value)">

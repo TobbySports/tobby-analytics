@@ -1,7 +1,7 @@
 // Conversion de videos que el reproductor no puede abrir (codec o contenedor
 // raro) a MP4 H.264/AAC, y miniaturas de un cuadro. Ambas con FFmpeg.
 use super::ffmpeg::{self, seconds};
-use super::media::{probe, verify_video_tail};
+use super::media::{probe, probe_with_codecs, verify_video_tail, SourceCodecs};
 use super::media_process::MediaProcesses;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -9,39 +9,40 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
-/// Argumentos para convertir a algo que se pueda reproducir.
-pub fn build_conversion_args(input: &str, output: &str) -> Vec<String> {
-    [
-        "-i",
-        input,
-        // Primer video y, si hay, primer audio.
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "20",
-        "-pix_fmt",
-        "yuv420p",
-        // Lados pares (yuv420p).
-        "-vf",
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-movflags",
-        "+faststart",
-        "-y",
-        output,
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+/// Argumentos para convertir a algo que se pueda reproducir. Si el video ya es
+/// H.264 4:2:0 de lados pares (y el audio AAC), se copia tal cual y solo cambia el
+/// contenedor: segundos en vez de recodificar todo el partido. Si no, H.264 por
+/// software, achicando a lados pares solo cuando hace falta.
+pub fn build_conversion_args(input: &str, output: &str, codecs: &SourceCodecs) -> Vec<String> {
+    let even_size = codecs.width > 0 && codecs.height > 0 && codecs.width % 2 == 0 && codecs.height % 2 == 0;
+    let copy_video = even_size
+        && codecs.video.as_deref() == Some("h264")
+        && matches!(codecs.pixel_format.as_deref(), Some("yuv420p" | "yuvj420p"));
+    let copy_audio = codecs.audio.as_deref() == Some("aac");
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |list: &[&str]| args.extend(list.iter().map(|s| s.to_string()));
+    if copy_video {
+        // Algunos AVI/TS no traen tiempos completos: se generan al copiar.
+        push(&["-fflags", "+genpts"]);
+    }
+    // Primer video y, si hay, primer audio.
+    push(&["-i", input, "-map", "0:v:0", "-map", "0:a:0?"]);
+    if copy_video {
+        push(&["-c:v", "copy"]);
+    } else {
+        push(&["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]);
+        if !even_size {
+            // Lados pares (yuv420p).
+            push(&["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
+        }
+    }
+    if copy_audio {
+        push(&["-c:a", "copy"]);
+    } else {
+        push(&["-c:a", "aac", "-b:a", "192k"]);
+    }
+    push(&["-movflags", "+faststart", "-y", output]);
+    args
 }
 
 /// Convierte `input` en `output` (MP4). El progreso llega por `media-process`.
@@ -54,10 +55,10 @@ pub async fn convert_video_start(
     processes: State<'_, Arc<MediaProcesses>>,
 ) -> Result<(), String> {
     let source = input.clone();
-    let total_ms = tauri::async_runtime::spawn_blocking(move || {
-        let media = probe(Path::new(&source))?;
+    let (total_ms, codecs) = tauri::async_runtime::spawn_blocking(move || {
+        let (media, codecs) = probe_with_codecs(Path::new(&source))?;
         verify_video_tail(Path::new(&source), &media)?;
-        Ok::<f64, String>(media.duration_ms)
+        Ok::<(f64, SourceCodecs), String>((media.duration_ms, codecs))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -67,7 +68,7 @@ pub async fn convert_video_start(
     processes.spawn(
         app,
         id,
-        build_conversion_args(&input, &output),
+        build_conversion_args(&input, &output, &codecs),
         total_ms,
         PathBuf::from(output),
         false,
@@ -172,12 +173,16 @@ pub fn thumbnail(path: &Path, time_ms: f64, width: u32, dir: &Path) -> Result<Pa
             "-nostdin",
             "-loglevel",
             "error",
+            "-threads",
+            "1",
             "-ss",
             &seconds(time_ms),
             "-i",
         ])
         .arg(path)
         .args([
+            "-an",
+            "-sn",
             "-frames:v",
             "1",
             "-vf",
@@ -203,6 +208,12 @@ pub fn thumbnail(path: &Path, time_ms: f64, width: u32, dir: &Path) -> Result<Pa
     Ok(output)
 }
 
+/// Turnos para generar miniaturas (ver `media_thumbnail`).
+fn thumbnail_slots() -> &'static tokio::sync::Semaphore {
+    static SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| tokio::sync::Semaphore::new(2))
+}
+
 /// Miniatura JPG de un video; devuelve la ruta (en la cache de la app).
 #[tauri::command]
 pub async fn media_thumbnail(
@@ -216,6 +227,12 @@ pub async fn media_thumbnail(
         .app_cache_dir()
         .map_err(|e| e.to_string())?
         .join("thumbnails");
+    // Como mucho dos FFmpeg de miniaturas a la vez: la lista pedía una por
+    // secuencia, todas juntas (decenas de procesos y GB de RAM en un PC de 4 GB).
+    let _turn = thumbnail_slots()
+        .acquire()
+        .await
+        .map_err(|e| e.to_string())?;
     let file = tauri::async_runtime::spawn_blocking(move || {
         thumbnail(Path::new(&path), time_ms, width, &dir)
     })
@@ -282,10 +299,34 @@ mod tests {
 
     #[test]
     fn convierte_a_h264_con_el_primer_audio_si_hay() {
-        let joined = build_conversion_args("in.avi", "out.mp4").join(" ");
+        let joined = build_conversion_args("in.avi", "out.mp4", &SourceCodecs::default()).join(" ");
         assert!(joined.starts_with("-i in.avi -map 0:v:0 -map 0:a:0?"));
         assert!(joined.contains("-c:v libx264"));
         assert!(joined.ends_with("-y out.mp4"));
+    }
+
+    #[test]
+    fn si_ya_es_h264_420_solo_cambia_el_contenedor() {
+        let h264 = SourceCodecs {
+            video: Some("h264".into()),
+            pixel_format: Some("yuv420p".into()),
+            audio: Some("aac".into()),
+            width: 1920,
+            height: 1080,
+        };
+        let joined = build_conversion_args("in.mkv", "out.mp4", &h264).join(" ");
+        assert!(joined.contains("-c:v copy") && joined.contains("-c:a copy"), "{joined}");
+        assert!(!joined.contains("libx264") && !joined.contains("scale="));
+        // Audio que el mp4 del reproductor no lleva: solo el audio se recodifica.
+        let pcm = SourceCodecs { audio: Some("pcm_s16le".into()), ..h264.clone() };
+        let joined = build_conversion_args("in.avi", "out.mp4", &pcm).join(" ");
+        assert!(joined.contains("-c:v copy") && joined.contains("-c:a aac"));
+        // 10 bits o lados impares: se recodifica; el scale solo si hace falta.
+        let ten_bits = SourceCodecs { pixel_format: Some("yuv420p10le".into()), ..h264.clone() };
+        let joined = build_conversion_args("in.mkv", "out.mp4", &ten_bits).join(" ");
+        assert!(joined.contains("libx264") && !joined.contains("scale="));
+        let odd = SourceCodecs { width: 1919, ..h264 };
+        assert!(build_conversion_args("in.mkv", "out.mp4", &odd).join(" ").contains("scale="));
     }
 
     #[test]
@@ -335,17 +376,16 @@ mod tests {
             thumb
         );
         // Pasado el final usa el primer cuadro.
-        assert!(
-            thumbnail(&video, 60_000.0, 80, &dir.join("thumbs"))
-                .unwrap()
-                .is_file()
-        );
+        assert!(thumbnail(&video, 60_000.0, 80, &dir.join("thumbs"))
+            .unwrap()
+            .is_file());
         let converted = dir.join("prueba.mp4");
         let status = ffmpeg::command("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
             .args(build_conversion_args(
                 &video.to_string_lossy(),
                 &converted.to_string_lossy(),
+                &SourceCodecs::default(),
             ))
             .status()
             .unwrap();

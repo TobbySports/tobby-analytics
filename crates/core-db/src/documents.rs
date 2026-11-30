@@ -160,6 +160,14 @@ impl DocumentStore {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        // WAL + synchronous=NORMAL: cada guardado deja de esperar dos escrituras
+        // confirmadas en disco (rollback journal + FULL). Si el disco no admite WAL
+        // (unidad de red), SQLite sigue con el modo anterior sin error. Los cambios
+        // recientes viven en `-wal` hasta el checkpoint (automatico, y al cerrar):
+        // quien copie o renombre la base debe llevar tambien `-wal`/`-shm`
+        // (ver `rename_with_sidecars`).
+        let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;")?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS documents (
                 db_type TEXT NOT NULL,
@@ -318,6 +326,24 @@ fn repair_parent(doc: &mut Value, containers: &HashSet<String>) {
     }
 }
 
+/// Renombra una base SQLite junto con `-wal` y `-shm` (modo WAL): los cambios que
+/// todavía no pasaron por un checkpoint viven en `-wal` y se perderían si solo se
+/// moviera el `.sqlite3`.
+fn rename_with_sidecars(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)?;
+    for sidecar in ["-wal", "-shm"] {
+        let mut source = from.as_os_str().to_owned();
+        source.push(sidecar);
+        let source = PathBuf::from(source);
+        if source.exists() {
+            let mut target = to.as_os_str().to_owned();
+            target.push(sidecar);
+            std::fs::rename(&source, PathBuf::from(target))?;
+        }
+    }
+    Ok(())
+}
+
 /// Primer nombre libre `documents-backup[-N].sqlite3` (Metrica: `${dbName}-backup`, `-1`, `-2`...).
 fn next_backup_path(dir: &Path) -> (PathBuf, String) {
     let mut suffix = String::new();
@@ -390,7 +416,7 @@ pub fn repair_workspace(
         return Ok(None);
     }
     let (backup_path, suffix) = next_backup_path(&dir);
-    std::fs::rename(&db_path, &backup_path)?;
+    rename_with_sidecars(&db_path, &backup_path)?;
 
     let backup = DocumentStore::open_file(&backup_path)?;
     let mut repaired = DocumentStore::open_file(&db_path)?;
@@ -433,6 +459,25 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn la_base_del_proyecto_usa_wal_y_la_reparacion_mueve_sus_archivos() {
+        let folder = temp_dir();
+        let store = DocumentStore::open_workspace(&folder).unwrap();
+        let mode: String = store.conn.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+        drop(store);
+
+        let dir = folder.join(DATABASES_FOLDER);
+        let from = dir.join("a.sqlite3");
+        let to = dir.join("b.sqlite3");
+        std::fs::write(&from, b"x").unwrap();
+        std::fs::write(dir.join("a.sqlite3-wal"), b"w").unwrap();
+        rename_with_sidecars(&from, &to).unwrap();
+        assert!(to.exists() && dir.join("b.sqlite3-wal").exists());
+        assert!(!dir.join("a.sqlite3-wal").exists());
+        std::fs::remove_dir_all(folder).ok();
     }
 
     #[test]

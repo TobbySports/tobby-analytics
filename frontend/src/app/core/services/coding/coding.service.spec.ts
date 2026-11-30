@@ -9,6 +9,7 @@ import { WorkspaceDatabases } from '../database/workspace-databases';
 import { UndoRedoService } from '../undo-redo.service';
 import { CodingElementsService } from './coding-elements.service';
 import { CodingService } from './coding.service';
+import { CodingPadService } from './coding-pad.service';
 import { DuplicateCodingImportError } from './coding-import';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -45,6 +46,48 @@ describe('Codificacion por timeline', () => {
     await TestBed.inject(UndoRedoService).undo();
     expect(origins.at(-1)).toBeNull();
     vi.restoreAllMocks();
+  });
+
+  it('borrar un código compartido con otra secuencia solo lo quita de esta, y también sus vínculos como destino', () => {
+    db.updateMany(D.Timeline, ['timeline-2'], [{}]);
+    service.addCode('Ataque');
+    service.addCode('Defensa');
+    const [ataque, defensa] = service.codes();
+    // «Ataque» también está en otra secuencia, con un evento allí.
+    elements.save('ws', [{ ...ataque, timelineIds: ['timeline-1', 'timeline-2'] }], [], null);
+    service.record(ataque._id, 5000);
+    const otherEvent = { ...service.events()[0], _id: 'coding-event|otra', timelineId: 'timeline-2' };
+    elements.save('ws', [otherEvent], [], null);
+    // Un vínculo absoluto donde «Ataque» es el destino.
+    const link = createCodingLink({ options: { sourceId: { selected: defensa._id }, destinationId: { selected: ataque._id } } }, ref);
+    elements.save('ws', [link], [], null);
+    service.removeCodes([ataque._id]);
+    expect(service.codes().map((c) => c.name)).toEqual(['Defensa']);
+    expect(service.events()).toEqual([]);
+    expect(service.links()).toEqual([]);
+    // En la otra secuencia el código sigue y su evento no queda apuntando a un código inexistente.
+    const kept = db.getById(D.CodingCode, ataque._id)!;
+    expect(kept.timelineIds).toEqual(['timeline-2']);
+    expect(db.getById(D.CodingEvent, 'coding-event|otra')).not.toBeNull();
+  });
+
+  it('el panel de codificación tampoco borra un código compartido, y Convertir no repite el número', () => {
+    const pad = TestBed.inject(CodingPadService);
+    db.updateMany(D.Timeline, ['timeline-2'], [{}]);
+    const a = pad.addCode('A');
+    pad.addCode('B');
+    pad.addCode('C');
+    const shared = service.codes().find((c) => c._id === a)!;
+    elements.save('ws', [{ ...shared, timelineIds: ['timeline-1', 'timeline-2'] }], [], null);
+    pad.remove([a]);
+    expect(service.codes().map((c) => c.name)).toEqual(['B', 'C']);
+    expect(db.getById(D.CodingCode, a)!.timelineIds).toEqual(['timeline-2']);
+    // Convertir una etiqueta en código: el número sale del más alto + 1, no de la cantidad.
+    const tag = pad.addTag('Presión');
+    const converted = pad.convert(tag, D.CodingCode);
+    const orders = service.codes().map((c) => c.order);
+    expect(new Set(orders).size).toBe(orders.length);
+    expect(service.codes().find((c) => c._id === converted)!.order).toBe(Math.max(...orders));
   });
 
   it('edita el intervalo de un evento y lo restaura con deshacer', async () => {

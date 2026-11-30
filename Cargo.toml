@@ -20,3 +20,14 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+
+# Release: LTO "thin" une el código entre crates (tracking-engine, core-db) sin
+# alargar mucho la compilación. No se usa codegen-units = 1: duplicaría el tiempo
+# de cada build de release y la ganancia sería chica.
+[profile.release]
+lto = "thin"
+
+# En debug los bucles numéricos (flujo óptico, apariencia, homografías) corren
+# 10-50 veces más lento: el motor de tracking se compila optimizado igual.
+[profile.dev.package.tracking-engine]
+opt-level = 3

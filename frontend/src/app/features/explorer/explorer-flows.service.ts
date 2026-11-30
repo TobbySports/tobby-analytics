@@ -28,6 +28,12 @@ export class ExplorerFlowsService {
     return true;
   }
 
+  /** Antes de cerrar la app: si la sesión tiene cambios sin guardar, pregunta (guardar,
+   * descartar o no cerrar). Devuelve si se puede cerrar. */
+  confirmExit(): Promise<boolean> {
+    return this._resolveUnsaved();
+  }
+
   async loadSession(sessionId: string): Promise<void> {
     if (sessionId === this._explorer.currentSessionId()) return;
     if (!(await this._resolveUnsaved())) return;

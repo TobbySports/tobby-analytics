@@ -233,6 +233,11 @@ export function mergeRibbons(parts: readonly RibbonData[]): RibbonData {
 
 /** Pasa los datos a una geometria de three.js (reutilizandola si se da). */
 export function toBufferGeometry(data: RibbonData, geometry = new THREE.BufferGeometry()): THREE.BufferGeometry {
+  // Al reemplazar atributos, three.js no borra de la GPU los buffers de los anteriores
+  // (solo libera los que la geometría tiene al hacer `dispose`): cada reconstrucción
+  // (arrastrar un punto, curva animada, cambio de tamaño) dejaba buffers huérfanos.
+  // `dispose` primero libera los actuales; al dibujar se vuelven a subir los nuevos.
+  if (geometry.getAttribute('position')) geometry.dispose();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));

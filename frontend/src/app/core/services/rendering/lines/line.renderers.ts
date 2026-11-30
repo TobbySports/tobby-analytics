@@ -9,6 +9,10 @@ export class LineRenderer extends BaseLineRenderer {
   constructor(context: RenderingContext, rendererId: string, options: LineLikeOptions, type = VideoComponentType.Line, renderingType = RenderingType.Annotation) {
     super(context, rendererId, options, type, renderingType);
   }
+
+  protected override get joinsTracks(): boolean {
+    return true;
+  }
 }
 
 /** Poligono: linea cerrada (punteada por defecto) con relleno. */
@@ -19,6 +23,10 @@ export class PolygonRenderer extends BaseLineRenderer {
 
   protected override get hasArrow(): boolean {
     return false;
+  }
+
+  protected override get joinsTracks(): boolean {
+    return true;
   }
 }
 

@@ -14,6 +14,7 @@ import { createAppPlaybackSettings } from './playback-settings';
 import { PlaybackSyncChannel, TauriPlaybackSyncChannel } from './playback-sync';
 import { PlaybackNavigationSource, PlaybackTimelineBridge } from './playback-timeline-bridge.class';
 import { generateShortcutDescriptors, getPlaybackShortcutScopes } from './playback.utils';
+import { hasLiveAnimationsAnywhere } from './live-animations';
 
 /** Bucle de animacion (en tests se reemplaza por uno manual). */
 export interface AnimationFrameScheduler {
@@ -36,6 +37,9 @@ export const PLAYBACK_ANIMATION_FRAME = new InjectionToken<AnimationFrameSchedul
   providedIn: 'root',
   factory: () => ({ request: (callback) => requestAnimationFrame(callback), cancel: (handle) => cancelAnimationFrame(handle) }),
 });
+
+/** Entre ticks con todo en pausa (ver `_animate`). */
+const IdleTickMs = 100;
 
 export const PLAYBACK_NOW = new InjectionToken<() => number>('PLAYBACK_NOW', { providedIn: 'root', factory: () => () => performance.now() });
 
@@ -81,6 +85,7 @@ export class MetaPlaybackService implements OrganizerPlaybackBridge {
   private _unsetPlaybackShortcuts: (() => void) | null = null;
   private _unsetCrossShortcuts: (() => void) | null = null;
   private _animationHandle = 0;
+  private _idleTimer: ReturnType<typeof setTimeout> | 0 = 0;
   private _isMainWindow = true;
   private _isSetup = false;
   private _isShowcaseWindow = false;
@@ -290,6 +295,11 @@ export class MetaPlaybackService implements OrganizerPlaybackBridge {
 
   private readonly _onAnimationChange = (): void => {
     if (this._playbacks$.value.some((v) => v.isAnimated)) {
+      // Si estaba en ticks lentos (todo en pausa), vuelve a 60 Hz enseguida.
+      if (this._idleTimer) {
+        clearTimeout(this._idleTimer);
+        this._idleTimer = 0;
+      }
       if (!this._animationHandle) {
         this._animationHandle = this._animationFrame.request(this._animate);
       }
@@ -306,11 +316,26 @@ export class MetaPlaybackService implements OrganizerPlaybackBridge {
     }
     // Se pide el siguiente frame recien despues de procesar todos.
     if (this._playbacks$.value.some((v) => v.isAnimated)) {
-      this._animationHandle = this._animationFrame.request(this._animate);
+      // Todo en pausa y sin animaciones «en vivo»: nada cambia entre cuadros, alcanza
+      // con ~10 ticks por segundo (a 60 Hz el navegador se despertaba en cada refresco).
+      // Play, saltos, vivo y buffer despiertan el bucle al instante (_onAnimationChange).
+      const smooth = animated.some((v) => v.needsSmoothTicks) || hasLiveAnimationsAnywhere();
+      if (smooth) {
+        this._animationHandle = this._animationFrame.request(this._animate);
+      } else {
+        this._idleTimer = setTimeout(() => {
+          this._idleTimer = 0;
+          if (!this._animationHandle) this._animationHandle = this._animationFrame.request(this._animate);
+        }, IdleTickMs);
+      }
     }
   };
 
   private _cancelAnimation(): void {
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer);
+      this._idleTimer = 0;
+    }
     if (this._animationHandle) {
       this._animationFrame.cancel(this._animationHandle);
       this._animationHandle = 0;

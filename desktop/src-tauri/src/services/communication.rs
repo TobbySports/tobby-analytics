@@ -34,7 +34,7 @@
 use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
@@ -44,8 +44,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, Semaphore, mpsc, watch};
-use tokio::time::{Duration, Instant, timeout};
+use tokio::sync::{mpsc, watch, Notify, Semaphore};
+use tokio::time::{timeout, Duration, Instant};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{accept_async_with_config, tungstenite::Message};
 
@@ -97,6 +97,9 @@ const FROM_DESKTOP: &[&str] = &[
 ];
 /// Mensajes de un celular que se pasan a la app.
 const FROM_PHONE: &[&str] = &["update-data"];
+/// Mensajes por segundo que un celular puede pasar a la app; el resto se descarta aquí, antes
+/// de cruzar el puente al webview (en un equipo de 4 GB ese cruce es lo caro).
+const MAX_PHONE_MESSAGES_PER_SECOND: u32 = 20;
 
 /// Avisa a la app (evento `local-room` de Tauri).
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
@@ -400,8 +403,27 @@ fn announce(addresses: &[Ipv4Addr], port: u16, message: &[u8]) {
     }
 }
 
-/// Borra las carpetas temporales de «Compartir al móvil» (los MP4 ya no se ofrecen).
-fn cleanup_share_dirs() {
+const SHARE_DIR_PREFIX: &str = "tobby-compartir-";
+
+/// Borra las carpetas temporales de «Compartir al móvil» de los clips que esta sala ofreció.
+/// Las demás (una exportación en curso para compartir) no se tocan.
+fn cleanup_share_dirs(files: &[PathBuf]) {
+    let dirs: HashSet<PathBuf> = files
+        .iter()
+        .filter_map(|file| file.parent().map(Path::to_path_buf))
+        .filter(|dir| {
+            dir.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(SHARE_DIR_PREFIX))
+        })
+        .collect();
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Al arrancar la app no hay ninguna exportación en curso: se borran las carpetas de compartir
+/// que quedaron de sesiones anteriores.
+pub fn cleanup_stale_share_dirs() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
@@ -409,7 +431,7 @@ fn cleanup_share_dirs() {
         if entry
             .file_name()
             .to_string_lossy()
-            .starts_with("tobby-compartir-")
+            .starts_with(SHARE_DIR_PREFIX)
         {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -436,7 +458,9 @@ impl LocalRoom {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let http_port = http.local_addr().map_err(|e| e.to_string())?.port();
         // Resolver el nombre del equipo puede bloquear (un DNS lento): fuera del hilo de la app.
-        let addresses = tokio::task::spawn_blocking(local_ipv4s).await.unwrap_or_default();
+        let addresses = tokio::task::spawn_blocking(local_ipv4s)
+            .await
+            .unwrap_or_default();
         let address = addresses
             .first()
             .map(|ip| ip.to_string())
@@ -545,8 +569,12 @@ impl LocalRoom {
                 "port": port,
             })
             .to_string();
-            let closed = json!({ "type": "tobby-room-closed", "roomId": shared.room_id }).to_string();
-            let sweep = shared.grace.min(ANNOUNCE_EVERY).max(Duration::from_millis(50));
+            let closed =
+                json!({ "type": "tobby-room-closed", "roomId": shared.room_id }).to_string();
+            let sweep = shared
+                .grace
+                .min(ANNOUNCE_EVERY)
+                .max(Duration::from_millis(50));
             tokio::spawn(async move {
                 let mut next_announce = Instant::now();
                 loop {
@@ -570,7 +598,8 @@ impl LocalRoom {
                 .await;
             });
         }
-        self.info()?.ok_or_else(|| "la sala no quedó abierta".into())
+        self.info()?
+            .ok_or_else(|| "la sala no quedó abierta".into())
     }
 
     fn shared(&self) -> Result<Arc<Shared>, String> {
@@ -581,9 +610,11 @@ impl LocalRoom {
             .ok_or_else(|| "no hay una sala local abierta".into())
     }
 
-    pub fn stop(&self) -> Result<(), String> {
+    /// Cierra la sala. Devuelve los archivos que ofrecía, para borrar sus carpetas temporales
+    /// fuera del hilo de la app (`local_room_stop`).
+    pub fn stop(&self) -> Result<Vec<PathBuf>, String> {
         let Some(room) = self.0.lock().map_err(|e| e.to_string())?.take() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let shared = room.shared;
         shared.stop_preview();
@@ -593,8 +624,12 @@ impl LocalRoom {
         }
         // Cada conexión, al ver el cierre, manda `closed` y termina.
         shared.shutdown.send_replace(true);
-        cleanup_share_dirs();
-        Ok(())
+        let files = shared
+            .files
+            .lock()
+            .map(|files| files.values().cloned().collect())
+            .unwrap_or_default();
+        Ok(files)
     }
 
     pub fn info(&self) -> Result<Option<RoomInfo>, String> {
@@ -617,8 +652,16 @@ impl LocalRoom {
 
     /// Manda un mensaje de la app a los celulares: a uno (`to`), a todos menos uno (`except`,
     /// el que originó un cambio, para no devolverle su propio eco) o a todos.
-    pub fn send(&self, message: Value, to: Option<String>, except: Option<String>) -> Result<(), String> {
-        let kind = message.get("type").and_then(Value::as_str).unwrap_or_default();
+    pub fn send(
+        &self,
+        message: Value,
+        to: Option<String>,
+        except: Option<String>,
+    ) -> Result<(), String> {
+        let kind = message
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if !FROM_DESKTOP.contains(&kind) {
             return Err(format!("mensaje no permitido para la sala: '{kind}'"));
         }
@@ -648,16 +691,23 @@ impl LocalRoom {
     /// directamente del grabador (sin pasar los JPEG por la app).
     pub fn live_start(&self, source: Value, source_id: Option<String>) -> Result<(), String> {
         let shared = self.shared()?;
-        let message: Arc<str> = json!({ "type": "live-start", "protocol": PROTOCOL, "source": source })
-            .to_string()
-            .into();
+        let message: Arc<str> =
+            json!({ "type": "live-start", "protocol": PROTOCOL, "source": source })
+                .to_string()
+                .into();
         *shared.live.lock().map_err(|e| e.to_string())? = Some(message.clone());
         shared.broadcast(message, |_| true);
-        shared.stop_preview();
         shared.frames.send_replace(None);
+        // Se para el hilo anterior y se anota el nuevo bajo el mismo candado: con dos llamadas
+        // seguidas, una no puede pisar la marca de la otra y dejar un hilo sin forma de pararlo.
+        let mut slot = shared.preview_stop.lock().map_err(|e| e.to_string())?;
+        if let Some(previous) = slot.take() {
+            previous.store(true, Ordering::SeqCst);
+        }
         if let Some(id) = source_id {
             let stop = Arc::new(AtomicBool::new(false));
-            *shared.preview_stop.lock().map_err(|e| e.to_string())? = Some(stop.clone());
+            *slot = Some(stop.clone());
+            drop(slot);
             let shared = shared.clone();
             std::thread::spawn(move || {
                 let mut seen = 0_u64;
@@ -667,7 +717,8 @@ impl LocalRoom {
                         Ok(reply) => {
                             failures = 0;
                             if reply.len() > 8 {
-                                seen = u64::from_le_bytes(reply[..8].try_into().unwrap_or_default());
+                                seen =
+                                    u64::from_le_bytes(reply[..8].try_into().unwrap_or_default());
                                 let _ = publish_frame(&shared, &reply[8..]);
                             }
                         }
@@ -693,12 +744,24 @@ impl LocalRoom {
         publish_frame(&shared, frame)
     }
 
+    /// Deja de compartir Live: la vista previa y también el video de la captura. Antes el video
+    /// seguía ofrecido (y su ficha seguía valiendo) hasta terminar la grabación, aunque el
+    /// usuario hubiera apagado «Compartir Live».
     pub fn live_stop(&self) -> Result<(), String> {
         let shared = self.shared()?;
         shared.stop_preview();
         shared.frames.send_replace(None);
         *shared.live.lock().map_err(|e| e.to_string())? = None;
         shared.broadcast(r#"{"type":"live-stop"}"#.into(), |_| true);
+        let video = shared.video.lock().map_err(|e| e.to_string())?.take();
+        if let Some(video) = video {
+            shared.broadcast(
+                json!({ "type": "stop-video-streaming", "timelineId": video.timeline_id })
+                    .to_string()
+                    .into(),
+                |_| true,
+            );
+        }
         Ok(())
     }
 
@@ -785,7 +848,8 @@ impl LocalRoom {
             }
         }
         let record_id = random_hex(8);
-        let message = json!({ "type": "shared-clips", "recordId": record_id, "clips": clips }).to_string();
+        let message =
+            json!({ "type": "shared-clips", "recordId": record_id, "clips": clips }).to_string();
         if message.len() > 256 * 1024 {
             return Err("la lista de clips supera 256 kB".into());
         }
@@ -810,6 +874,14 @@ impl LocalRoom {
 
     /// Olvida los celulares de confianza: tendrán que volver a escribir el código.
     pub fn forget_devices(path: Option<&Path>, room: Option<&Self>) -> Result<(), String> {
+        let shared = room.and_then(|room| room.shared().ok());
+        // El candado de la lista de confianza se toma antes de borrar el archivo y se suelta
+        // después de vaciarla: un emparejamiento a la vez ya no puede volver a escribir las
+        // fichas viejas entre las dos cosas (al reiniciar, los olvidados entraban solos).
+        let mut trusted = match shared.as_ref() {
+            Some(shared) => Some(shared.trusted.lock().map_err(|e| e.to_string())?),
+            None => None,
+        };
         if let Some(path) = path {
             match std::fs::remove_file(path) {
                 Ok(()) => {}
@@ -817,10 +889,11 @@ impl LocalRoom {
                 Err(error) => return Err(format!("no se pudo olvidar los celulares: {error}")),
             }
         }
-        if let Some(shared) = room.and_then(|room| room.shared().ok()) {
-            if let Ok(mut trusted) = shared.trusted.lock() {
-                trusted.clear();
-            }
+        if let Some(trusted) = trusted.as_mut() {
+            trusted.clear();
+        }
+        drop(trusted);
+        if let Some(shared) = shared {
             // Los conectados se cortan: para volver a entrar tendrán que escribir el código.
             if let Ok(devices) = shared.devices.lock() {
                 for conn in devices.values().filter_map(|device| device.conn.as_ref()) {
@@ -893,12 +966,17 @@ fn open_transfer(shared: &Shared, request: &Value) -> Result<(Transfer, String),
     if file.seek(SeekFrom::Start(offset)).is_err() {
         return Err(error);
     }
-    let start = json!({ "type": "file-start", "fileId": id, "offset": offset, "size": size }).to_string();
+    let start =
+        json!({ "type": "file-start", "fileId": id, "offset": offset, "size": size }).to_string();
     Ok((Transfer { id, file }, start))
 }
 
 enum Pairing {
-    Accepted { device_id: String, name: String, token: String },
+    Accepted {
+        device_id: String,
+        name: String,
+        token: String,
+    },
     Denied(&'static str),
 }
 
@@ -921,20 +999,38 @@ fn pair(shared: &Shared, request: &Value) -> Pairing {
     if let Some(token) = token.filter(|token| !token.is_empty()) {
         if let Some(known) = trusted.get(&device_id) {
             if same_secret(&known.token, token) {
-                return Pairing::Accepted { device_id, name, token: known.token.clone() };
+                return Pairing::Accepted {
+                    device_id,
+                    name,
+                    token: known.token.clone(),
+                };
             }
         }
     }
     if let Some(code) = code {
         if same_secret(&shared.code, &code.trim().to_uppercase()) {
             if anonymous {
-                return Pairing::Accepted { device_id, name, token: String::new() };
+                return Pairing::Accepted {
+                    device_id,
+                    name,
+                    token: String::new(),
+                };
             }
             let token = random_hex(16);
-            trusted.insert(device_id.clone(), TrustedDevice { name: name.clone(), token: token.clone() });
+            trusted.insert(
+                device_id.clone(),
+                TrustedDevice {
+                    name: name.clone(),
+                    token: token.clone(),
+                },
+            );
             drop(trusted);
             shared.save_trusted();
-            return Pairing::Accepted { device_id, name, token };
+            return Pairing::Accepted {
+                device_id,
+                name,
+                token,
+            };
         }
     }
     Pairing::Denied("código incorrecto")
@@ -945,7 +1041,10 @@ async fn send_within<S>(writer: &mut S, message: Message) -> bool
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    matches!(timeout(SEND_TIMEOUT, writer.send(message)).await, Ok(Ok(())))
+    matches!(
+        timeout(SEND_TIMEOUT, writer.send(message)).await,
+        Ok(Ok(()))
+    )
 }
 
 /// Un intento de emparejar en curso; al soltarse, deja lugar a otro de la misma dirección.
@@ -962,7 +1061,10 @@ impl UnpairedGuard {
             return None;
         }
         *count += 1;
-        Some(Self { shared: shared.clone(), ip })
+        Some(Self {
+            shared: shared.clone(),
+            ip,
+        })
     }
 }
 
@@ -979,14 +1081,23 @@ impl Drop for UnpairedGuard {
     }
 }
 
-async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, config: WebSocketConfig) {
+async fn serve_client(
+    shared: Arc<Shared>,
+    stream: TcpStream,
+    peer: IpAddr,
+    config: WebSocketConfig,
+) {
     if shared.blocked(peer) {
         return;
     }
     let Some(attempt) = UnpairedGuard::new(&shared, peer) else {
         return;
     };
-    let Ok(Ok(socket)) = timeout(Duration::from_secs(5), accept_async_with_config(stream, Some(config))).await
+    let Ok(Ok(socket)) = timeout(
+        Duration::from_secs(5),
+        accept_async_with_config(stream, Some(config)),
+    )
+    .await
     else {
         return;
     };
@@ -1003,10 +1114,18 @@ async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, conf
     let paired = pair(&shared, &request);
     drop(attempt);
     let (device_id, name, token) = match paired {
-        Pairing::Accepted { device_id, name, token } => (device_id, name, token),
+        Pairing::Accepted {
+            device_id,
+            name,
+            token,
+        } => (device_id, name, token),
         Pairing::Denied(reason) => {
             shared.fail(peer);
-            let _ = send_within(&mut writer, Message::Text(json!({ "type": "denied", "reason": reason }).to_string())).await;
+            let _ = send_within(
+                &mut writer,
+                Message::Text(json!({ "type": "denied", "reason": reason }).to_string()),
+            )
+            .await;
             return;
         }
     };
@@ -1023,7 +1142,9 @@ async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, conf
     })
     .to_string();
     let state = {
-        let Ok(mut devices) = shared.devices.lock() else { return };
+        let Ok(mut devices) = shared.devices.lock() else {
+            return;
+        };
         let previous = devices.remove(&device_id);
         // Un dispositivo, una conexión: la anterior se cierra sin avisar «desconectado».
         if let Some(conn) = previous.as_ref().and_then(|device| device.conn.as_ref()) {
@@ -1036,11 +1157,21 @@ async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, conf
         if let Some(live) = shared.live.lock().ok().and_then(|live| live.clone()) {
             pending.push(live);
         }
-        if let Some(video) = shared.video.lock().ok().and_then(|v| v.as_ref().map(|v| v.message.clone())) {
+        if let Some(video) = shared
+            .video
+            .lock()
+            .ok()
+            .and_then(|v| v.as_ref().map(|v| v.message.clone()))
+        {
             pending.push(video);
         }
         if let Ok(shares) = shared.shares.lock() {
-            pending.extend(shares.iter().filter(|(id, _)| !acked.contains(id)).map(|(_, m)| m.clone()));
+            pending.extend(
+                shares
+                    .iter()
+                    .filter(|(id, _)| !acked.contains(id))
+                    .map(|(_, m)| m.clone()),
+            );
         }
         for message in pending {
             let _ = tx.try_send(message);
@@ -1049,13 +1180,21 @@ async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, conf
             device_id.clone(),
             Device {
                 name: name.clone(),
-                conn: Some(Conn { id: conn_id, tx, close: close.clone() }),
+                conn: Some(Conn {
+                    id: conn_id,
+                    tx,
+                    close: close.clone(),
+                }),
                 disconnected_at: None,
                 lost: false,
                 acked,
             },
         );
-        if returning { "reconnected" } else { "connected" }
+        if returning {
+            "reconnected"
+        } else {
+            "connected"
+        }
     };
     if !send_within(&mut writer, Message::Text(ready)).await {
         disconnect(&shared, &device_id, conn_id);
@@ -1071,8 +1210,11 @@ async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, conf
     }
     let mut transfer: Option<Transfer> = None;
     let mut buffer = vec![0_u8; FILE_CHUNK_BYTES];
-    let mut heartbeat = tokio::time::interval_at(Instant::now() + shared.heartbeat, shared.heartbeat);
+    let mut heartbeat =
+        tokio::time::interval_at(Instant::now() + shared.heartbeat, shared.heartbeat);
     let mut last_heard = Instant::now();
+    let mut phone_window = Instant::now();
+    let mut phone_messages = 0_u32;
     loop {
         tokio::select! {
             biased;
@@ -1099,7 +1241,11 @@ async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, conf
                             Err(error) => { if !send_within(&mut writer, Message::Text(error)).await { break; } }
                         },
                         "clips-received" => {
-                            if let Some(record) = request.get("recordId").and_then(Value::as_str) {
+                            // Solo envíos que existen: un id cualquiera haría crecer la lista sin tope.
+                            let record = request.get("recordId").and_then(Value::as_str).filter(|record| {
+                                shared.shares.lock().is_ok_and(|shares| shares.iter().any(|(id, _)| id == record))
+                            });
+                            if let Some(record) = record {
                                 if let Ok(mut devices) = shared.devices.lock() {
                                     if let Some(device) = devices.get_mut(&device_id) {
                                         device.acked.insert(record.to_string());
@@ -1108,7 +1254,14 @@ async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, conf
                             }
                         }
                         kind if FROM_PHONE.contains(&kind) => {
-                            shared.emit(json!({ "kind": "message", "deviceId": device_id, "message": request }));
+                            if phone_window.elapsed() >= Duration::from_secs(1) {
+                                phone_window = Instant::now();
+                                phone_messages = 0;
+                            }
+                            phone_messages += 1;
+                            if phone_messages <= MAX_PHONE_MESSAGES_PER_SECOND {
+                                shared.emit(json!({ "kind": "message", "deviceId": device_id, "message": request }));
+                            }
                         }
                         _ => {}
                     }
@@ -1160,8 +1313,12 @@ async fn serve_client(shared: Arc<Shared>, stream: TcpStream, peer: IpAddr, conf
 /// La conexión terminó. Si no la reemplazó otra del mismo celular, queda esperando que vuelva.
 fn disconnect(shared: &Shared, device_id: &str, conn_id: u64) {
     let name = {
-        let Ok(mut devices) = shared.devices.lock() else { return };
-        let Some(device) = devices.get_mut(device_id) else { return };
+        let Ok(mut devices) = shared.devices.lock() else {
+            return;
+        };
+        let Some(device) = devices.get_mut(device_id) else {
+            return;
+        };
         if device.conn.as_ref().map(|conn| conn.id) != Some(conn_id) {
             return;
         }
@@ -1172,7 +1329,9 @@ fn disconnect(shared: &Shared, device_id: &str, conn_id: u64) {
     if *shared.shutdown.borrow() {
         return;
     }
-    shared.emit(json!({ "kind": "device", "state": "disconnected", "deviceId": device_id, "name": name }));
+    shared.emit(
+        json!({ "kind": "device", "state": "disconnected", "deviceId": device_id, "name": name }),
+    );
 }
 
 /// Nombre de archivo HLS permitido: la lista, el inicio y los segmentos numerados.
@@ -1200,12 +1359,20 @@ async fn serve_http(shared: Arc<Shared>, mut stream: TcpStream) {
         }
         Some(())
     };
-    if timeout(Duration::from_secs(10), read_head).await.ok().flatten().is_none() {
+    if timeout(Duration::from_secs(10), read_head)
+        .await
+        .ok()
+        .flatten()
+        .is_none()
+    {
         return;
     }
     let text = String::from_utf8_lossy(&head);
     let mut parts = text.lines().next().unwrap_or_default().split(' ');
-    let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    let (method, target) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
     let found = (method == "GET" || method == "HEAD")
         .then(|| {
             let mut segments = target.split('?').next()?.strip_prefix("/live/")?.split('/');
@@ -1214,7 +1381,9 @@ async fn serve_http(shared: Arc<Shared>, mut stream: TcpStream) {
                 return None;
             }
             let video = shared.video.lock().ok()?;
-            let video = video.as_ref().filter(|video| same_secret(&video.token, token))?;
+            let video = video
+                .as_ref()
+                .filter(|video| same_secret(&video.token, token))?;
             Some((video.dir.join(file), file.to_string()))
         })
         .flatten()
@@ -1238,7 +1407,9 @@ async fn serve_http(shared: Arc<Shared>, mut stream: TcpStream) {
             }
             response
         }
-        None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        None => {
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        }
     };
     let _ = timeout(SEND_TIMEOUT, stream.write_all(&response)).await;
     let _ = timeout(SEND_TIMEOUT, stream.shutdown()).await;
@@ -1252,7 +1423,10 @@ fn trusted_path(app: &tauri::AppHandle) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn local_room_start(app: tauri::AppHandle, room: State<'_, Arc<LocalRoom>>) -> Result<RoomInfo, String> {
+pub async fn local_room_start(
+    app: tauri::AppHandle,
+    room: State<'_, Arc<LocalRoom>>,
+) -> Result<RoomInfo, String> {
     let emitter = app.clone();
     room.start(RoomOptions {
         emit: Arc::new(move |value| {
@@ -1268,8 +1442,11 @@ pub async fn local_room_start(app: tauri::AppHandle, room: State<'_, Arc<LocalRo
 }
 
 #[tauri::command]
-pub fn local_room_stop(room: State<'_, Arc<LocalRoom>>) -> Result<(), String> {
-    room.stop()
+pub async fn local_room_stop(room: State<'_, Arc<LocalRoom>>) -> Result<(), String> {
+    let files = room.stop()?;
+    // Borrar varios MP4 puede tardar: no en el hilo de la app.
+    let _ = tokio::task::spawn_blocking(move || cleanup_share_dirs(&files)).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1316,7 +1493,10 @@ pub async fn local_room_video_start(
 }
 
 #[tauri::command]
-pub async fn local_room_video_stop(timeline_id: String, room: State<'_, Arc<LocalRoom>>) -> Result<(), String> {
+pub async fn local_room_video_stop(
+    timeline_id: String,
+    room: State<'_, Arc<LocalRoom>>,
+) -> Result<(), String> {
     room.video_stop(&timeline_id)
 }
 
@@ -1330,7 +1510,10 @@ pub async fn local_room_share(
 }
 
 #[tauri::command]
-pub async fn local_room_forget_devices(app: tauri::AppHandle, room: State<'_, Arc<LocalRoom>>) -> Result<(), String> {
+pub async fn local_room_forget_devices(
+    app: tauri::AppHandle,
+    room: State<'_, Arc<LocalRoom>>,
+) -> Result<(), String> {
     LocalRoom::forget_devices(trusted_path(&app).as_deref(), Some(room.inner().as_ref()))
 }
 

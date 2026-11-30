@@ -370,6 +370,7 @@ export interface Shape3dOptions extends AnnotationBaseRendererOptions {
   color: ColorField;
   type: SelectedField;
   size: { x: ValueField; y: ValueField; z: ValueField };
+  fieldPosition?: { x: number; y: number } | null;
 }
 
 /** Forma con volumen (cubo; tambien esfera y cilindro) del tamano pedido. */
@@ -402,6 +403,18 @@ export class Shape3dRenderer extends BaseObjectRenderer<Shape3dOptions> {
     this._material.color.set(cssToThreeColor(this.options.color.color));
     this._material.opacity = cssAlpha(this.options.color.color) * this.opacity;
     this.markRenderAsDirty();
+  }
+
+  protected override onUpdate(): void {
+    const field = this.options.fieldPosition;
+    if (field && this.context.getFieldCalibration?.()) {
+      // La posición representa el punto de apoyo sobre el césped, no el centro
+      // del volumen. Así ninguna mitad del cubo/esfera/cilindro queda enterrada.
+      this.rootGroupObject.position.set(field.x, field.y, this.options.position.z.value + this.options.size.z.value / 2);
+    } else {
+      const position = this.options.position;
+      this.rootGroupObject.position.set(position.x.value, position.y.value, position.z.value);
+    }
   }
 
   protected override onOpacity(): void {

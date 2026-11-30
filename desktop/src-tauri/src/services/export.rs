@@ -72,6 +72,11 @@ pub struct ExportVideoRequest {
     /// Los cuadros los dibuja el frontend.
     #[serde(default)]
     pub frames: bool,
+    /// Formato de esos cuadros: `rgba` (filas de abajo hacia arriba, como `readPixels`)
+    /// o `yuv420p` (planos I420 BT.709 de rango limitado, filas de arriba hacia abajo,
+    /// convertidos en la GPU: 2,7 veces menos bytes y FFmpeg no convierte colores).
+    #[serde(default)]
+    pub frame_format: String,
 }
 
 fn default_audio_sample_rate() -> u32 {
@@ -82,7 +87,34 @@ impl ExportVideoRequest {
     pub fn total_ms(&self) -> f64 {
         self.segments.iter().map(ExportSegment::output_ms).sum()
     }
+
+    /// Los cuadros del frontend llegan ya en YUV 4:2:0.
+    pub fn yuv_frames(&self) -> bool {
+        self.frame_format == "yuv420p"
+    }
+
+    /// Bytes de cada cuadro que manda el frontend.
+    pub fn frame_bytes(&self) -> usize {
+        let pixels = even(self.width) as usize * even(self.height) as usize;
+        if self.yuv_frames() {
+            pixels * 3 / 2
+        } else {
+            pixels * 4
+        }
+    }
 }
+
+/// Etiquetas de color de los cuadros YUV de la GPU (BT.709, rango limitado).
+const BT709: [&str; 8] = [
+    "-color_range",
+    "tv",
+    "-colorspace",
+    "bt709",
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+];
 
 /// Tamanos pares (los codecs con yuv420p lo exigen).
 fn even(value: u32) -> u32 {
@@ -100,7 +132,11 @@ fn crf(codec: &str, quality: &str) -> u32 {
         _ => 21,
     };
     // HEVC rinde lo mismo con unos 5 puntos mas.
-    if codec == "hevc" { h264 + 5 } else { h264 }
+    if codec == "hevc" {
+        h264 + 5
+    } else {
+        h264
+    }
 }
 
 /// Argumentos de FFmpeg para un export (sin los de progreso).
@@ -134,13 +170,20 @@ fn build_export_args_with_encoder(
         |args: &mut Vec<String>, list: &[&str]| args.extend(list.iter().map(|s| s.to_string()));
     let offset = usize::from(request.frames);
     if request.frames {
+        if request.yuv_frames() {
+            push(&mut args, &BT709);
+        }
         push(
             &mut args,
             &[
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
-                "rgba",
+                if request.yuv_frames() {
+                    "yuv420p"
+                } else {
+                    "rgba"
+                },
                 "-s",
                 &format!("{width}x{height}"),
                 "-framerate",
@@ -206,8 +249,13 @@ fn build_export_args_with_encoder(
     }
     let audio = u8::from(request.audio);
     if request.frames {
-        // readPixels entrega las filas de abajo hacia arriba.
-        filters.push(format!("[0:v]vflip,format={pixel_format}[vout]"));
+        if request.yuv_frames() {
+            // Ya viene en 4:2:0 y derecho: a lo sumo se reordena a NV12 para el hardware.
+            filters.push(format!("[0:v]format={pixel_format}[vout]"));
+        } else {
+            // readPixels entrega las filas de abajo hacia arriba.
+            filters.push(format!("[0:v]vflip,format={pixel_format}[vout]"));
+        }
         if request.audio {
             filters.push(format!("{concat_inputs}concat=n={n}:v=0:a=1[aout]"));
         }
@@ -228,6 +276,10 @@ fn build_export_args_with_encoder(
         );
     }
     push(&mut args, &["-c:v", encoder]);
+    if request.frames && request.yuv_frames() {
+        // El archivo dice cómo leer los colores (sin esto, cada reproductor adivina).
+        push(&mut args, &BT709);
+    }
     if hardware {
         push(&mut args, &["-pix_fmt", pixel_format]);
     } else {
@@ -332,7 +384,7 @@ pub async fn export_video_start(
     if !request.frames {
         return Ok(None);
     }
-    let frame_bytes = even(request.width) as usize * even(request.height) as usize * 4;
+    let frame_bytes = request.frame_bytes();
     match frame_socket::open(processes.clone(), request.id.clone(), frame_bytes).await {
         Ok(socket) => Ok(Some(socket)),
         Err(error) => {
@@ -411,6 +463,7 @@ mod tests {
             audio,
             audio_sample_rate: 48_000,
             frames,
+            frame_format: String::new(),
         }
     }
 
@@ -434,12 +487,24 @@ mod tests {
     fn con_dibujos_lee_los_cuadros_de_la_entrada() {
         let args = build_export_args(&request(true, false)).unwrap();
         let joined = args.join(" ");
-        assert!(
-            joined.starts_with("-f rawvideo -pix_fmt rgba -s 1280x720 -framerate 25 -i pipe:0")
-        );
+        assert!(joined.starts_with("-f rawvideo -pix_fmt rgba -s 1280x720 -framerate 25 -i pipe:0"));
         assert!(joined.contains("[0:v]vflip,format=yuv420p[vout]"));
         assert!(!joined.contains("concat"));
         assert!(!joined.contains("-c:a"));
+    }
+
+    #[test]
+    fn con_dibujos_en_yuv_no_convierte_ni_da_vuelta() {
+        let mut r = request(true, false);
+        r.frame_format = "yuv420p".into();
+        let joined = build_export_args(&r).unwrap().join(" ");
+        assert!(joined.starts_with("-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -f rawvideo -pix_fmt yuv420p -s 1280x720"));
+        assert!(joined.contains("[0:v]format=yuv420p[vout]"));
+        assert!(!joined.contains("vflip"));
+        assert!(joined.contains("-c:v libx264 -color_range tv -colorspace bt709"));
+        assert_eq!(r.frame_bytes(), 1280 * 720 * 3 / 2);
+        r.frame_format = "rgba".into();
+        assert_eq!(r.frame_bytes(), 1280 * 720 * 4);
     }
 
     #[test]
@@ -572,6 +637,7 @@ mod tests {
             audio: true,
             audio_sample_rate: 48_000,
             frames,
+            frame_format: String::new(),
         };
         // Solo video.
         let request = base("solo.mp4", false);
@@ -625,6 +691,29 @@ mod tests {
         assert!(
             (out.duration_ms - 2000.0).abs() < 150.0,
             "duracion {}",
+            out.duration_ms
+        );
+        // Los mismos cuadros ya en YUV 4:2:0 (como los convierte la GPU).
+        let mut request = base("dibujos_yuv.mp4", true);
+        request.frame_format = "yuv420p".into();
+        let mut child = ffmpeg::command("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error"])
+            .args(build_export_args(&request).unwrap())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let frame = vec![128u8; request.frame_bytes()];
+        let mut stdin = child.stdin.take().unwrap();
+        for _ in 0..50 {
+            stdin.write_all(&frame).unwrap();
+        }
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+        let out = probe(std::path::Path::new(&request.output_path)).unwrap();
+        assert_eq!((out.width, out.height), (320, 180));
+        assert!(
+            (out.duration_ms - 2000.0).abs() < 150.0,
+            "duracion yuv {}",
             out.duration_ms
         );
         std::fs::remove_dir_all(dir).ok();

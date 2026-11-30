@@ -108,6 +108,7 @@ export class RenderEngine {
   private readonly _camera2dUpdated$ = new Subject<void>();
   private readonly _camera2d = new THREE.OrthographicCamera(0, 16 / 9, 0, 1, 0, 10);
   private readonly _camera3d = new THREE.PerspectiveCamera(54.0, 16 / 9, 0.01, 100.0);
+  private _calibratedCamera3d: THREE.Camera | null = null;
   private readonly _camera: Camera2dState = {
     center: { x: 0, y: 0 },
     zoom: 1.0,
@@ -218,6 +219,35 @@ export class RenderEngine {
   }
   getCamera3d(): THREE.PerspectiveCamera {
     return this._camera3d;
+  }
+  /** Cámara activa de las escenas 3D sobre video; los radares externos conservan la propia. */
+  getActiveCamera3d(): THREE.Camera {
+    return this._calibratedCamera3d ?? this._camera3d;
+  }
+  /**
+   * Punto del césped (plano z = 0 del mundo 3D, en unidades de cancha: largo = 1)
+   * que se ve en ese punto del lienzo 2D, con la cámara 3D activa (la calibrada si
+   * hay). `null` si el rayo no llega al césped (ej. se apunta al cielo).
+   */
+  groundPointAtCanvas(x: number, y: number): Point2 | null {
+    const camera2d = this._camera2d;
+    camera2d.updateMatrixWorld();
+    const ndc = new THREE.Vector3(x, y, 0).project(camera2d);
+    const camera = this.getActiveCamera3d();
+    camera.updateMatrixWorld();
+    const near = new THREE.Vector3(ndc.x, ndc.y, -1).unproject(camera);
+    const far = new THREE.Vector3(ndc.x, ndc.y, 1).unproject(camera);
+    const dz = far.z - near.z;
+    if (![near.x, near.y, near.z, far.x, far.y, far.z].every(Number.isFinite) || Math.abs(dz) < 1e-12) return null;
+    const t = -near.z / dz;
+    if (!(t >= 0)) return null;
+    return { x: near.x + t * (far.x - near.x), y: near.y + t * (far.y - near.y) };
+  }
+  setCalibratedCamera3d(camera: THREE.Camera | null): void {
+    // La misma cámara (o seguir sin cámara) no cambia nada en pantalla.
+    if (camera === this._calibratedCamera3d) return;
+    this._calibratedCamera3d = camera;
+    this.markRenderAsDirty();
   }
   getWidth(): number {
     return this._viewport ? this._viewport.z : this._width;
@@ -858,7 +888,7 @@ export class RenderEngine {
     for (const scene of this._scenes) {
       gpu.clearDepth();
       const data = scene.userData as SceneUserData;
-      const camera = data.camera ?? (data.is3d ? this._camera3d : this._camera2d);
+      const camera = data.camera ?? (data.is3d ? this.getActiveCamera3d() : this._camera2d);
       if (!camera.visible) {
         continue;
       }

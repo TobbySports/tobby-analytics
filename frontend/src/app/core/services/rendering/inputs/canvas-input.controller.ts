@@ -176,7 +176,7 @@ export class CanvasInputController {
       const sceneData = scene.userData as SceneUserData;
       const camera =
         sceneData.camera ??
-        (sceneData.is3d ? this.engine.getCamera3d() : this.engine.getCamera2d());
+        (sceneData.is3d ? this.engine.getActiveCamera3d() : this.engine.getCamera2d());
       if (!camera.visible) continue;
       camera.updateMatrixWorld();
       object.updateWorldMatrix(true, false);
@@ -281,7 +281,9 @@ export class CanvasInputController {
     if (!gesture || event.pointerId !== gesture.id) return;
     if (!gesture.pan || (gesture.leftPan && !gesture.dragging)) {
       if (gesture.dragging) this.emit('dragend', event, gesture.hit);
-      else {
+      else if (this.clickInterceptor?.(event.clientX, event.clientY)) {
+        // Lo atendió otro (ej. elegir un jugador): sin cambiar la selección.
+      } else {
         const hit = this.pick(event.clientX, event.clientY);
         if (hit?.rendererId === gesture.hit?.rendererId) {
           this.select(hit, event);
@@ -384,6 +386,9 @@ export class CanvasInputController {
    * (`inner`: la propia pieza, sin subir a su grupo). Sin esto, el de más arriba.
    */
   selectionTarget: ((rendererId: string, inner: boolean) => string | null) | null = null;
+
+  /** Si devuelve `true`, el clic ya se atendió y no cambia la selección ni se emite. */
+  clickInterceptor: ((clientX: number, clientY: number) => boolean) | null = null;
 
   /**
    * Como la referencia: Mayús agrega o quita de la selección; Ctrl/Cmd (o tocar

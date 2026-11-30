@@ -48,6 +48,11 @@ function normalizeState(state: ExplorerSessionState): string {
  * referencia): proyectos cargados aparte del organizador, qué secuencias de
  * codificación entran, la consulta, los resultados y las sesiones guardadas.
  */
+/** Ruta de proyecto comparable: barras iguales y sin distinguir mayúsculas (Windows). */
+export function normalizeWorkspacePath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
 @Injectable({ providedIn: 'root' })
 export class ExplorerService {
   private readonly _databases = inject(DatabaseService);
@@ -152,8 +157,26 @@ export class ExplorerService {
 
   /** Carga un proyecto (aparte del organizador). Con `selectAll`, entran todas sus secuencias. */
   async openWorkspace(path: string, selectAll = true): Promise<LoadedExplorerWorkspace | null> {
-    const existing = this.loadedWorkspaces().find((w) => w.path === path);
+    // Rutas con `\` y `/`, o con otras mayúsculas (Windows), son el mismo proyecto.
+    const key = normalizeWorkspacePath(path);
+    const existing = this.loadedWorkspaces().find((w) => normalizeWorkspacePath(w.path) === key);
     if (existing) return existing;
+    // Un doble clic no abre el proyecto dos veces: la segunda llamada espera a la primera (si no,
+    // una de las dos fichas de la base nunca se soltaba y el proyecto quedaba bloqueado).
+    const pending = this._openingByPath.get(key);
+    if (pending) return pending;
+    const opening = this._openWorkspace(path, selectAll);
+    this._openingByPath.set(key, opening);
+    try {
+      return await opening;
+    } finally {
+      this._openingByPath.delete(key);
+    }
+  }
+
+  private readonly _openingByPath = new Map<string, Promise<LoadedExplorerWorkspace | null>>();
+
+  private async _openWorkspace(path: string, selectAll: boolean): Promise<LoadedExplorerWorkspace | null> {
     const name = path.replace(/\\/g, '/').split('/').pop()?.replace(/\.tobbyworkspace$/i, '') ?? path;
     this.opening.update((set) => new Set([...set, name]));
     try {

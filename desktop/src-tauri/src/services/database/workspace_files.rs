@@ -117,10 +117,12 @@ mod tests {
         assert_eq!(values.lock().unwrap().last().copied(), Some(1.0));
 
         let (channel, _) = progress_channel();
-        assert!(
-            restore_workspace_repair_backup(folder.to_string_lossy().into(), "".into(), channel)
-                .unwrap()
-        );
+        assert!(restore_workspace_repair_backup(
+            folder.to_string_lossy().into(),
+            "".into(),
+            channel
+        )
+        .unwrap());
         let store = DocumentStore::open_workspace(&folder).unwrap();
         // Restaurar trae el documento tal como estaba (sin reparar el padre).
         assert_eq!(

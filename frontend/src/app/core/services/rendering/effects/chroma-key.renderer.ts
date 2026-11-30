@@ -137,9 +137,18 @@ export class ChromaKeyRenderer extends BaseObjectRenderer<AnnotationBaseRenderer
   private _maskWidth = 512;
   private _maskHeight = 512;
   private _maskDirty = true;
+  /** Versión de la textura del video con la que se calculó la máscara. */
+  private _maskTextureVersion = -1;
   private readonly _renderMask = () => {
-    if (!this._maskDirty || !this.frameMesh.visible || !this._maskUniforms.frame.value) return;
+    const texture = this._maskUniforms.frame.value as THREE.Texture | null;
+    if (!texture || !this.frameMesh.visible) return;
+    // Un cuadro nuevo del video también obliga a recalcular la máscara. Antes solo contaba el
+    // cambio de tiempo: al saltar con el video en pausa, la máscara se calculaba con el cuadro
+    // viejo (el nuevo llega después, con `seeked`) y el recorte mostraba la silueta anterior.
+    if (texture.version !== this._maskTextureVersion) this._maskDirty = true;
+    if (!this._maskDirty) return;
     this._maskDirty = false;
+    this._maskTextureVersion = texture.version;
     this.renderEngine.renderToTarget(this._maskTarget, this._maskScene, this._maskCamera);
   };
 

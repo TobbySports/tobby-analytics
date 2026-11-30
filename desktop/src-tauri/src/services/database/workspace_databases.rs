@@ -2,7 +2,7 @@
 // `workspace-databases.ts` (PouchDB). El cache en memoria, los indices y el
 // merge con el documento por defecto siguen en TS; aca se abre/cierra la base
 // de cada workspace y se leen/escriben los documentos JSON.
-use crate::state::{AppState, err};
+use crate::state::{err, AppState};
 use core_db::documents::{DatabaseType, DocumentStore};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -55,7 +55,8 @@ fn with_store<T>(
 }
 
 /// Metrica: `WorkspaceDatabases.open`. Abrir un workspace ya abierto no hace nada.
-#[tauri::command]
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
 pub fn open_workspace_databases(
     state: State<AppState>,
     workspace_id: String,
@@ -80,7 +81,8 @@ pub fn close_workspace_databases(
 }
 
 /// Carga inicial del cache (Metrica: `allDocs({ include_docs: true })` en `open`).
-#[tauri::command]
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
 pub fn workspace_db_get_all(
     state: State<AppState>,
     workspace_id: String,

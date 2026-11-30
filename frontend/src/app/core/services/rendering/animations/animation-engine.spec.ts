@@ -15,7 +15,12 @@ const runAnimation: typeof startAnimation = (recipe) => {
 describe('runAnimation', { timeout: 30_000 }, () => {
   // Las pruebas mueven la animación con seek(): el reloj real de GSAP queda en pausa para que
   // ningún cuadro se cuele entre un seek y su comprobación cuando el equipo va cargado.
-  beforeEach(() => gsap.globalTimeline.pause());
+  // Con llaves: pause() devuelve la línea de tiempo global, que tiene then(); si el hook la
+  // devolviera, Vitest la esperaría como una promesa hasta que «termine» (nunca, si hay
+  // algo pendiente en GSAP) y se cortaría a los 10 s.
+  beforeEach(() => {
+    gsap.globalTimeline.pause();
+  });
   afterEach(() => {
     started.splice(0).forEach((running) => running.kill());
     gsap.globalTimeline.resume();

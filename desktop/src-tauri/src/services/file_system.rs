@@ -13,7 +13,8 @@ pub fn path_exists(path: String) -> bool {
 
 /// Metrica: `Fs.remove(path)` -- borra archivo o carpeta (recursivo); si no
 /// existe no hace nada.
-#[tauri::command]
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
 pub fn remove_path(path: String) -> Result<(), String> {
     let path = PathBuf::from(path);
     if path.is_dir() {
@@ -54,7 +55,8 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
 }
 
 /// Metrica: `Fs.readFile(path, 'utf8')`. Quita la marca BOM si la hay.
-#[tauri::command]
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
 pub fn read_text_file(path: String) -> Result<String, String> {
     let path = PathBuf::from(path);
     let size = std::fs::metadata(&path).map_err(err)?.len();
@@ -71,7 +73,8 @@ pub fn read_text_file(path: String) -> Result<String, String> {
 
 /// Lee una imagen para incrustarla en `.tbbpreset`. El límite evita que un vídeo
 /// elegido por error termine convertido en un JSON gigantesco.
-#[tauri::command]
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
 pub fn read_binary_file_base64(path: String) -> Result<String, String> {
     let path = PathBuf::from(path);
     let size = std::fs::metadata(&path).map_err(err)?.len();
@@ -163,13 +166,15 @@ pub fn copy_file_inner(from: &Path, to: &Path) -> Result<bool, String> {
 }
 
 /// Metrica: `copyFile` (shared/utils/file.utils.ts).
-#[tauri::command]
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
 pub fn copy_file(from: String, to: String) -> Result<bool, String> {
     copy_file_inner(Path::new(&from), Path::new(&to))
 }
 
 /// Metrica: `Fs.move(from, to)` -- mueve archivo o carpeta (aunque sea a otra unidad).
-#[tauri::command]
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
 pub fn move_path(from: String, to: String) -> Result<(), String> {
     let (from, to) = (PathBuf::from(from), PathBuf::from(to));
     if let Some(parent) = to.parent() {
@@ -297,14 +302,12 @@ mod tests {
             read_text_file(file.to_string_lossy().into_owned()).unwrap(),
             "<file/>"
         );
-        assert!(
-            read_text_file(
-                file.with_file_name("no-existe.xml")
-                    .to_string_lossy()
-                    .into_owned()
-            )
-            .is_err()
-        );
+        assert!(read_text_file(
+            file.with_file_name("no-existe.xml")
+                .to_string_lossy()
+                .into_owned()
+        )
+        .is_err());
     }
 
     #[test]

@@ -58,6 +58,12 @@ export class CodingElementsService implements OrganizerCodingBridge {
     if (!changes.length) return;
     const before = changes.map(change => ({ ...change, document: db.getById(change.dbType, change.id) }));
     const apply = (batch: DocumentChange[], from: string | null) => {
+      // Deshacer y rehacer también son cambios de ahora: si volvieran a poner la fecha vieja, un
+      // cambio que llega de un celular con una fecha intermedia ganaría y anularía lo deshecho.
+      if (from === null) {
+        const stamp = Date.now();
+        batch = batch.map(change => (change.document ? { ...change, document: { ...change.document, dateUpdate: stamp } as typeof change.document } : change));
+      }
       this.workspace(workspaceId).applyChanges(batch);
       this.revision.update(value => value + 1);
       this.changes$.next({ workspaceId, origin: from });

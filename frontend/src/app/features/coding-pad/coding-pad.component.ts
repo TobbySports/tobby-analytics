@@ -8,6 +8,7 @@ import {
   OnDestroy,
   signal,
   viewChild,
+  Injector,
 } from '@angular/core';
 
 import { FormsModule } from '@angular/forms';
@@ -86,6 +87,7 @@ export class CodingPadComponent implements OnDestroy {
   protected readonly message = signal('');
 
   private readonly dialogs = inject(FileDialogService);
+  private readonly injector = inject(Injector);
 
   private readonly sources = inject(MediaSourceService);
 
@@ -208,8 +210,14 @@ export class CodingPadComponent implements OnDestroy {
   }
 
   protected setZoom(value: number): void {
-    this.zoom.set(Math.min(200, Math.max(50, Math.round(value / 10) * 10)));
+    this.previewZoom(value);
     this.savePanelSettings();
+  }
+
+  /** Mientras se arrastra el control solo cambia la vista; se guarda al soltar (`change`), no
+   * con cada movimiento (antes era una escritura a la base por cada paso del arrastre). */
+  protected previewZoom(value: number): void {
+    this.zoom.set(Math.min(200, Math.max(50, Math.round(value / 10) * 10)));
   }
 
   protected zoomToFit(): void {
@@ -276,9 +284,18 @@ export class CodingPadComponent implements OnDestroy {
     this.savedTemplate = '';
   }
 
-  protected convertSelected(): void {
+  protected async convertSelected(): Promise<void> {
     const id = this.selected()[0];
     if (!id) return;
+    // Convertir un código borra sus eventos (y una etiqueta sale de los eventos que la llevan):
+    // como la referencia, se pide confirmación antes (igual se puede deshacer).
+    const usedBy = this.pad.coding.events().filter((event) => event.codeId === id || event.tagIds.includes(id)).length;
+    if (usedBy > 0) {
+      const { BlockingPopupService } = await import('../../core/services/blocking-popup.service');
+      const { ActionPopupType } = await import('../../core/models/blocking-popup/blocking-popup.model');
+      const answer = await this.injector.get(BlockingPopupService).showActionPopup(ActionPopupType.ConfirmConversionCodingPadElement);
+      if (answer.actionType !== 'ok') return;
+    }
     void this.act(() => this.selected.set([this.pad.convert(id, this.convertTarget)]));
   }
 

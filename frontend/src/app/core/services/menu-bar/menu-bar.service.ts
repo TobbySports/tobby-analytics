@@ -1,7 +1,32 @@
 import { Injectable } from '@angular/core';
 import { isTauri } from '@tauri-apps/api/core';
 import { CheckMenuItem, Menu, Submenu } from '@tauri-apps/api/menu';
+import { shortcutMatches } from '../../libs/shortcuts';
 import { LayoutPosition } from '../../models/showcase.model';
+
+/**
+ * Aceleradores del menú nativo cuya tecla, además, tiene una acción propia del navegador.
+ * En WebView2 una tecla que la página no atiende llega al navegador Y al menú: Ctrl+P abría
+ * el Showcase y también el diálogo de imprimir. Si la página la bloquea, WebView2 ya no se la
+ * pasa al menú, así que la página ejecuta ella misma la acción del menú (una sola vez).
+ * Las demás teclas del menú no necesitan esto: si la página las atiende, el menú no las recibe.
+ */
+export const BrowserConflictAccelerators = {
+  'CmdOrCtrl+P': 'openShowcase',
+} as const satisfies Readonly<Record<string, keyof MenuBarActions>>;
+
+/** La acción del menú que la página debe ejecutar en lugar del navegador, o `null`. */
+export function browserConflictAction(
+  event: KeyboardEvent,
+  options: { trusted?: boolean; isMac?: boolean } = {},
+): keyof MenuBarActions | null {
+  // Las teclas sintéticas (las que reenvía el propio menú) no disparan acciones del navegador.
+  if (!(options.trusted ?? event.isTrusted)) return null;
+  for (const [accelerator, action] of Object.entries(BrowserConflictAccelerators)) {
+    if (shortcutMatches(accelerator, event, options.isMac)) return action;
+  }
+  return null;
+}
 
 /** Acciones de Tobby; el menú no conoce ni modifica el proyecto directamente. */
 export interface MenuBarActions {
@@ -42,9 +67,18 @@ export interface MenuBarActions {
 @Injectable({ providedIn: 'root' })
 export class MenuBarService {
   private _menu: Menu | null = null;
+  private _actions: MenuBarActions | null = null;
+  private readonly _keyGuard = (event: KeyboardEvent) => {
+    const action = browserConflictAction(event);
+    if (!action || !this._actions) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    (this._actions[action] as () => void)();
+  };
 
   async setup(actions: MenuBarActions): Promise<void> {
     if (!isTauri() || this._menu) return;
+    this._actions = actions;
     const positions = [
       [LayoutPosition.Left, 'Izquierda'], [LayoutPosition.Right, 'Derecha'],
       [LayoutPosition.Both, 'Ambos'], [LayoutPosition.Hidden, 'Ninguno'],
@@ -74,9 +108,9 @@ export class MenuBarService {
           text: 'Archivo',
           items: [
             { id: 'tobby-new-workspace', text: 'Crear proyecto', accelerator: 'CmdOrCtrl+N', action: actions.newWorkspace },
-            { id: 'tobby-new-workspace-tab', text: 'Crear proyecto en pestaña nueva', accelerator: 'CmdOrCtrl+Shift+N', action: actions.newWorkspaceInNewTab },
+            { id: 'tobby-new-workspace-tab', text: 'Crear proyecto en pestaña nueva', accelerator: 'CmdOrCtrl+Alt+N', action: actions.newWorkspaceInNewTab },
             { id: 'tobby-open-workspace', text: 'Abrir proyecto', accelerator: 'CmdOrCtrl+O', action: actions.openWorkspace },
-            { id: 'tobby-open-workspace-tab', text: 'Abrir proyecto en pestaña nueva', accelerator: 'CmdOrCtrl+Shift+O', action: actions.openWorkspaceInNewTab },
+            { id: 'tobby-open-workspace-tab', text: 'Abrir proyecto en pestaña nueva', accelerator: 'CmdOrCtrl+Alt+O', action: actions.openWorkspaceInNewTab },
             { item: 'Separator' },
             { id: 'tobby-add-video', text: 'Añadir vídeo', action: actions.addVideo },
             { id: 'tobby-add-coding-sequence', text: 'Nueva secuencia de codificación', action: actions.addCodingSequence },
@@ -118,6 +152,8 @@ export class MenuBarService {
     try {
       await menu.setAsWindowMenu();
       this._menu = menu;
+      // Captura en `window`: corre antes que los atajos de la página (que escuchan en `document`).
+      window.addEventListener('keydown', this._keyGuard, true);
     } catch (error) {
       await menu.close();
       throw error;
@@ -127,6 +163,7 @@ export class MenuBarService {
   async tearDown(): Promise<void> {
     const menu = this._menu;
     this._menu = null;
+    window.removeEventListener('keydown', this._keyGuard, true);
     await menu?.close();
   }
 }

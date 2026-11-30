@@ -26,6 +26,23 @@ import { DuplicateCodingImportError } from './coding-import';
 import type { CodingTagDocument } from '../database/coding-databases';
 import { createCodingTagGroup } from '../../factories/coding/coding-simple.factory';
 
+/**
+ * Quita esos elementos (códigos, etiquetas, vínculos, textos) de la secuencia `timelineId`.
+ * Un elemento compartido con otras secuencias (por una plantilla o una importación con fusión
+ * global) solo pierde este id y sigue en las demás; si no, se borra. Antes se borraba del todo y
+ * las otras secuencias quedaban con eventos de un código inexistente.
+ */
+export function detachFromTimeline<T extends { timelineIds: string[] }>(items: readonly T[], timelineId: string): { updated: T[]; removed: T[] } {
+  const updated: T[] = [];
+  const removed: T[] = [];
+  for (const item of items) {
+    const remaining = item.timelineIds.filter((id) => id !== timelineId);
+    if (remaining.length) updated.push({ ...item, timelineIds: remaining });
+    else removed.push(item);
+  }
+  return { updated, removed };
+}
+
 /** Lo que hace falta de un evento para navegar entre ellos. */
 type CodingEventDocumentLike = { _id: string; startTime: number; endTime: number };
 
@@ -529,10 +546,15 @@ export class CodingService {
     const codes = this.codes().filter((code) => wanted.has(code._id));
     if (!codes.length) return 0;
     const events = this.events().filter((event) => wanted.has(event.codeId));
-    const links = this.links().filter((link) => wanted.has(link.options?.['sourceId']?.selected));
+    // Los vínculos donde el código es origen o destino (también los «absolutos»): si no, quedan
+    // vínculos huérfanos que apuntan a un código que ya no está.
+    const links = this.links().filter((link) => wanted.has(link.options?.['sourceId']?.selected) || wanted.has(link.options?.['destinationId']?.selected));
     const remaining = this.codes().filter((code) => !wanted.has(code._id));
     const reordered = remaining.flatMap((code, order) => (code.order === order ? [] : [{ ...code, order }]));
-    this.elements.save(ref.workspaceId, reordered, [...codes, ...events, ...links]);
+    const detachedCodes = detachFromTimeline(codes, ref._id);
+    const detachedLinks = detachFromTimeline(links, ref._id);
+    this.elements.save(ref.workspaceId, [...reordered, ...detachedCodes.updated, ...detachedLinks.updated],
+      [...detachedCodes.removed, ...events, ...detachedLinks.removed]);
     const removedEvents = new Set(events.map((event) => event._id));
     this.selectedCodes.update((current) => current.filter((id) => !wanted.has(id)));
     this.selectedEvents.update((current) => current.filter((id) => !removedEvents.has(id)));

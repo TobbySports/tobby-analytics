@@ -1,5 +1,794 @@
-// PENDIENTE (tracking manual/automatico, se porta despues).
-// Metrica: core/services/automated-tracking-data.service.ts (367 lineas).
-// La parte pesada (lectura/escritura binaria, interpolacion, calibracion) ira a
-// Rust en desktop/src-tauri/src/services/tracking/; aca quedara la parte de UI.
-export {};
+import { Injectable, computed, signal } from '@angular/core';
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { joinPath } from '../libs/path';
+import type { TimelineMedia } from '../models/database/media.model';
+import { getAbsolutePath } from '../utils/workspace.utils';
+import type { WorkspaceTimeline } from './organizer/organizer-bridges';
+import { addPlayer, applyFollow, emptyTrackingFile, setPlayerBox, type PlayerFollowFile } from './player-follow-merge';
+import { mergeSegment, SegmentOverlapMs } from './player-tracking-merge';
+import type { PlayerTrackBox, PlayerTrackSource } from './rendering/tracking/player-tracks.overlay';
+
+/**
+ * Tracking de clip completo (el ATD de Metrica, automated-tracking-data.service):
+ * sigue a todos los jugadores del clip abierto ±10 s, en segundo plano, con el
+ * motor de Rust (`player_tracking_start`). Un resultado por media, guardado en
+ * `<carpeta del proyecto>/tracking/<media>.jugadores.json`; procesar otra vez lo
+ * reemplaza (como en la referencia, que reinicia los tracks).
+ */
+
+export type TrackRole = 'team0' | 'team1' | 'referee' | 'other';
+
+interface BoxPx { x1: number; y1: number; x2: number; y2: number }
+
+/** Formato que escribe Rust (`PlayerTrackingFile` con su `TrackSet`). */
+export interface PlayerTrackingFile {
+  version: number;
+  videoPath: string;
+  requestedStartMs: number;
+  requestedEndMs: number;
+  segmentStartMs: number;
+  device: string;
+  gpuRejected: string | null;
+  mosaicFrames: number;
+  seconds: number;
+  tracks: {
+    fps: number;
+    width: number;
+    height: number;
+    tracks: { id: number; role: TrackRole; frames: { frame: number; bbox: BoxPx; interpolated: boolean }[]; review: number[]; name?: string }[];
+    stats: { tracks: number; team0: number; team1: number; referees: number; others: number; sceneCuts: number; doubtfulLinks: number };
+  };
+  /** Correcciones hechas a mano en Tobby (qué y cuándo). */
+  corrections?: { what: string; when: string }[];
+}
+
+export type TrackingJobStatus = 'running' | 'finished' | 'canceled' | 'error';
+
+export interface TrackingJob {
+  status: TrackingJobStatus;
+  /** 0..1 */
+  progress: number;
+  message: string | null;
+}
+
+/** Seguimiento de jugadores elegidos (Tracking de Jugadores) en curso. */
+export interface FollowJob {
+  status: TrackingJobStatus;
+  /** Dibujo cuyos jugadores se siguen (se alarga al terminar). */
+  itemId: string | null;
+  trackIds: readonly number[];
+  startSeconds: number;
+  endSeconds: number;
+  /** Segundo del archivo alcanzado. */
+  seconds: number;
+  message: string | null;
+}
+
+/** Cómo terminó el último seguimiento: la interfaz alarga el dibujo, salta y avisa. */
+export interface FollowSummary {
+  mediaId: string;
+  itemId: string | null;
+  trackIds: readonly number[];
+  startSeconds: number;
+  /** Último segundo con caja de algún jugador. */
+  reachedSeconds: number;
+  /** Primer segundo en que se perdió o dudó de alguien (o `reachedSeconds`). */
+  stopSeconds: number;
+  stops: PlayerFollowFile['stops'];
+  canceled: boolean;
+}
+
+interface FollowEvent {
+  id: string;
+  status: TrackingJobStatus;
+  seconds: number;
+  message: string | null;
+  outputPath: string;
+}
+
+interface TrackingEvent {
+  id: string;
+  status: TrackingJobStatus;
+  progress: number;
+  message: string | null;
+  outputPath: string;
+}
+
+/** Un track listo para consultar rápido por tiempo. */
+interface IndexedTrack {
+  id: number;
+  role: TrackRole;
+  name: string;
+  first: number;
+  last: number;
+  /** Cuadro -> índice en `boxes` (o -1 si no hay caja en ese cuadro). */
+  index: Int32Array;
+  boxes: Float32Array;
+  interpolated: Uint8Array;
+  review: readonly number[];
+}
+
+interface LoadedTracking {
+  file: PlayerTrackingFile;
+  tracks: IndexedTrack[];
+  byId: Map<number, IndexedTrack>;
+}
+
+/** Colores de los roles (paleta sin verde, como el prototipo). */
+export const TrackRoleColors: Readonly<Record<TrackRole, string>> = {
+  team0: '#ff3b30',
+  team1: '#32d2ff',
+  referee: '#ffd60a',
+  other: '#a0a4ab',
+};
+
+const EventName = 'player-tracking';
+const FollowEventName = 'player-follow';
+/** Como `_MIN_FRAMES_DIFF` de la referencia: con menos cuadros hasta el final no se sigue. */
+const MinFollowFrames = 10;
+const MarginMs = 10_000;
+/** Tracking por tramo: tanto antes y después del momento actual. */
+export const SegmentHalfMs = 10_000;
+const HintStorageKey = 'tobby.playerTrackingHint';
+const MaxUndo = 30;
+/**
+ * Tope de memoria del deshacer (caracteres; en JS ocupan ~2 bytes): con un tracking
+ * grande, 30 copias completas del archivo podían ser GB. Siempre queda el último paso.
+ */
+const MaxUndoChars = 24 * 1024 * 1024;
+
+export const TrackRoleNames: Readonly<Record<TrackRole, string>> = { team0: 'Equipo 1', team1: 'Equipo 2', referee: 'Árbitro', other: 'Otro' };
+
+@Injectable({ providedIn: 'root' })
+export class AutomatedTrackingDataService implements PlayerTrackSource {
+  private readonly _jobs = signal<ReadonlyMap<string, TrackingJob>>(new Map());
+  private readonly _results = signal<ReadonlyMap<string, LoadedTracking>>(new Map());
+  private readonly _showHint = signal(readHint());
+  private _listening: Promise<UnlistenFn> | null = null;
+  /** Medias a recargar al terminar su proceso. */
+  private readonly _pending = new Map<string, WorkspaceTimeline>();
+  /** Medias cuyo proceso en curso es un tramo (se suma al resultado al terminar). */
+  private readonly _segments = new Set<string>();
+  /** Estados anteriores de cada resultado, para deshacer correcciones. */
+  private readonly _undo = new Map<string, string[]>();
+  private readonly _selected = signal<number | null>(null);
+  private readonly _anchored = signal<ReadonlySet<number>>(new Set());
+  private readonly _follows = signal<ReadonlyMap<string, FollowJob>>(new Map());
+  private readonly _lastFollow = signal<FollowSummary | null>(null);
+  private _followListening: Promise<UnlistenFn> | null = null;
+  private readonly _followPending = new Map<string, WorkspaceTimeline>();
+  /** Seguimientos en curso (Tracking de Jugadores), por media. */
+  readonly follows = this._follows.asReadonly();
+  /** El último seguimiento que terminó (para alargar el dibujo, saltar y avisar). */
+  readonly lastFollow = this._lastFollow.asReadonly();
+
+  /** Seguimientos en curso o recién terminados, por media. */
+  readonly jobs = this._jobs.asReadonly();
+  /** Resultados cargados, por media. */
+  readonly results = computed(() => this._results());
+  /** «Mostrar Indicación de Tracking de Jugadores». */
+  readonly showHint = this._showHint.asReadonly();
+
+  setShowHint(show: boolean): void {
+    this._showHint.set(show);
+    try { localStorage.setItem(HintStorageKey, show ? '1' : '0'); } catch { /* sin almacenamiento */ }
+  }
+
+  /** Jugador elegido para corregir (se resalta en blanco sobre el video). */
+  selectedTrack(): number | null {
+    return this._selected();
+  }
+
+  select(trackId: number | null): void {
+    this._selected.set(trackId);
+  }
+
+  /** Jugadores del dibujo que se está anclando (se resaltan en blanco). */
+  anchoredTracks(): ReadonlySet<number> {
+    return this._anchored();
+  }
+
+  setAnchoredTracks(ids: readonly (string | number)[]): void {
+    const next = new Set(ids.map(Number).filter(Number.isFinite));
+    const current = this._anchored();
+    if (next.size === current.size && [...next].every((v) => current.has(v))) return;
+    this._anchored.set(next);
+  }
+
+  /** Datos de un jugador del resultado cargado. */
+  track(mediaId: string | null | undefined, trackId: number): PlayerTrackingFile['tracks']['tracks'][number] | null {
+    return this.result(mediaId)?.tracks.tracks.find((t) => t.id === trackId) ?? null;
+  }
+
+  /** Cuadro del tramo (a los fps del resultado) en ese segundo del archivo de video. */
+  frameAt(mediaId: string | null | undefined, mediaSeconds: number): number | null {
+    const file = this.result(mediaId);
+    return file ? Math.round(((mediaSeconds * 1000 - file.segmentStartMs) / 1000) * file.tracks.fps) : null;
+  }
+
+  canUndo(mediaId: string | null | undefined): boolean {
+    return !!mediaId && (this._undo.get(mediaId)?.length ?? 0) > 0;
+  }
+
+  // ---------- correcciones (cada una se guarda en el archivo y se puede deshacer) ----------
+
+  setRole(target: WorkspaceTimeline, trackId: number, role: TrackRole): Promise<void> {
+    return this._edit(target, `Jugador ${trackId}: ${TrackRoleNames[role]}`, (file) => {
+      const t = file.tracks.tracks.find((x) => x.id === trackId);
+      if (t) t.role = role;
+    });
+  }
+
+  rename(target: WorkspaceTimeline, trackId: number, name: string): Promise<void> {
+    return this._edit(target, `Jugador ${trackId}: nombre «${name}»`, (file) => {
+      const t = file.tracks.tracks.find((x) => x.id === trackId);
+      if (t) t.name = name.trim() || undefined;
+    });
+  }
+
+  /** Parte el jugador en ese segundo: desde ahí es otro número (el número pasó a otra persona). Devuelve el número nuevo. */
+  async split(target: WorkspaceTimeline, trackId: number, mediaSeconds: number): Promise<number> {
+    const media = target.timeline.medias[0];
+    const at = this.frameAt(media?.id, mediaSeconds);
+    let created = 0;
+    await this._edit(target, `Jugador ${trackId} partido`, (file) => {
+      const t = file.tracks.tracks.find((x) => x.id === trackId);
+      if (!t || at === null) throw new Error('No hay jugador para partir');
+      const k = t.frames.findIndex((f) => f.frame >= at);
+      if (k <= 0) throw new Error('Ponte dentro del jugador, después de su primer cuadro');
+      created = Math.max(...file.tracks.tracks.map((x) => x.id)) + 1;
+      file.tracks.tracks.push({ id: created, role: t.role, frames: t.frames.splice(k), review: t.review.filter((r) => r >= at) });
+      t.review = t.review.filter((r) => r < at);
+    });
+    return created;
+  }
+
+  /** Une `otherId` dentro de `keepId` (el mismo jugador quedó con dos números). Donde coinciden se queda la caja de `keepId`. */
+  merge(target: WorkspaceTimeline, keepId: number, otherId: number): Promise<void> {
+    return this._edit(target, `Jugador ${otherId} unido al ${keepId}`, (file) => {
+      const keep = file.tracks.tracks.find((x) => x.id === keepId);
+      const other = file.tracks.tracks.find((x) => x.id === otherId);
+      if (!keep || !other || keep === other) throw new Error('Número de jugador no válido');
+      const byFrame = new Map(keep.frames.map((f) => [f.frame, f]));
+      for (const f of other.frames) if (!byFrame.has(f.frame)) byFrame.set(f.frame, f);
+      keep.frames = [...byFrame.values()].sort((a, b) => a.frame - b.frame);
+      keep.review = [...keep.review, ...other.review].sort((a, b) => a - b);
+      keep.name ??= other.name;
+      file.tracks.tracks = file.tracks.tracks.filter((x) => x !== other);
+    });
+  }
+
+  removeTrack(target: WorkspaceTimeline, trackId: number): Promise<void> {
+    if (this._selected() === trackId) this._selected.set(null);
+    return this._edit(target, `Jugador ${trackId} borrado`, (file) => {
+      file.tracks.tracks = file.tracks.tracks.filter((x) => x.id !== trackId);
+    });
+  }
+
+  /** Quita las marcas «revisar» del jugador cerca de ese segundo (la unión estaba bien). */
+  confirmReview(target: WorkspaceTimeline, trackId: number, mediaSeconds: number): Promise<void> {
+    const media = target.timeline.medias[0];
+    const at = this.frameAt(media?.id, mediaSeconds) ?? 0;
+    return this._edit(target, `Jugador ${trackId}: unión confirmada`, (file) => {
+      const t = file.tracks.tracks.find((x) => x.id === trackId);
+      const near = (file.tracks.fps || 12.5) * 1.5;
+      if (t) t.review = t.review.filter((r) => Math.abs(r - at) > near);
+    });
+  }
+
+  /** Hay una marca «revisar» de ese jugador cerca de ese segundo. */
+  hasReviewNear(mediaId: string | null | undefined, trackId: number, mediaSeconds: number): boolean {
+    const file = this.result(mediaId);
+    const t = this.track(mediaId, trackId);
+    const at = this.frameAt(mediaId, mediaSeconds);
+    if (!file || !t || at === null) return false;
+    return t.review.some((r) => Math.abs(r - at) <= (file.tracks.fps || 12.5) * 1.5);
+  }
+
+  /** Deshace la última corrección del media. */
+  async undo(target: WorkspaceTimeline): Promise<void> {
+    const media = target.timeline.medias[0];
+    const stack = media ? this._undo.get(media.id) : undefined;
+    const previous = stack?.pop();
+    if (!media || !previous) return;
+    const file = JSON.parse(previous) as PlayerTrackingFile;
+    await invoke('write_text_file', { path: this.trackingPath(target, media), content: previous });
+    this._setResult(media.id, loadedOf(file));
+  }
+
+  private async _edit(target: WorkspaceTimeline, what: string, change: (file: PlayerTrackingFile) => void, create?: { width: number; height: number }): Promise<void> {
+    const media = target.timeline.medias[0];
+    const loaded = media ? this._results().get(media.id) : undefined;
+    const range = this.mediaRange(target);
+    if (!media || (!loaded && !(create && range))) throw new Error('Este video no tiene tracking de jugadores');
+    // Sin tracking de clip completo: un resultado vacío al que se agregan los jugadores elegidos.
+    const before = loaded ? JSON.stringify(loaded.file) : null;
+    const file = before
+      ? (JSON.parse(before) as PlayerTrackingFile)
+      : emptyTrackingFile(getAbsolutePath(target.workspace, media.video), range!.startMs, range!.endMs, create!.width, create!.height);
+    change(file);
+    file.corrections = [...(file.corrections ?? []), { what, when: new Date().toISOString() }];
+    recomputeStats(file);
+    await invoke('write_text_file', { path: this.trackingPath(target, media), content: JSON.stringify(file) });
+    if (before) this._pushUndo(media.id, before);
+    this._setResult(media.id, loadedOf(file));
+  }
+
+  private _pushUndo(mediaId: string, before: string): void {
+    const stack = this._undo.get(mediaId) ?? [];
+    stack.push(before);
+    if (stack.length > MaxUndo) stack.shift();
+    let chars = stack.reduce((sum, item) => sum + item.length, 0);
+    while (stack.length > 1 && chars > MaxUndoChars) chars -= stack.shift()!.length;
+    this._undo.set(mediaId, stack);
+  }
+
+  toggleHint(): void {
+    this.setShowHint(!this._showHint());
+  }
+
+  job(mediaId: string | null | undefined): TrackingJob | null {
+    return mediaId ? (this._jobs().get(mediaId) ?? null) : null;
+  }
+
+  result(mediaId: string | null | undefined): PlayerTrackingFile | null {
+    return mediaId ? (this._results().get(mediaId)?.file ?? null) : null;
+  }
+
+  isRunning(mediaId: string | null | undefined): boolean {
+    return this.job(mediaId)?.status === 'running';
+  }
+
+  /** Archivo donde Rust deja un tramo antes de sumarlo al resultado del media. */
+  segmentPath(target: WorkspaceTimeline, media: TimelineMedia): string {
+    return joinPath(joinPath(target.workspace.folderPath, 'tracking'), `${media.id}.tramo.json`);
+  }
+
+  /** Segundo del archivo de video en ese momento de la secuencia (como `mediaRange`). */
+  mediaSecondsAt(target: WorkspaceTimeline, timelineMs: number): number {
+    return (timelineMs + (target.timeline.medias[0]?.video.fromTime ?? 0)) / 1000;
+  }
+
+  /** Tramo de ±10 s alrededor de ese segundo del video, dentro del clip. */
+  segmentRange(target: WorkspaceTimeline, mediaSeconds: number): { startMs: number; endMs: number } | null {
+    const clip = this.mediaRange(target);
+    if (!clip) return null;
+    const at = Math.min(Math.max(mediaSeconds * 1000, clip.startMs), clip.endMs);
+    const startMs = Math.max(clip.startMs, at - SegmentHalfMs);
+    const endMs = Math.min(clip.endMs, at + SegmentHalfMs);
+    return endMs - startMs >= 1000 ? { startMs, endMs } : null;
+  }
+
+  /**
+   * Procesa solo ±10 s alrededor de ese segundo (Procesar tramo aquí), sin esperar el clip
+   * entero. El resultado se suma al del video: reemplaza esos cuadros y conserva el resto.
+   */
+  async startSegment(target: WorkspaceTimeline, mediaSeconds: number): Promise<void> {
+    const media = target.timeline.medias[0];
+    const range = this.segmentRange(target, mediaSeconds);
+    if (!media || !range) throw new Error('La secuencia no tiene video');
+    if (this.isRunning(media.id)) return;
+    await this._listen();
+    this._pending.set(media.id, target);
+    this._segments.add(media.id);
+    this._setJob(media.id, { status: 'running', progress: 0, message: null });
+    try {
+      await invoke('player_tracking_start', {
+        request: {
+          id: media.id,
+          videoPath: getAbsolutePath(target.workspace, media.video),
+          startMs: range.startMs,
+          endMs: range.endMs,
+          // Un poco más a cada lado: ahí se empareja con el resultado anterior.
+          marginMs: SegmentOverlapMs,
+          outputPath: this.segmentPath(target, media),
+        },
+      });
+    } catch (error) {
+      this._pending.delete(media.id);
+      this._segments.delete(media.id);
+      this._setJob(media.id, { status: 'error', progress: 0, message: String(error) });
+      throw error;
+    }
+  }
+
+  /** Suma al resultado un tramo que quedó escrito (al terminar, o al abrir si se recargó la ventana). */
+  private async _mergePendingSegment(target: WorkspaceTimeline, media: TimelineMedia): Promise<boolean> {
+    const segmentPath = this.segmentPath(target, media);
+    if (!(await invoke<boolean>('path_exists', { path: segmentPath }).catch(() => false))) return false;
+    const segment = JSON.parse(await invoke<string>('read_text_file', { path: segmentPath })) as PlayerTrackingFile;
+    const path = this.trackingPath(target, media);
+    const base = (await invoke<boolean>('path_exists', { path }).catch(() => false))
+      ? (JSON.parse(await invoke<string>('read_text_file', { path })) as PlayerTrackingFile)
+      : null;
+    if (base) this._pushUndo(media.id, JSON.stringify(base));
+    const merged = mergeSegment(base, segment);
+    recomputeStats(merged);
+    await invoke('write_text_file', { path, content: JSON.stringify(merged) });
+    await invoke('remove_path', { path: segmentPath }).catch(() => undefined);
+    return true;
+  }
+
+  /** Archivo del resultado de un media. */
+  trackingPath(target: WorkspaceTimeline, media: TimelineMedia): string {
+    return joinPath(joinPath(target.workspace.folderPath, 'tracking'), `${media.id}.jugadores.json`);
+  }
+
+  /** Tramo del clip en el archivo de video (ms), como `_getFramesRange` de la referencia. */
+  mediaRange(target: WorkspaceTimeline): { startMs: number; endMs: number } | null {
+    const timeline = target.timeline;
+    const media = timeline.medias[0];
+    if (!media) return null;
+    const from = media.video.fromTime ?? 0;
+    const startMs = Math.max(0, timeline.start + (timeline.startOffset ?? 0) + from);
+    const endMs = Math.max(startMs + 1, timeline.end - (timeline.endOffset ?? 0) + from);
+    return { startMs, endMs };
+  }
+
+  /** Procesa el clip abierto (Procesar tracking de clip completo). */
+  async start(target: WorkspaceTimeline): Promise<void> {
+    const media = target.timeline.medias[0];
+    const range = this.mediaRange(target);
+    if (!media || !range) throw new Error('La secuencia no tiene video');
+    if (this.isRunning(media.id)) return;
+    await this._listen();
+    this._pending.set(media.id, target);
+    this._setJob(media.id, { status: 'running', progress: 0, message: null });
+    try {
+      await invoke('player_tracking_start', {
+        request: {
+          id: media.id,
+          videoPath: getAbsolutePath(target.workspace, media.video),
+          startMs: range.startMs,
+          endMs: range.endMs,
+          marginMs: MarginMs,
+          outputPath: this.trackingPath(target, media),
+        },
+      });
+    } catch (error) {
+      this._pending.delete(media.id);
+      this._setJob(media.id, { status: 'error', progress: 0, message: String(error) });
+      throw error;
+    }
+  }
+
+  async cancel(target: WorkspaceTimeline): Promise<void> {
+    const media = target.timeline.medias[0];
+    if (media) await invoke('player_tracking_cancel', { id: media.id });
+  }
+
+  /** Carga el resultado guardado del media (si existe). */
+  async load(target: WorkspaceTimeline): Promise<PlayerTrackingFile | null> {
+    const media = target.timeline.medias[0];
+    if (!media) return null;
+    const path = this.trackingPath(target, media);
+    await this._resume(target, media.id, path);
+    if (!this.isRunning(media.id)) await this._mergePendingSegment(target, media).catch((error) => console.warn('No se pudo sumar el tramo', error));
+    const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
+    if (!exists) {
+      this._setResult(media.id, null);
+      return null;
+    }
+    const file = JSON.parse(await invoke<string>('read_text_file', { path })) as PlayerTrackingFile;
+    this._setResult(media.id, loadedOf(file));
+    return file;
+  }
+
+  /**
+   * Retoma el estado tras recargar la ventana: si el proceso sigue en Rust, vuelve a
+   * escuchar su progreso; si falló, muestra el error (de esta sesión o el que quedó escrito).
+   */
+  private async _resume(target: WorkspaceTimeline, mediaId: string, path: string): Promise<void> {
+    if (this._jobs().get(mediaId)?.status === 'running') return;
+    const last = await invoke<TrackingEvent | null>('player_tracking_status', { id: mediaId }).catch(() => null);
+    if (last?.status === 'running') {
+      await this._listen();
+      this._pending.set(mediaId, target);
+      this._setJob(mediaId, { status: 'running', progress: last.progress, message: null });
+      return;
+    }
+    if (last && last.status !== 'finished') {
+      this._setJob(mediaId, { status: last.status, progress: last.progress, message: last.message });
+      return;
+    }
+    const media = target.timeline.medias[0];
+    const segmentError = media ? `${this.segmentPath(target, media)}.error.txt` : null;
+    const errorPath = segmentError && (await invoke<boolean>('path_exists', { path: segmentError }).catch(() => false)) ? segmentError : `${path}.error.txt`;
+    if (await invoke<boolean>('path_exists', { path: errorPath }).catch(() => false)) {
+      const message = await invoke<string>('read_text_file', { path: errorPath }).catch(() => 'error desconocido');
+      this._setJob(mediaId, { status: 'error', progress: 0, message });
+    }
+  }
+
+  /** Borra el tracking de jugadores del media (Borrar tracking de jugadores). */
+  async remove(target: WorkspaceTimeline): Promise<void> {
+    const media = target.timeline.medias[0];
+    if (!media) return;
+    await invoke('remove_path', { path: this.trackingPath(target, media) }).catch(() => undefined);
+    this._setResult(media.id, null);
+    const jobs = new Map(this._jobs());
+    jobs.delete(media.id);
+    this._jobs.set(jobs);
+  }
+
+  /** Cajas de los jugadores en ese segundo del archivo de video (interpoladas entre cuadros). */
+  boxesAt(mediaId: string, mediaSeconds: number): readonly PlayerTrackBox[] {
+    const loaded = this._results().get(mediaId);
+    if (!loaded) return [];
+    const out: PlayerTrackBox[] = [];
+    for (const t of loaded.tracks) {
+      const box = trackBoxAt(loaded.file, t, mediaSeconds);
+      if (box) out.push(box);
+    }
+    return out;
+  }
+
+  /** Caja de un jugador en ese segundo (los dibujos con «Tracking de Jugadores» la siguen). */
+  boxOf(mediaId: string, mediaSeconds: number, trackId: number): PlayerTrackBox | null {
+    const loaded = this._results().get(mediaId);
+    const t = loaded?.byId.get(trackId);
+    return loaded && t ? trackBoxAt(loaded.file, t, mediaSeconds) : null;
+  }
+
+  /** Jugadores del resultado, para elegir a quién anclar un dibujo. */
+  players(mediaId: string | null | undefined): { id: number; label: string; role: TrackRole }[] {
+    const loaded = mediaId ? this._results().get(mediaId) : undefined;
+    if (!loaded) return [];
+    return loaded.tracks
+      .map((t) => ({ id: t.id, role: t.role, label: `${t.name ? `${t.id} · ${t.name}` : `Jugador ${t.id}`} (${TrackRoleNames[t.role]})` }))
+      .sort((a, b) => a.id - b.id);
+  }
+
+  /** Nombre que muestran los textos (%name.track-N%): el nombre o dorsal, o «Jugador N». */
+  playerName(mediaId: string | null | undefined, trackId: number): string | null {
+    const t = mediaId ? this._results().get(mediaId)?.byId.get(trackId) : undefined;
+    return t ? (t.name || `Jugador ${t.id}`) : null;
+  }
+
+  // ── Tracking de Jugadores (elegidos con clics, seguidos desde el cuadro actual) ──
+
+  followJob(mediaId: string | null | undefined): FollowJob | null {
+    return mediaId ? (this._follows().get(mediaId) ?? null) : null;
+  }
+
+  isFollowing(mediaId: string | null | undefined): boolean {
+    return this.followJob(mediaId)?.status === 'running';
+  }
+
+  /** Segundo del archivo ajustado al cuadro más cercano del resultado (las cajas son exactas ahí). */
+  private _onGrid(file: PlayerTrackingFile | null, mediaSeconds: number): number {
+    if (!file) return mediaSeconds;
+    const fps = file.tracks.fps;
+    const k = Math.round(((mediaSeconds * 1000 - file.segmentStartMs) / 1000) * fps);
+    return file.segmentStartMs / 1000 + k / fps;
+  }
+
+  private _snap(target: WorkspaceTimeline, media: TimelineMedia, seconds: number, u: number, v: number) {
+    return invoke<{ bbox: BoxPx | null; width: number; height: number }>('player_follow_snap', {
+      request: { videoPath: getAbsolutePath(target.workspace, media.video), seconds, u, v },
+    });
+  }
+
+  /**
+   * Crea un jugador donde se hizo clic (u, v: 0..1 de la imagen), con la caja de la persona
+   * detectada ahí o, si no hay ninguna, una caja chica con los pies en el clic.
+   * Devuelve su número y si se encontró a alguien.
+   */
+  async addPlayerAt(target: WorkspaceTimeline, mediaSeconds: number, u: number, v: number): Promise<{ id: number; detected: boolean }> {
+    const media = target.timeline.medias[0];
+    if (!media) throw new Error('La secuencia no tiene video');
+    const seconds = this._onGrid(this.result(media.id), mediaSeconds);
+    const snap = await this._snap(target, media, seconds, u, v);
+    const { width, height } = snap;
+    const bbox = snap.bbox ?? { x1: (u - 0.01) * width, y1: (v - 0.07) * height, x2: (u + 0.01) * width, y2: v * height };
+    let id = 0;
+    await this._edit(target, 'Nuevo jugador', (file) => { id = addPlayer(file, seconds, bbox); }, { width, height });
+    return { id, detected: !!snap.bbox };
+  }
+
+  /** Pone a un jugador donde se hizo clic en este cuadro (corregir antes de seguir otra vez). */
+  async movePlayerTo(target: WorkspaceTimeline, trackId: number, mediaSeconds: number, u: number, v: number): Promise<boolean> {
+    const media = target.timeline.medias[0];
+    const file = this.result(media?.id);
+    if (!media || !file) throw new Error('Este video no tiene tracking de jugadores');
+    const seconds = this._onGrid(file, mediaSeconds);
+    const snap = await this._snap(target, media, seconds, u, v);
+    // Sin detección: la caja del tamaño que tenía (o una chica) con los pies en el clic.
+    const old = this.boxOf(media.id, seconds, trackId);
+    const w = (old ? old.u2 - old.u1 : 0.02) * snap.width;
+    const h = (old ? old.v2 - old.v1 : 0.07) * snap.height;
+    const [x, y] = [u * snap.width, v * snap.height];
+    const bbox = snap.bbox ?? { x1: x - w / 2, y1: y - h, x2: x + w / 2, y2: y };
+    await this._edit(target, `Mover jugador ${trackId}`, (f) => setPlayerBox(f, trackId, seconds, bbox));
+    return !!snap.bbox;
+  }
+
+  /**
+   * Sigue a esos jugadores desde ese segundo hasta el final del clip (Iniciar tracking
+   * automático de jugadores). Solo a los que tienen caja en ese cuadro; devuelve los demás.
+   */
+  async startFollow(target: WorkspaceTimeline, trackIds: readonly number[], mediaSeconds: number, itemId: string | null = null): Promise<{ skipped: number[] }> {
+    const media = target.timeline.medias[0];
+    const range = this.mediaRange(target);
+    const file = this.result(media?.id);
+    if (!media || !range || !file) throw new Error('Elige jugadores con un clic sobre el video');
+    if (this.isFollowing(media.id) || this.isRunning(media.id)) throw new Error('Ya hay un tracking en curso en este video');
+    const fps = file.tracks.fps;
+    const seconds = this._onGrid(file, mediaSeconds);
+    const endSeconds = range.endMs / 1000;
+    if ((endSeconds - seconds) * fps < MinFollowFrames) throw new Error('Queda muy poco clip para seguir');
+    const targets: { id: number; x1: number; y1: number; x2: number; y2: number }[] = [];
+    const skipped: number[] = [];
+    const { width: W, height: H } = file.tracks;
+    for (const id of trackIds) {
+      const b = this.boxOf(media.id, seconds, id);
+      if (!b) {
+        skipped.push(id);
+        continue;
+      }
+      targets.push({ id, x1: b.u1 * W, y1: b.v1 * H, x2: b.u2 * W, y2: b.v2 * H });
+    }
+    if (!targets.length) throw new Error('Ningún jugador del dibujo tiene caja en este cuadro: haz clic sobre ellos en el video');
+    await this._listenFollow();
+    this._followPending.set(media.id, target);
+    this._setFollow(media.id, { status: 'running', itemId, trackIds: targets.map((t) => t.id), startSeconds: seconds, endSeconds, seconds, message: null });
+    try {
+      await invoke('player_follow_start', {
+        request: { id: media.id, videoPath: getAbsolutePath(target.workspace, media.video), startSeconds: seconds, endSeconds, targets, outputPath: this.followPath(target, media) },
+      });
+    } catch (error) {
+      this._followPending.delete(media.id);
+      this._setFollow(media.id, { status: 'error', itemId, trackIds: [], startSeconds: seconds, endSeconds, seconds, message: String(error) });
+      throw error;
+    }
+    return { skipped };
+  }
+
+  /** Detiene el seguimiento; lo seguido hasta ahí se suma igual. */
+  async cancelFollow(target: WorkspaceTimeline): Promise<void> {
+    const media = target.timeline.medias[0];
+    if (media) await invoke('player_follow_cancel', { id: media.id });
+  }
+
+  /** Archivo donde Rust deja lo seguido antes de sumarlo al resultado. */
+  followPath(target: WorkspaceTimeline, media: TimelineMedia): string {
+    return joinPath(joinPath(target.workspace.folderPath, 'tracking'), `${media.id}.seguir.json`);
+  }
+
+  private _listenFollow(): Promise<UnlistenFn> {
+    this._followListening ??= listen<FollowEvent>(FollowEventName, ({ payload }) => void this._onFollowEvent(payload));
+    return this._followListening;
+  }
+
+  private async _onFollowEvent(event: FollowEvent): Promise<void> {
+    const job = this._follows().get(event.id);
+    if (!job || job.status !== 'running') return;
+    if (event.status === 'running') {
+      this._setFollow(event.id, { ...job, seconds: event.seconds, message: event.message });
+      return;
+    }
+    const target = this._followPending.get(event.id);
+    this._followPending.delete(event.id);
+    if (event.status === 'error' || !target) {
+      this._setFollow(event.id, { ...job, status: 'error', message: event.message ?? 'No se pudo seguir a los jugadores' });
+      return;
+    }
+    try {
+      const follow = JSON.parse(await invoke<string>('read_text_file', { path: event.outputPath })) as PlayerFollowFile;
+      await this._edit(target, `Tracking de jugadores ${job.trackIds.join(', ')}`, (file) => { applyFollow(file, follow); });
+      await invoke('remove_path', { path: event.outputPath }).catch(() => undefined);
+      const last = (id: number) => follow.players.find((p) => p.id === id)?.frames.at(-1)?.seconds ?? follow.startSeconds;
+      const reached = Math.max(follow.startSeconds, ...follow.players.map((p) => last(p.id)));
+      const problems = follow.stops.filter((s) => s.reason === 'perdido' || s.reason === 'duda' || s.reason === 'cambio');
+      const stopSeconds = problems.length ? Math.min(...problems.map((s) => s.seconds)) : reached;
+      this._setFollow(event.id, { ...job, status: event.status, seconds: reached, message: event.message });
+      this._lastFollow.set({ mediaId: event.id, itemId: job.itemId, trackIds: job.trackIds, startSeconds: follow.startSeconds, reachedSeconds: reached, stopSeconds, stops: follow.stops, canceled: event.status === 'canceled' });
+    } catch (error) {
+      this._setFollow(event.id, { ...job, status: 'error', message: `No se pudo sumar lo seguido: ${error}` });
+    }
+  }
+
+  private _setFollow(mediaId: string, job: FollowJob): void {
+    const jobs = new Map(this._follows());
+    jobs.set(mediaId, job);
+    this._follows.set(jobs);
+  }
+
+  private _listen(): Promise<UnlistenFn> {
+    this._listening ??= listen<TrackingEvent>(EventName, ({ payload }) => void this._onEvent(payload));
+    return this._listening;
+  }
+
+  private async _onEvent(event: TrackingEvent): Promise<void> {
+    this._setJob(event.id, { status: event.status, progress: event.progress, message: event.message });
+    if (event.status === 'running') return;
+    const target = this._pending.get(event.id);
+    this._pending.delete(event.id);
+    this._segments.delete(event.id);
+    if (event.status === 'finished' && target) {
+      try {
+        await this.load(target);
+        if (!this._showHint()) this.setShowHint(true);
+      } catch (error) {
+        this._setJob(event.id, { status: 'error', progress: 0, message: `No se pudo leer el resultado: ${error}` });
+      }
+    }
+  }
+
+  private _setJob(mediaId: string, job: TrackingJob): void {
+    const jobs = new Map(this._jobs());
+    jobs.set(mediaId, job);
+    this._jobs.set(jobs);
+  }
+
+  private _setResult(mediaId: string, loaded: LoadedTracking | null): void {
+    const results = new Map(this._results());
+    if (loaded) results.set(mediaId, loaded);
+    else results.delete(mediaId);
+    this._results.set(results);
+  }
+}
+
+function readHint(): boolean {
+  try { return localStorage.getItem(HintStorageKey) !== '0'; } catch { return true; }
+}
+
+/** Caja de un track en ese segundo del video, interpolada entre sus dos cuadros vecinos. */
+function trackBoxAt(file: PlayerTrackingFile, t: IndexedTrack, mediaSeconds: number): PlayerTrackBox | null {
+  const fps = file.tracks.fps;
+  const f = ((mediaSeconds * 1000 - file.segmentStartMs) / 1000) * fps;
+  if (f < t.first || f > t.last) return null;
+  const a = Math.floor(f);
+  const ia = t.index[a - t.first] ?? -1;
+  if (ia < 0) return null;
+  const ib = a + 1 <= t.last ? (t.index[a + 1 - t.first] ?? -1) : -1;
+  const w = ib >= 0 ? f - a : 0;
+  const box = (k: number) => (1 - w) * t.boxes[ia * 4 + k] + w * (ib >= 0 ? t.boxes[ib * 4 + k] : t.boxes[ia * 4 + k]);
+  return {
+    id: t.id,
+    u1: box(0) / file.tracks.width,
+    v1: box(1) / file.tracks.height,
+    u2: box(2) / file.tracks.width,
+    v2: box(3) / file.tracks.height,
+    color: TrackRoleColors[t.role],
+    interpolated: t.interpolated[ia] === 1,
+    review: t.review.some((r) => Math.abs(r - f) <= fps * 0.5),
+    label: t.name ? `${t.id} ${t.name}` : String(t.id),
+  };
+}
+
+function loadedOf(file: PlayerTrackingFile): LoadedTracking {
+  const tracks = indexTracks(file);
+  return { file, tracks, byId: new Map(tracks.map((t) => [t.id, t])) };
+}
+
+/** Índices por cuadro para consultar en O(1) mientras se reproduce. */
+export function indexTracks(file: PlayerTrackingFile): IndexedTrack[] {
+  return file.tracks.tracks
+    .filter((t) => t.frames.length)
+    .map((t) => {
+      const first = t.frames[0].frame;
+      const last = t.frames[t.frames.length - 1].frame;
+      const index = new Int32Array(last - first + 1).fill(-1);
+      const boxes = new Float32Array(t.frames.length * 4);
+      const interpolated = new Uint8Array(t.frames.length);
+      t.frames.forEach((f, i) => {
+        index[f.frame - first] = i;
+        boxes.set([f.bbox.x1, f.bbox.y1, f.bbox.x2, f.bbox.y2], i * 4);
+        interpolated[i] = f.interpolated ? 1 : 0;
+      });
+      return { id: t.id, role: t.role, name: t.name ?? '', first, last, index, boxes, interpolated, review: t.review };
+    });
+}
+
+/** Cuenta jugadores por rol después de una corrección. */
+function recomputeStats(file: PlayerTrackingFile): void {
+  const stats = file.tracks.stats;
+  const tracks = file.tracks.tracks;
+  stats.tracks = tracks.length;
+  stats.team0 = tracks.filter((t) => t.role === 'team0').length;
+  stats.team1 = tracks.filter((t) => t.role === 'team1').length;
+  stats.referees = tracks.filter((t) => t.role === 'referee').length;
+  stats.others = tracks.filter((t) => t.role === 'other').length;
+}

@@ -21,6 +21,7 @@ import { buildArrowHead, buildRibbon, mergeRibbons, toBufferGeometry } from './g
 import { connectPlaybackToEngine } from './playback-canvas.controller';
 import { GpuRenderer, RenderEngine } from './render-engine';
 import { RenderingCanvasType } from './rendering.model';
+import { fieldCalibrationCamera } from './tracking/field-calibration.camera';
 
 function createEngine() {
   let target: THREE.WebGLRenderTarget | null = null;
@@ -588,6 +589,24 @@ describe('RenderEngine.requestRender', () => {
       expect(draws - before).toBe(one);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('RenderEngine.groundPointAtCanvas', () => {
+  it('lleva un punto del lienzo al césped con la cámara calibrada (ida y vuelta)', () => {
+    const engine = createEngine();
+    const canvas = engine.getCamera2d();
+    // Matriz 3×4 en metros (cámara en perspectiva mirando la cancha de 105 m).
+    const projection = [10, 0, 2, 100, 0, 3, 8, 50, 0, 0.01, -0.02, 1];
+    const rect = { x: 0, y: 0, width: 16 / 9, height: 1 };
+    engine.setCalibratedCamera3d(fieldCalibrationCamera(projection, { width: 1280, height: 720 }, 105, rect, canvas));
+    for (const ground of [{ x: 0.4, y: 0.3 }, { x: 0.1, y: 0.05 }, { x: 0.8, y: 0.6 }]) {
+      const ndc = new THREE.Vector3(ground.x, ground.y, 0).project(engine.getActiveCamera3d());
+      const onCanvas = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(canvas);
+      const back = engine.groundPointAtCanvas(onCanvas.x, onCanvas.y)!;
+      expect(back.x).toBeCloseTo(ground.x, 6);
+      expect(back.y).toBeCloseTo(ground.y, 6);
     }
   });
 });

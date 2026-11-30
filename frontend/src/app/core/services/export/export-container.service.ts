@@ -124,7 +124,12 @@ export class ExportContainerService {
   async uniqueOutputPath(path: string): Promise<string> {
     if (!path.toLowerCase().endsWith('.tobbycontainer')) path += '.tobbycontainer';
     const ext = '.tobbycontainer', base = path.slice(0, -ext.length); let candidate = path, index = 2;
-    while (await invoke<boolean>('path_exists', { path: candidate }).catch(() => false)) candidate = `${base} (${index++})${ext}`;
+    // También las rutas de los contenedores en cola o en curso, que todavía no existen en disco:
+    // si no, dos exportaciones con el mismo nombre recibían la misma ruta y la segunda pisaba a la primera.
+    const reserved = new Set([...this._queue.map((item) => item.outputPath), ...this._jobs().filter((job) => job.status === 'pending' || job.status === 'running').map((job) => job.outputPath)]
+      .map((value) => value.replace(/\\/g, '/').toLowerCase()));
+    const taken = async (value: string) => reserved.has(value.replace(/\\/g, '/').toLowerCase()) || await invoke<boolean>('path_exists', { path: value }).catch(() => false);
+    while (await taken(candidate)) candidate = `${base} (${index++})${ext}`;
     return candidate;
   }
   async enqueueDraft(outputPath: string): Promise<ContainerExportJob | null> {
@@ -138,7 +143,13 @@ export class ExportContainerService {
     this._jobs.update((jobs) => [job, ...jobs].slice(0, 50)); this._queue.push({ jobId: job.id, draft: structuredClone(draft), outputPath });
     this._saveHistory(); this._draft.set(null); void this._runQueue(); return job;
   }
-  removeJob(id: string): void { this._jobs.update((jobs) => jobs.filter((job) => job.id !== id || job.status === 'running')); this._saveHistory(); }
+  /** Quita un trabajo de la lista; si estaba esperando en la cola, también deja de exportarse. */
+  removeJob(id: string): void {
+    const index = this._queue.findIndex((item) => item.jobId === id);
+    if (index >= 0) this._queue.splice(index, 1);
+    this._jobs.update((jobs) => jobs.filter((job) => job.id !== id || job.status === 'running'));
+    this._saveHistory();
+  }
 
   async exportTimelines(source: WorkspaceTimeline, timelines: readonly TimelineDocument[], outputPath: string, name: string): Promise<number> { return this.exportItems(timelines.map((timeline) => ({ source, timeline })), outputPath, name); }
   async exportItems(items: readonly ContainerExportSourceItem[], outputPath: string, name: string): Promise<number> {

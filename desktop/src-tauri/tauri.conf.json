@@ -43,6 +43,14 @@
     "externalBin": [
       "binaries/ffmpeg",
       "binaries/ffprobe"
-    ]
+    ],
+    "resources": {
+      "binaries/onnxruntime.dll": "onnxruntime.dll",
+      "binaries/onnxruntime_providers_shared.dll": "onnxruntime_providers_shared.dll",
+      "binaries/DirectML.dll": "DirectML.dll",
+      "binaries/yolox_nano_futbol_v6.onnx": "yolox_nano_futbol_v6.onnx",
+      "binaries/cancha-small-v2-384.onnx": "cancha-small-v2-384.onnx",
+      "binaries/cancha-w18-512.onnx": "cancha-w18-512.onnx"
+    }
   }
 }

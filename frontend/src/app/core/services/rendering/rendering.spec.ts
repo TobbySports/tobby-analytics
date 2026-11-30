@@ -28,7 +28,7 @@ import { RendererUserData, RenderingCanvasType, RenderingType } from './renderin
 /** GPU simulada: registra que se dibujo y en que destino. */
 function createFakeGpu() {
   let target: THREE.WebGLRenderTarget | null = null;
-  const gpu: GpuRenderer & { renders: { scene: THREE.Object3D; target: THREE.WebGLRenderTarget | null }[]; sizes: [number, number][]; disposed: boolean } = {
+  const gpu: GpuRenderer & { renders: { scene: THREE.Object3D; camera: THREE.Camera; target: THREE.WebGLRenderTarget | null }[]; sizes: [number, number][]; disposed: boolean } = {
     autoClear: true,
     outputColorSpace: '',
     renders: [],
@@ -42,7 +42,7 @@ function createFakeGpu() {
     setClearAlpha: () => {},
     clear: () => {},
     clearDepth: () => {},
-    render: (scene) => gpu.renders.push({ scene, target }),
+    render: (scene, camera) => gpu.renders.push({ scene, camera, target }),
     dispose: () => (gpu.disposed = true),
   };
   return gpu;
@@ -176,6 +176,19 @@ describe('orden de dibujo', () => {
 });
 
 describe('RenderEngine', () => {
+  it('usa la cámara calibrada solo para escenas 3D sin cámara propia', () => {
+    const { engine, gpu } = createEngine();
+    const renderer = ready(new SquareRenderer(createContext(engine), '3d', { is3d: { checked: true } }));
+    renderer.set3dPerspective(true);
+    const calibrated = new THREE.Camera();
+    engine.setCalibratedCamera3d(calibrated);
+    engine.render();
+    expect(gpu.renders.find((entry) => entry.scene.userData['is3d'])?.camera).toBe(calibrated);
+    engine.setCalibratedCamera3d(null);
+    engine.render();
+    expect(gpu.renders.filter((entry) => entry.scene.userData['is3d']).at(-1)?.camera).toBe(engine.getCamera3d());
+  });
+
   it('prepara la GPU y solo dibuja cuando algo cambio', () => {
     const { engine, gpu } = createEngine();
     expect(gpu.autoClear).toBe(false);
