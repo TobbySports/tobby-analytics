@@ -261,8 +261,8 @@ export class VisualizationService {
     if (!preset) return null;
     const hierarchy = [root];
     for (let i = 0; i < hierarchy.length; i++) hierarchy.push(...items.filter((item) => item.parentId === hierarchy[i]._id));
-    const inserted = hierarchy.map((item) => item.presetAnnotationId ?? '').sort();
-    const keys = preset.items.map((item) => item.key).sort();
+    const inserted = hierarchy.map((item) => item.presetAnnotationId ?? '').sort((a, b) => a.localeCompare(b));
+    const keys = preset.items.map((item) => item.key).sort((a, b) => a.localeCompare(b));
     return inserted.length === keys.length && inserted.every((key, i) => key === keys[i]) ? preset.id : null;
   }
 

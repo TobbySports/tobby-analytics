@@ -11,7 +11,7 @@ import type { VideoImageSource } from '../effects/video-effects.renderers';
 export class SamplePitch implements VideoImageSource {
   readonly mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private readonly _canvas: HTMLCanvasElement;
-  private readonly _texture: THREE.CanvasTexture;
+  private readonly _displayTexture: THREE.CanvasTexture;
   /** La misma imagen sin decodificar, como llega la textura de un video (los efectos la decodifican). */
   private readonly _rawTexture: THREE.CanvasTexture;
   private readonly _rect: { x: number; y: number; width: number; height: number };
@@ -30,16 +30,16 @@ export class SamplePitch implements VideoImageSource {
     this._canvas.width = width;
     this._canvas.height = Math.round(width / _aspect);
     drawSamplePitch(this._canvas);
-    this._texture = new THREE.CanvasTexture(this._canvas);
-    this._texture.colorSpace = THREE.SRGBColorSpace;
+    this._displayTexture = new THREE.CanvasTexture(this._canvas);
+    this._displayTexture.colorSpace = THREE.SRGBColorSpace;
     // Como el video: la Y del lienzo va hacia abajo.
-    this._texture.flipY = false;
+    this._displayTexture.flipY = false;
     this._rawTexture = new THREE.CanvasTexture(this._canvas);
     this._rawTexture.colorSpace = THREE.NoColorSpace;
     this._rawTexture.flipY = false;
     this._rawTexture.generateMipmaps = false;
     this._rawTexture.minFilter = THREE.LinearFilter;
-    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial({ map: this._texture, side: THREE.DoubleSide, depthTest: false, depthWrite: false }));
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial({ map: this._displayTexture, side: THREE.DoubleSide, depthTest: false, depthWrite: false }));
     this.mesh.position.set(_aspect / 2, 0.5, 0);
     this.mesh.scale.set(_aspect, 1, 1);
     // Detras de todo lo demas.
@@ -81,7 +81,7 @@ export class SamplePitch implements VideoImageSource {
     this.mesh.removeFromParent();
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
-    this._texture.dispose();
+    this._displayTexture.dispose();
     this._rawTexture.dispose();
   }
 }

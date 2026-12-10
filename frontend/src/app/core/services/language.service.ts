@@ -89,7 +89,7 @@ export class LanguageService extends BaseAngularService {
   }
 
   override async setup(isMainWindow: boolean): Promise<void> {
-    super.setup(isMainWindow);
+    await super.setup(isMainWindow);
     // El inglés es el respaldo de las claves que falten: se carga siempre.
     await Promise.all([this._load(DEFAULT_LANGUAGE_LOCALE), this._load(FallbackLocale)]);
     // El idioma guardado en preferencias manda.
