@@ -30,9 +30,15 @@ export interface PlayerTrackSource {
   playerName?(mediaId: string | null | undefined, trackId: number): string | null;
   /** Identidad y equipo necesarios para visualizaciones tácticas agregadas. */
   players?(mediaId: string | null | undefined): readonly { id: number; role: 'team0' | 'team1' | 'referee' | 'other' }[];
+  /** Centro del balón en coordenadas normalizadas de imagen, cuando existe detector de balón. */
+  ballAt?(mediaId: string, mediaSeconds: number): { u: number; v: number } | null;
 }
 
 const MaxBoxes = 64;
+/** Vértices por caja: 4 lados (8) o, si es estimada, 4 esquinas de 2 trazos (16). */
+const VerticesPerBox = 16;
+/** Largo de cada trazo de esquina de una caja estimada (fracción del lado). */
+const CornerFraction = 0.28;
 /** Actualizaciones sin usarse tras las que se libera la etiqueta de un jugador (~10 s a 60 Hz). */
 const LabelReleaseUpdates = 600;
 const ReviewColor = new THREE.Color('#ff4fd8');
@@ -47,8 +53,8 @@ const SelectedColor = new THREE.Color('#ffffff');
 export class PlayerTracksOverlay {
   private readonly _group = new THREE.Group();
   private readonly _lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
-  private readonly _positions = new Float32Array(MaxBoxes * 8 * 3);
-  private readonly _colors = new Float32Array(MaxBoxes * 8 * 3);
+  private readonly _positions = new Float32Array(MaxBoxes * VerticesPerBox * 3);
+  private readonly _colors = new Float32Array(MaxBoxes * VerticesPerBox * 3);
   private readonly _labels = new Map<number, TextMeshLike>();
   /** Actualizaciones seguidas que cada etiqueta lleva sin usarse. */
   private readonly _labelIdle = new Map<number, number>();
@@ -110,16 +116,30 @@ export class PlayerTracksOverlay {
         xy[c * 2] = corner.x;
         xy[c * 2 + 1] = corner.y;
       }
-      for (let e = 0; e < 4; e++) {
-        for (const c of [e, (e + 1) % 4]) {
-          const o = k * 3;
-          this._positions[o] = xy[c * 2];
-          this._positions[o + 1] = xy[c * 2 + 1];
-          this._positions[o + 2] = z;
-          this._colors[o] = this._color.r;
-          this._colors[o + 1] = this._color.g;
-          this._colors[o + 2] = this._color.b;
-          k++;
+      const vertex = (x: number, y: number) => {
+        const o = k * 3;
+        this._positions[o] = x;
+        this._positions[o + 1] = y;
+        this._positions[o + 2] = z;
+        this._colors[o] = this._color.r;
+        this._colors[o + 1] = this._color.g;
+        this._colors[o + 2] = this._color.b;
+        k++;
+      };
+      if (box.interpolated) {
+        // Estimada (el jugador no se vio; tapado o perdido): solo las esquinas, así no se
+        // confunde con una detección aunque quede sobre el compañero que lo tapa.
+        for (let c = 0; c < 4; c++) {
+          for (const n of [(c + 1) % 4, (c + 3) % 4]) {
+            const x = xy[c * 2];
+            const y = xy[c * 2 + 1];
+            vertex(x, y);
+            vertex(x + (xy[n * 2] - x) * CornerFraction, y + (xy[n * 2 + 1] - y) * CornerFraction);
+          }
+        }
+      } else {
+        for (let e = 0; e < 4; e++) {
+          for (const c of [e, (e + 1) % 4]) vertex(xy[c * 2], xy[c * 2 + 1]);
         }
       }
       let label = this._labels.get(box.id);
@@ -127,6 +147,10 @@ export class PlayerTracksOverlay {
         label = createLabelText(this._textFactory, box.label, box.color, 0.018);
         label.renderOrder = 991;
         label.frustumCulled = false;
+        // La cámara 2D tiene la Y hacia abajo: sin este giro los números salían de cabeza
+        // (como Metrica y TextRenderer, que giran 180° en X).
+        label.rotation.x = Math.PI;
+        (label.material as THREE.Material).side = THREE.DoubleSide;
         (label.material as THREE.Material).depthTest = false;
         this._labels.set(box.id, label);
         this._group.add(label);

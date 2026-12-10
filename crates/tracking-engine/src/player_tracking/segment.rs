@@ -7,7 +7,8 @@ use super::appearance::{estimate_grass, torso_signature, RgbImage};
 use super::camera::CameraEstimator;
 use super::detector::{AdaptiveDetector, DetectorError, YoloxDetector};
 use super::params::TrackingParams;
-use super::{InputDetection, InputFrame, TrackingInput};
+use super::online::FrameDetection;
+use super::{InputDetection, InputFrame, TrackSet, TrackingInput, TrackingStream};
 
 /// Tiempo acumulado por etapa (ms).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -20,7 +21,10 @@ pub struct SegmentTiming {
 pub struct SegmentProcessor {
     detector: AdaptiveDetector,
     camera: CameraEstimator,
-    frames: Vec<InputFrame>,
+    /// Seguimiento alimentado cuadro a cuadro (no se guardan las detecciones).
+    stream: TrackingStream,
+    /// Entrada completa, solo si se pidio con `record_input` (para depurar).
+    recorded: Option<Vec<InputFrame>>,
     fps: f64,
     width: u32,
     height: u32,
@@ -36,7 +40,8 @@ impl SegmentProcessor {
         Self {
             detector: AdaptiveDetector::new(detector, fps),
             camera: CameraEstimator::new(params.scene_cut_threshold),
-            frames: Vec::new(),
+            stream: TrackingStream::new(params, fps, first_frame),
+            recorded: None,
             fps,
             width: 0,
             height: 0,
@@ -87,22 +92,51 @@ impl SegmentProcessor {
     fn finish_frame(&mut self, img: &RgbImage, dets: Vec<super::detector::Detection>, motion: super::camera::FrameMotion) -> Result<(), DetectorError> {
         let t = std::time::Instant::now();
         let grass = estimate_grass(img);
-        let detections = dets
+        let detections: Vec<FrameDetection> = dets
             .iter()
-            .map(|d| InputDetection {
+            .map(|d| FrameDetection {
                 bbox: d.bbox,
                 confidence: d.confidence,
                 referee: if d.referee { 1.0 } else { 0.0 },
-                signature: torso_signature(img, &d.bbox, grass.as_ref()).to_vec(),
+                signature: torso_signature(img, &d.bbox, grass.as_ref()),
             })
             .collect();
         self.timing.appearance_ms += t.elapsed().as_secs_f64() * 1000.0;
-        self.frames.push(InputFrame { detections, camera: motion.camera, scene_change: motion.scene_change });
+        if let Some(recorded) = self.recorded.as_mut() {
+            recorded.push(InputFrame {
+                detections: detections
+                    .iter()
+                    .map(|d| InputDetection { bbox: d.bbox, confidence: d.confidence, referee: d.referee, signature: d.signature.to_vec() })
+                    .collect(),
+                camera: motion.camera,
+                scene_change: motion.scene_change,
+            });
+        }
+        self.stream.set_size(self.width, self.height);
+        self.stream.push(&detections, motion.camera, motion.scene_change);
         Ok(())
     }
 
     pub fn frames_processed(&self) -> usize {
-        self.frames.len()
+        self.stream.frames()
+    }
+
+    /// Guarda ademas la entrada completa (detecciones con firma) para depurar con
+    /// `recorded_input`. Ocupa mucha memoria en tramos largos: no usar en la app.
+    pub fn record_input(mut self) -> Self {
+        self.recorded = Some(Vec::new());
+        self
+    }
+
+    /// La entrada completa, si se pidio con `record_input`.
+    pub fn recorded_input(&self) -> Option<TrackingInput> {
+        self.recorded.as_ref().map(|frames| TrackingInput {
+            fps: self.fps,
+            width: self.width,
+            height: self.height,
+            first_frame: self.first_frame,
+            frames: frames.clone(),
+        })
     }
 
     /// Pasadas del modelo en total.
@@ -115,7 +149,8 @@ impl SegmentProcessor {
         self.detector.mosaic_frames
     }
 
-    pub fn finish(self) -> TrackingInput {
-        TrackingInput { fps: self.fps, width: self.width, height: self.height, first_frame: self.first_frame, frames: self.frames }
+    /// Termina el seguimiento del tramo (etapa offline incluida).
+    pub fn finish(self) -> TrackSet {
+        self.stream.finish()
     }
 }

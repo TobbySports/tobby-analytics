@@ -222,10 +222,38 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
       return [];
     }
     this._loadSamples();
-    const points = this._samples.map((s): Vec3 => [s.x, s.y, s.z ?? 0]);
+    // El recorrido está en coordenadas absolutas de la cancha y el dibujo dibuja sus puntos
+    // relativos a su posición: se le resta (antes quedaba corrido dos veces y fuera de la cancha).
+    const origin = this.rootGroupObject.position;
+    const points = this._samples.map((s): Vec3 => [s.x - origin.x, s.y - origin.y, (s.z ?? 0) - origin.z]);
     // El rastro va al revés: empieza donde termina y llega a donde empezó.
     if (!this.options.showFuture) points.reverse();
     return simplifyPolyline(points, TrailSimplifyTolerance);
+  }
+
+  /**
+   * La estela no se mueve con el jugador: el recorrido ya dice dónde estuvo (la referencia
+   * la ancla al primer punto de la curva). Se ve aunque en el cuadro no se lo vea.
+   */
+  protected override applyTrackPositions(): boolean {
+    this.setTrackingHidden(false);
+    return true;
+  }
+
+  /**
+   * Como la referencia (BaseTrailRenderer._getGeometryOptions): el trayecto futuro se dibuja
+   * con «Entrada» (crece hacia el futuro) y el rastro se borra con «Salida» desde su punta
+   * más vieja (el recorrido va al revés), dejando lo más cercano al jugador.
+   */
+  protected override visibleRange(): [number, number] {
+    const clamp = (v: number) => Math.min(1, Math.max(0, v));
+    const tMax = this.options.tMax?.value ?? 1;
+    if (this.options.showFuture) {
+      const progress = this.animationDatas['curveIn']?.progress;
+      return [0, tMax * (progress !== undefined ? clamp(progress) : 1)];
+    }
+    const progress = this.animationDatas['curveOut']?.progress;
+    return [0, tMax * (progress !== undefined ? 1 - clamp(progress) : 1)];
   }
 
   protected override buildPath(points: Vec3[]): Vec3[] {
@@ -278,8 +306,8 @@ export interface OffsideState {
  * El local ataca hacia la derecha: si se elige el local, la defensa es el
  * borde derecho del visitante y el ataque el borde derecho del local (y al
  * reves si se elige el visitante).
- * Es una comparación de extremos. La evaluación reglamentaria necesita
- * jugadores individuales, balón, mitad del campo e instante del pase.
+ * Es una comparación de extremos, como la referencia (OffsideController con
+ * TeamHandler.calculateData): no usa balón, mitad del campo ni instante del pase.
  */
 export function computeOffside(home: TeamBounds | null, away: TeamBounds | null, homeSelected: boolean): OffsideState {
   const defense = (homeSelected ? away?.right : home?.left) ?? null;
@@ -313,8 +341,8 @@ function placePiece(piece: Piece, dx: number, dy: number, transform?: (x: number
 /**
  * Fuera de juego como la referencia: sus piezas (la linea de defensa, la de
  * ataque y el degradado) se ubican en cada cuadro con los datos de los
- * equipos. La de defensa va en el ultimo defensor del rival, la de ataque en
- * el atacante mas adelantado (roja o verde con `automaticColor`) y el
+ * equipos. La de defensa va en el borde del rectángulo del equipo rival, la de
+ * ataque en el borde del propio (roja o verde con `automaticColor`) y el
  * degradado desde la defensa hasta el arco, sólo si no hay fuera de juego.
  * Sin datos, las piezas no se ven.
  */
@@ -344,9 +372,11 @@ export class OffsideRenderer extends BaseObjectRenderer<OffsideOptions> {
     const home = source?.getTeamBounds?.(this.mediaId, 0, time) ?? null;
     const away = source?.getTeamBounds?.(this.mediaId, 1, time) ?? null;
     const homeSelected = this.options.team.selected !== 'away';
+    // Como la referencia (OffsideController): la defensa es el borde del rectángulo del
+    // equipo rival y el ataque el borde del propio, sin balón ni mitad de cancha.
     this._offside = computeOffside(home, away, homeSelected);
     const { defense, attack, isOffside } = this._offside;
-    const hasData = !!home && !!away;
+    const hasData = !!home && !!away && defense !== null && attack !== null;
     // Alto de la cancha (la referencia: fieldAspectRatioInv).
     const height = source?.getFieldHeight?.(this.mediaId) ?? 1;
     for (const piece of childPieces(this, this.objectId)) {

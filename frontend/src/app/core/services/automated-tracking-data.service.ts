@@ -1,3 +1,4 @@
+import { mediaTimeAt, type SequencePause } from './playback/pauses';
 import { Injectable, computed, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -345,9 +346,12 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     return joinPath(joinPath(target.workspace.folderPath, 'tracking'), `${media.id}.tramo.json`);
   }
 
-  /** Segundo del archivo de video en ese momento de la secuencia (como `mediaRange`). */
-  mediaSecondsAt(target: WorkspaceTimeline, timelineMs: number): number {
-    return (timelineMs + (target.timeline.medias[0]?.video.fromTime ?? 0)) / 1000;
+  /**
+   * Segundo del archivo de video en ese momento de la secuencia (como `mediaRange`). Con
+   * `pauses`, descuenta las pausas de la secuencia (en ellas el video queda quieto).
+   */
+  mediaSecondsAt(target: WorkspaceTimeline, timelineMs: number, pauses: readonly SequencePause[] = []): number {
+    return (mediaTimeAt(timelineMs, pauses) + (target.timeline.medias[0]?.video.fromTime ?? 0)) / 1000;
   }
 
   /** Tramo de ±10 s alrededor de ese segundo del video, dentro del clip. */

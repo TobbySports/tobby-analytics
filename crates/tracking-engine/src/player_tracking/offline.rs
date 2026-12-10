@@ -105,10 +105,11 @@ pub fn link_fragments(
             while root[r] != r {
                 r = root[r];
             }
-            let moved = std::mem::take(&mut tracks[j].observations);
+            let first_j = tracks[j].first_frame();
             let review = std::mem::take(&mut tracks[j].review);
-            let first_j = *moved.keys().next().expect("fragmento vacio");
-            tracks[r].observations.extend(moved);
+            // Observaciones y suma de firmas de j pasan a r.
+            let (target, source) = pair_mut(&mut tracks, r, j);
+            target.absorb(source);
             tracks[r].review.extend(review);
             if doubtful {
                 tracks[r].review.push(first_j);
@@ -128,6 +129,18 @@ pub fn link_fragments(
         t.review.dedup();
     }
     (tracks, links)
+}
+
+/// Dos elementos distintos de un slice, mutables a la vez.
+fn pair_mut<T>(items: &mut [T], a: usize, b: usize) -> (&mut T, &mut T) {
+    assert_ne!(a, b, "un fragmento no se une consigo mismo");
+    if a < b {
+        let (left, right) = items.split_at_mut(b);
+        (&mut left[a], &mut right[0])
+    } else {
+        let (left, right) = items.split_at_mut(a);
+        (&mut right[0], &mut left[b])
+    }
 }
 
 fn second_best(values: impl Iterator<Item = f64>, best: f64) -> f64 {
@@ -160,6 +173,141 @@ fn to_world(b: &BoxPx, cumulative: &[CameraMotion], t: usize, back: bool) -> Box
     let q = m.apply_point(b.feet());
     let (w, h) = (b.width() * s, b.height() * s);
     BoxPx { x1: q[0] - w * 0.5, y1: q[1] - h, x2: q[0] + w * 0.5, y2: q[1] }
+}
+
+/// Ruido de las cajas entre dos observaciones (agacharse, taparse a medias), en altos.
+const JUMP_NOISE_HEIGHTS: f64 = 0.4;
+/// Si en un mismo cuadro «saltan» a la vez al menos esta parte de los tracks vistos (y
+/// 3 o mas), el salto es de la camara mal compensada, no de los jugadores: no se corta.
+const CAMERA_JUMP_SHARE: f64 = 0.3;
+
+/// Corta los tracks donde un paso entre dos observaciones seguidas es imposible para una
+/// persona (`max_jump_heights`, camara compensada): ahi el numero paso a otro jugador, en
+/// el seguimiento cuadro a cuadro o al unir fragmentos. Se hace antes de limpiar, asi el
+/// relleno no tiende una caja por el pasto de una persona a la otra. Cada parte queda como
+/// track aparte (las de despues con numero nuevo) y el corte, marcado para revisar.
+/// Devuelve los tracks y cuantos cortes se hicieron.
+pub fn split_at_jumps(tracks: Vec<Tracklet>, cumulative: &[CameraMotion], fps: f64, p: &TrackingParams) -> (Vec<Tracklet>, usize) {
+    use std::collections::HashMap;
+    // Candidatos por track y cuantos tracks se ven / saltan en cada cuadro.
+    let mut candidates: Vec<Vec<usize>> = Vec::with_capacity(tracks.len());
+    let mut jumping: HashMap<usize, usize> = HashMap::new();
+    let mut seen: HashMap<usize, usize> = HashMap::new();
+    for track in &tracks {
+        let mut out = Vec::new();
+        let mut previous: Option<(usize, BoxPx)> = None;
+        for (&t, o) in &track.observations {
+            *seen.entry(t).or_default() += 1;
+            if t >= cumulative.len() {
+                break;
+            }
+            let world = to_world(&o.bbox, cumulative, t, false);
+            if let Some((pt, pw)) = previous {
+                let h = pw.height().max(world.height()).max(1.0);
+                let excess = (feet_distance(&pw, &world) / h - JUMP_NOISE_HEIGHTS).max(0.0);
+                let speed = excess / ((t - pt) as f64 / fps);
+                if speed > p.max_jump_heights {
+                    out.push(t);
+                    *jumping.entry(t).or_default() += 1;
+                }
+            }
+            previous = Some((t, world));
+        }
+        candidates.push(out);
+    }
+    let camera = |t: usize| {
+        let n = jumping.get(&t).copied().unwrap_or(0);
+        n >= 3 && n as f64 >= CAMERA_JUMP_SHARE * seen.get(&t).copied().unwrap_or(1) as f64
+    };
+    let mut next_id = tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+    let mut cuts = 0;
+    let mut out = Vec::with_capacity(tracks.len());
+    for (track, splits) in tracks.into_iter().zip(candidates) {
+        let splits: Vec<usize> = splits.into_iter().filter(|&t| !camera(t)).collect();
+        if splits.is_empty() {
+            out.push(track);
+            continue;
+        }
+        cuts += splits.len();
+        let total = track.observations.len().max(1) as f32;
+        let mut bounds = vec![usize::MIN];
+        bounds.extend(splits.iter().copied());
+        bounds.push(usize::MAX);
+        for (k, w) in bounds.windows(2).enumerate() {
+            let (from, to) = (w[0], w[1]);
+            let observations: std::collections::BTreeMap<usize, _> = track.observations.range(from..to).map(|(&t, o)| (t, o.clone())).collect();
+            if observations.is_empty() {
+                continue;
+            }
+            let mut part = track.clone();
+            // La firma no se guarda por observacion: cada parte se queda con la proporcion
+            // (mismo color medio; el rol sale igual y la union ya se hizo).
+            let share = observations.len() as f32 / total;
+            part.signature_sum.iter_mut().for_each(|v| *v *= share);
+            part.review = track.review.iter().copied().filter(|&r| r >= from && r < to).collect();
+            if k > 0 {
+                part.id = next_id;
+                next_id += 1;
+                part.review.push(from);
+            }
+            part.observations = observations;
+            out.push(part);
+        }
+    }
+    (out, cuts)
+}
+
+/// Quita los tramos de cajas estimadas (sin deteccion) donde la caja tendria que moverse
+/// mas de `max_step_heights` altos en un cuadro (camara compensada), contando la entrada y
+/// la salida del tramo: medido en la app, una caja estimada saltaba de una persona a otra
+/// (hasta 36 m/s) mientras las detectadas no se movian. Mejor el hueco vacio que una caja
+/// sobre otro jugador o el pasto. Devuelve cuantos cuadros se quitaron.
+pub fn drop_impossible_estimates(tracks: &mut [Vec<CleanFrame>], max_step_heights: f64, cumulative: &[CameraMotion]) -> usize {
+    // En la imagen, subir o bajar es alejarse o acercarse: con la camara alta un pixel en
+    // vertical son varios metros mas que uno en horizontal (el salto medido de 36 m/s era
+    // casi todo vertical y en altos parecia chico). Solo para estimadas: quitar una caja
+    // inventada de mas no pierde nada visto.
+    const DEPTH_WEIGHT: f64 = 2.5;
+    let weighted = |p: &BoxPx, q: &BoxPx| {
+        let (a, b) = (p.feet(), q.feet());
+        (a[0] - b[0]).hypot((a[1] - b[1]) * DEPTH_WEIGHT)
+    };
+    let mut removed = 0;
+    for track in tracks.iter_mut() {
+        let world: Vec<BoxPx> = track.iter().map(|c| if c.frame < cumulative.len() { to_world(&c.bbox, cumulative, c.frame, false) } else { c.bbox }).collect();
+        let step = |i: usize| {
+            let (p, q) = (&world[i - 1], &world[i]);
+            let frames = (track[i].frame - track[i - 1].frame).max(1) as f64;
+            weighted(p, q) / p.height().max(q.height()).max(1.0) / frames
+        };
+        let mut drop = vec![false; track.len()];
+        let mut i = 0;
+        while i < track.len() {
+            if !track[i].interpolated {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < track.len() && track[i].interpolated {
+                i += 1;
+            }
+            // Pasos dentro del tramo y al entrar/salir (con la deteccion de cada lado).
+            let first = start.max(1);
+            let last = i.min(track.len() - 1);
+            if (first..=last).any(|k| k >= 1 && step(k) > max_step_heights) {
+                drop[start..i].iter_mut().for_each(|d| *d = true);
+            }
+        }
+        let before = track.len();
+        let mut k = 0;
+        track.retain(|_| {
+            let keep = !drop[k];
+            k += 1;
+            keep
+        });
+        removed += before - track.len();
+    }
+    removed
 }
 
 /// Paso maximo (en alturas de cuerpo por cuadro, camara compensada) entre dos
@@ -277,6 +425,17 @@ pub fn bridge_occlusions(tracks: &mut [Vec<CleanFrame>], max_gap: usize, max_alo
     use std::collections::HashMap;
     const NOBODY: usize = usize::MAX;
     let maps: Vec<HashMap<usize, BoxPx>> = tracks.iter().map(|t| t.iter().map(|c| (c.frame, c.bbox)).collect()).collect();
+    // Quienes hay en cada cuadro (en orden de track, como recorrer 0..n): antes, por
+    // cada cuadro de cada hueco se miraban todos los tracks del partido.
+    let mut by_frame: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (j, map) in maps.iter().enumerate() {
+        for &frame in map.keys() {
+            by_frame.entry(frame).or_default().push(j);
+        }
+    }
+    for list in by_frame.values_mut() {
+        list.sort_unstable();
+    }
     let in_camera = |f: usize| f < cumulative.len();
     let mut added = 0;
     for i in 0..tracks.len() {
@@ -301,7 +460,11 @@ pub fn bridge_occlusions(tracks: &mut [Vec<CleanFrame>], max_gap: usize, max_alo
                 let ef = e.feet();
                 let limit = if f == a || f == b { BRIDGE_HEIGHTS } else { BRIDGE_CORRIDOR };
                 let anchor = if f == a { Some(&mine_a) } else if f == b { Some(&mine_b) } else { None };
-                let mut list: Vec<(usize, f64)> = (0..tracks.len())
+                let mut list: Vec<(usize, f64)> = by_frame
+                    .get(&f)
+                    .map_or(&[][..], |present| present.as_slice())
+                    .iter()
+                    .copied()
                     .filter(|&j| j != i)
                     .filter_map(|j| {
                         let o = maps[j].get(&f)?;
@@ -464,11 +627,15 @@ pub fn assign_roles(tracks: &[&Tracklet], p: &TrackingParams, cuts: &[usize]) ->
     let signatures: Vec<Signature> = players.iter().map(|&k| tracks[k].mean_signature()).collect();
     let weights: Vec<f64> = players.iter().map(|&k| tracks[k].observations.len() as f64).collect();
     let n = players.len();
+    // Hellinger es simetrica: se calcula media matriz y se copia.
     let mut d = vec![0.0; n * n];
     for i in 0..n {
-        for j in 0..n {
-            d[i * n + j] = appearance::hellinger(&signatures[i], &signatures[j]);
+        for j in i + 1..n {
+            let value = appearance::hellinger(&signatures[i], &signatures[j]);
+            d[i * n + j] = value;
+            d[j * n + i] = value;
         }
+        d[i * n + i] = appearance::hellinger(&signatures[i], &signatures[i]);
     }
     let (_, medoids) = k_medoids(&d, n, &weights, 2);
     if medoids.len() < 2 {
@@ -484,9 +651,15 @@ pub fn assign_roles(tracks: &[&Tracklet], p: &TrackingParams, cuts: &[usize]) ->
     let mut sorted_cuts: Vec<usize> = cuts.to_vec();
     sorted_cuts.sort_unstable();
     sorted_cuts.dedup();
-    let shot_of = |idx: usize| sorted_cuts.iter().filter(|&&c| c <= tracks[players[idx]].first_frame()).count();
-    for shot in 0..=sorted_cuts.len() {
-        let members: Vec<usize> = (0..n).filter(|&idx| shot_of(idx) == shot).collect();
+    // Plano de cada jugador (cortes <= su primer cuadro) con busqueda binaria, y los
+    // jugadores agrupados por plano de una vez: antes, por cada plano se recorrian
+    // todos los jugadores y por cada uno todos los cortes (O(cortes^2 x jugadores)).
+    let mut by_shot: Vec<Vec<usize>> = vec![Vec::new(); sorted_cuts.len() + 1];
+    for idx in 0..n {
+        let first = tracks[players[idx]].first_frame();
+        by_shot[sorted_cuts.partition_point(|&c| c <= first)].push(idx);
+    }
+    for members in by_shot {
         if members.is_empty() {
             continue;
         }
@@ -626,6 +799,71 @@ mod tests {
         assert_eq!(groups[3], groups[4]);
         assert_ne!(groups[0], groups[3]);
         assert!(medoids.contains(&1));
+    }
+
+    /// Paso maximo por cuadro como en el motor: 7 altos por segundo a 12,5 cps.
+    const PASO: f64 = 7.0 / 12.5;
+
+    #[test]
+    fn quita_las_cajas_estimadas_que_saltan_mas_de_lo_posible() {
+        let caja = |x: f64| BoxPx { x1: x - 5.0, y1: 20.0, x2: x + 5.0, y2: 50.0 };
+        let c = |f: usize, x: f64, interpolated: bool| CleanFrame { frame: f, bbox: caja(x), interpolated };
+        let camara = [CameraMotion::IDENTITY; 32];
+        // Detectado 0-3, estimado 4-9 con un salto de 52 px (1,7 altos) en el 7, detectado 10-12.
+        let mut con_salto: Vec<CleanFrame> = (0..4).map(|f| c(f, 100.0, false)).collect();
+        con_salto.extend((4..10).map(|f| c(f, if f < 7 { 100.0 } else { 152.0 }, true)));
+        con_salto.extend((10..13).map(|f| c(f, 152.0, false)));
+        // Estimado sin saltos: se queda.
+        let tranquilo: Vec<CleanFrame> = (0..13).map(|f| c(f, 200.0 + f as f64, (4..10).contains(&f))).collect();
+        let mut tracks = vec![con_salto, tranquilo];
+        assert_eq!(drop_impossible_estimates(&mut tracks, PASO, &camara), 6);
+        assert!(tracks[0].iter().all(|f| !f.interpolated));
+        assert_eq!(tracks[0].len(), 7);
+        assert_eq!(tracks[1].len(), 13);
+        // Un salto casi vertical (en profundidad): 14 px abajo y 12 al costado en un cuadro.
+        let mut hondo: Vec<CleanFrame> = (0..4).map(|f| c(f, 100.0, false)).collect();
+        hondo.extend((4..10).map(|f| {
+            let mut x = c(f, if f < 7 { 100.0 } else { 88.0 }, true);
+            if f >= 7 {
+                x.bbox.y1 += 14.0;
+                x.bbox.y2 += 14.0;
+            }
+            x
+        }));
+        let mut hondos = vec![hondo];
+        assert_eq!(drop_impossible_estimates(&mut hondos, PASO, &camara), 6);
+        // Un salto entre detecciones (no estimadas) no lo toca: eso lo corta `split_at_jumps`.
+        let mut detectado = vec![(0..6).map(|f| c(f, if f < 3 { 100.0 } else { 200.0 }, false)).collect::<Vec<_>>()];
+        assert_eq!(drop_impossible_estimates(&mut detectado, PASO, &camara), 0);
+    }
+
+    #[test]
+    fn corta_el_track_donde_el_numero_salta_a_otra_persona() {
+        let caja = |x: f64| BoxPx { x1: x - 5.0, y1: 20.0, x2: x + 5.0, y2: 50.0 };
+        let p = TrackingParams::default();
+        let fps = 12.5;
+        let cumulative = accumulate(&[CameraMotion::IDENTITY; 40]);
+        // Camina 2 px por cuadro (0,07 altos); en el 6 el número aparece 120 px más allá
+        // (4 altos en 0,08 s: imposible); después sigue caminando.
+        let saltando: Vec<(usize, BoxPx)> = (0..12).map(|f| (f, caja(if f < 6 { 100.0 + 2.0 * f as f64 } else { 230.0 + 2.0 * f as f64 }))).collect();
+        let normal: Vec<(usize, BoxPx)> = (0..12).map(|f| (f, caja(300.0 + 3.0 * f as f64))).collect();
+        let (parts, cuts) = split_at_jumps(vec![Tracklet::for_test(7, &saltando), Tracklet::for_test(8, &normal)], &cumulative, fps, &p);
+        assert_eq!(cuts, 1);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].id, 7);
+        assert_eq!(parts[0].last_observed(), 5);
+        assert_eq!(parts[1].first_frame(), 6);
+        assert!(parts[1].review.contains(&6));
+        assert!(parts[1].id > 8, "numero nuevo: {}", parts[1].id);
+        assert_eq!(parts[2].observations.len(), 12);
+        // Con un hueco, el mismo desplazamiento a lo largo de 2 s es posible: no se corta.
+        let lento: Vec<(usize, BoxPx)> = [(0, caja(100.0)), (25, caja(220.0))].to_vec();
+        let (_, cuts) = split_at_jumps(vec![Tracklet::for_test(1, &lento)], &cumulative, fps, &p);
+        assert_eq!(cuts, 0);
+        // Si saltan muchos a la vez es la cámara mal compensada: no se corta.
+        let todos: Vec<Tracklet> = (0..4).map(|k| Tracklet::for_test(k, &(0..12).map(|f| (f, caja(50.0 * k as f64 + if f < 6 { 0.0 } else { 120.0 }))).collect::<Vec<_>>())).collect();
+        let (parts, cuts) = split_at_jumps(todos, &cumulative, fps, &p);
+        assert_eq!((parts.len(), cuts), (4, 0));
     }
 
     #[test]

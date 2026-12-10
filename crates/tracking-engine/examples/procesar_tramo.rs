@@ -16,7 +16,7 @@ use tracking_engine::player_tracking::appearance::RgbImage;
 use tracking_engine::player_tracking::detector::{init_runtime, Device, YoloxDetector};
 use tracking_engine::player_tracking::segment::SegmentProcessor;
 use tracking_engine::player_tracking::video::{probe_size, FrameReader};
-use tracking_engine::player_tracking::{track_players, TrackingParams};
+use tracking_engine::player_tracking::TrackingParams;
 
 fn tool(name: &str) -> Command {
     Command::new(std::env::var(format!("TOBBY_{}", name.to_uppercase())).unwrap_or_else(|_| name.to_string()))
@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let detector = YoloxDetector::new(Path::new(&a[4]), device, 0.2)?;
     let (w, h) = probe_size(tool("ffprobe"), video)?;
     let mut reader = FrameReader::spawn(tool("ffmpeg"), video, start, duration, fps, w, h)?;
-    let mut seg = SegmentProcessor::new(detector, fps, &params, (start * fps).round() as u64);
+    let mut seg = SegmentProcessor::new(detector, fps, &params, (start * fps).round() as u64).record_input();
     let t_load = t0.elapsed();
     let t1 = Instant::now();
     while let Some(frame) = reader.next_frame()? {
@@ -52,10 +52,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tm = seg.timing;
     let nf = seg.frames_processed().max(1) as f64;
     eprintln!("por cuadro: detector {:.0} ms, camara {:.0} ms, firmas {:.1} ms", tm.detector_ms / nf, tm.camera_ms / nf, tm.appearance_ms / nf);
-    let input = seg.finish();
+    let input = seg.recorded_input().expect("se pidio record_input");
     let t_frames = t1.elapsed();
     let t2 = Instant::now();
-    let set = track_players(&input, &params)?;
+    let set = seg.finish();
     let t_track = t2.elapsed();
     let out = Path::new(&a[6]);
     std::fs::write(out, serde_json::to_string(&set)?)?;

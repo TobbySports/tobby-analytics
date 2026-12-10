@@ -24,7 +24,7 @@ use tracking_engine::player_tracking::appearance::RgbImage;
 use tracking_engine::player_tracking::detector::{init_runtime, remembered_detector, Device};
 use tracking_engine::player_tracking::segment::SegmentProcessor;
 use tracking_engine::player_tracking::video::{probe_size, FrameReader};
-use tracking_engine::player_tracking::{track_players, TrackSet, TrackingParams};
+use tracking_engine::player_tracking::{TrackSet, TrackingParams};
 
 use crate::services::ffmpeg;
 
@@ -262,8 +262,8 @@ fn run<R: Runtime>(
         }
     }
     let mosaic_frames = seg.mosaic_frames();
-    let input = seg.finish();
-    let tracks = track_players(&input, &params).map_err(|e| e.to_string())?;
+    // El seguimiento se fue alimentando cuadro a cuadro: aca solo queda la etapa offline.
+    let tracks = seg.finish();
     let file = PlayerTrackingFile {
         version: 1,
         video_path: req.video_path.clone(),
@@ -279,8 +279,16 @@ fn run<R: Runtime>(
     if let Some(dir) = Path::new(&req.output_path).parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string(&file).map_err(|e| format!("no se pudo armar el resultado: {e}"))?;
-    std::fs::write(&req.output_path, json).map_err(|e| format!("no se pudo guardar {}: {e}", req.output_path))?;
+    // Directo al disco, sin armar antes una copia entera del resultado en memoria.
+    {
+        use std::io::Write;
+        let saved = std::fs::File::create(&req.output_path)
+            .map(std::io::BufWriter::new)
+            .map_err(|e| format!("no se pudo guardar {}: {e}", req.output_path))?;
+        let mut out = saved;
+        serde_json::to_writer(&mut out, &file).map_err(|e| format!("no se pudo armar el resultado: {e}"))?;
+        out.flush().map_err(|e| format!("no se pudo guardar {}: {e}", req.output_path))?;
+    }
     let _ = std::fs::remove_file(error_path(&req.output_path));
     Ok(Outcome::Finished(format!(
         "{} jugadores en {:.0} s ({device})",
@@ -389,6 +397,7 @@ mod tests {
 
     /// Prueba de punta a punta con un video local (no corre por defecto):
     /// TOBBY_TEST_VIDEO=ruta TOBBY_TEST_DESDE_MS=300000 cargo test -p app --release automated_tracking -- --ignored --nocapture
+    /// (opcionales: TOBBY_TEST_HASTA_MS, TOBBY_TEST_MARGEN_MS, TOBBY_TEST_SALIDA)
     #[test]
     #[ignore]
     fn sigue_un_tramo_real() {
@@ -399,14 +408,20 @@ mod tests {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0.0);
-        let out = std::env::temp_dir().join("tobby-seguimiento-prueba.json");
+        // Opcionales, para repetir un tramo ya procesado y comparar resultados.
+        let env_ms = |name: &str| std::env::var(name).ok().and_then(|s| s.parse::<f64>().ok());
+        let end = env_ms("TOBBY_TEST_HASTA_MS").unwrap_or(start + 10_000.0);
+        let margin = env_ms("TOBBY_TEST_MARGEN_MS").unwrap_or(0.0);
+        let out = std::env::var_os("TOBBY_TEST_SALIDA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("tobby-seguimiento-prueba.json"));
         let app = tauri::test::mock_app();
         let req = PlayerTrackingRequest {
             id: "prueba".into(),
             video_path: video.to_string_lossy().into(),
             start_ms: start,
-            end_ms: start + 10_000.0,
-            margin_ms: Some(0.0),
+            end_ms: end,
+            margin_ms: Some(margin),
             fps: None,
             output_path: out.to_string_lossy().into(),
         };

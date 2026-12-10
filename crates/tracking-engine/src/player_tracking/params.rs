@@ -44,6 +44,10 @@ pub struct TrackingParams {
     pub max_speed_heights: f64,
     /// Tolerancia fija de la distancia, en altos de jugador.
     pub link_margin_heights: f64,
+    /// Velocidad (altos de jugador por segundo, ya descontado el ruido de las cajas) a
+    /// partir de la cual un paso del mismo track es imposible y el track se corta ahí: lo
+    /// mas probable es que el numero haya pasado a otra persona. 7 ≈ 12,6 m/s para 1,8 m.
+    pub max_jump_heights: f64,
     /// Fuera los tracks con menos tiempo visto que esto.
     pub minimum_track_seconds: f64,
     /// Huecos de hasta este tiempo se rellenan.
@@ -89,6 +93,7 @@ impl Default for TrackingParams {
             link_similarity: 0.55,
             max_speed_heights: 4.5,
             link_margin_heights: 1.5,
+            max_jump_heights: 7.0,
             minimum_track_seconds: 1.0,
             interpolate_seconds: 1.0,
             smooth_seconds: 0.44,

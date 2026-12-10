@@ -32,7 +32,8 @@ pub use geometry::{BoxPx, CameraMotion};
 pub use offline::Role;
 pub use params::TrackingParams;
 
-use online::{FrameDetection, OnlineTracker};
+pub use online::FrameDetection;
+use online::OnlineTracker;
 
 /// Version del formato de `TrackSet`.
 pub const TRACK_SET_VERSION: u32 = 1;
@@ -124,6 +125,12 @@ pub struct TrackingStats {
     pub fragments: usize,
     pub links: usize,
     pub doubtful_links: usize,
+    /// Tracks cortados por un paso imposible (el numero paso a otra persona).
+    #[serde(default)]
+    pub jump_cuts: usize,
+    /// Cuadros de cajas estimadas quitados porque saltaban mas de lo posible.
+    #[serde(default)]
+    pub dropped_estimates: usize,
     pub tracks: usize,
     pub scene_cuts: usize,
     /// Fraccion de detecciones seguras que terminaron dentro de un track.
@@ -166,35 +173,71 @@ impl std::fmt::Display for TrackingError {
 
 impl std::error::Error for TrackingError {}
 
-/// Sigue a todos los jugadores del tramo.
-pub fn track_players(input: &TrackingInput, params: &TrackingParams) -> Result<TrackSet, TrackingError> {
-    if !(input.fps > 0.0) {
-        return Err(TrackingError::InvalidFps);
-    }
-    let fps = input.fps;
-    let mut tracker = OnlineTracker::new(params.clone(), fps);
-    let mut confident = 0usize;
-    for (t, frame) in input.frames.iter().enumerate() {
-        let mut dets = Vec::with_capacity(frame.detections.len());
-        for d in &frame.detections {
-            let signature: Signature = d
-                .signature
-                .as_slice()
-                .try_into()
-                .map_err(|_| TrackingError::InvalidSignatureLength { frame: t, length: d.signature.len() })?;
-            if d.confidence >= params.high_confidence {
-                confident += 1;
-            }
-            dets.push(FrameDetection { bbox: d.bbox, confidence: d.confidence, referee: d.referee, signature });
+/// Seguimiento que recibe los cuadros de a uno (`push`) y al final hace la etapa
+/// offline (`finish`). Solo guarda el movimiento de camara y el cambio de color de
+/// cada cuadro: antes se juntaban todas las detecciones del tramo con su firma de
+/// color (en un partido de 90 min, del orden de 1 GB) y recien despues se seguia.
+pub struct TrackingStream {
+    params: TrackingParams,
+    fps: f64,
+    width: u32,
+    height: u32,
+    first_frame: u64,
+    tracker: OnlineTracker,
+    cameras: Vec<CameraMotion>,
+    changes: Vec<f64>,
+    confident: usize,
+}
+
+impl TrackingStream {
+    pub fn new(params: &TrackingParams, fps: f64, first_frame: u64) -> Self {
+        Self {
+            params: params.clone(),
+            fps,
+            width: 0,
+            height: 0,
+            first_frame,
+            tracker: OnlineTracker::new(params.clone(), fps),
+            cameras: Vec::new(),
+            changes: Vec::new(),
+            confident: 0,
         }
-        tracker.step(t, &dets, &frame.camera, frame.scene_change);
     }
-    let fragments = tracker.finish();
+
+    /// Ancho y alto del video (se informan en el resultado).
+    pub fn set_size(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    /// Cuadros recibidos.
+    pub fn frames(&self) -> usize {
+        self.cameras.len()
+    }
+
+    /// El cuadro siguiente: sus detecciones, el movimiento de camara desde el
+    /// anterior y la diferencia de color (corte de plano si supera el umbral).
+    pub fn push(&mut self, detections: &[FrameDetection], camera: CameraMotion, scene_change: f64) {
+        let frame = self.cameras.len();
+        self.confident += detections.iter().filter(|d| d.confidence >= self.params.high_confidence).count();
+        self.tracker.step(frame, detections, &camera, scene_change);
+        self.cameras.push(camera);
+        self.changes.push(scene_change);
+    }
+
+    /// Etapa offline: une fragmentos, limpia, cubre oclusiones y asigna equipos.
+    pub fn finish(self) -> TrackSet {
+    let fragments = self.tracker.finish();
     let n_fragments = fragments.len();
-    let cameras: Vec<CameraMotion> = input.frames.iter().map(|f| f.camera).collect();
-    let changes: Vec<f64> = input.frames.iter().map(|f| f.scene_change).collect();
+    let cameras = self.cameras;
+    let changes = self.changes;
+    let params = &self.params;
+    let fps = self.fps;
+    let confident = self.confident;
     let (linked, links) = offline::link_fragments(fragments, &cameras, &changes, fps, params);
     let cumulative = geometry::accumulate(&cameras);
+    // Pasos imposibles (el numero paso a otra persona): el track se corta antes de rellenar.
+    let (linked, jump_cuts) = offline::split_at_jumps(linked, &cumulative, fps, params);
 
     let mut kept = Vec::new();
     for track in &linked {
@@ -208,6 +251,8 @@ pub fn track_players(input: &TrackingInput, params: &TrackingParams) -> Result<T
     if std::env::var("TOBBY_SIN_PUENTE").is_err() {
         offline::bridge_occlusions(&mut cleans, params.frames(params.link_seconds, fps), params.frames(BRIDGE_ALONE_SECONDS, fps), &cumulative);
     }
+    // Cajas estimadas que saltarian de una persona a otra: fuera (queda el hueco).
+    let dropped_estimates = offline::drop_impossible_estimates(&mut cleans, params.max_jump_heights / fps, &cumulative);
     for ((_, c), filled) in kept.iter_mut().zip(cleans) {
         *c = filled;
     }
@@ -218,11 +263,13 @@ pub fn track_players(input: &TrackingInput, params: &TrackingParams) -> Result<T
     let roles = offline::assign_roles(&refs, params, &cuts);
 
     let mut stats = TrackingStats {
-        frames: input.frames.len(),
+        frames: cameras.len(),
         confident_detections: confident,
         fragments: n_fragments,
         links: links.len(),
         doubtful_links: links.iter().filter(|l| l.doubtful).count(),
+        jump_cuts,
+        dropped_estimates,
         tracks: kept.len(),
         scene_cuts: changes.iter().filter(|&&c| c >= params.scene_cut_threshold).count(),
         ..Default::default()
@@ -251,16 +298,40 @@ pub fn track_players(input: &TrackingInput, params: &TrackingParams) -> Result<T
         });
     }
     stats.confident_in_tracks = covered as f64 / confident.max(1) as f64;
-    Ok(TrackSet {
+    TrackSet {
         version: TRACK_SET_VERSION,
         fps,
-        width: input.width,
-        height: input.height,
-        first_frame: input.first_frame,
+        width: self.width,
+        height: self.height,
+        first_frame: self.first_frame,
         params: params.clone(),
         tracks,
         stats,
-    })
+    }
+    }
+}
+
+
+/// Sigue a todos los jugadores del tramo.
+pub fn track_players(input: &TrackingInput, params: &TrackingParams) -> Result<TrackSet, TrackingError> {
+    if !(input.fps > 0.0) {
+        return Err(TrackingError::InvalidFps);
+    }
+    let mut stream = TrackingStream::new(params, input.fps, input.first_frame);
+    stream.set_size(input.width, input.height);
+    for (t, frame) in input.frames.iter().enumerate() {
+        let mut dets = Vec::with_capacity(frame.detections.len());
+        for d in &frame.detections {
+            let signature: Signature = d
+                .signature
+                .as_slice()
+                .try_into()
+                .map_err(|_| TrackingError::InvalidSignatureLength { frame: t, length: d.signature.len() })?;
+            dets.push(FrameDetection { bbox: d.bbox, confidence: d.confidence, referee: d.referee, signature });
+        }
+        stream.push(&dets, frame.camera, frame.scene_change);
+    }
+    Ok(stream.finish())
 }
 
 #[cfg(test)]

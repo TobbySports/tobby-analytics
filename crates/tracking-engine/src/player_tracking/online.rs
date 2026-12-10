@@ -32,13 +32,14 @@ pub struct FrameDetection {
     pub signature: Signature,
 }
 
-/// Lo que se vio de un track en un cuadro.
+/// Lo que se vio de un track en un cuadro. La firma de color no se guarda por
+/// observacion (64 valores por deteccion: en un partido de 90 min eran cientos de
+/// MB); el track lleva la suma en `signature_sum`, que es lo que usa el promedio.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
     pub bbox: BoxPx,
     pub confidence: f64,
     pub referee: f64,
-    pub signature: Signature,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +51,8 @@ pub struct Tracklet {
     hits: usize,
     pub confirmed: bool,
     pub observations: BTreeMap<usize, Observation>,
+    /// Suma de las firmas no vacias de sus observaciones (ver `mean_signature`).
+    pub signature_sum: Signature,
     /// Cuadros donde empieza una union dudosa (se llenan en la etapa offline).
     pub review: Vec<usize>,
 }
@@ -64,8 +67,43 @@ impl Tracklet {
     pub fn referee_vote(&self) -> f64 {
         self.observations.values().map(|o| o.referee).sum::<f64>() / self.observations.len().max(1) as f64
     }
+    /// Promedio normalizado de las firmas vistas (las vacias no cuentan).
     pub fn mean_signature(&self) -> Signature {
-        appearance::mean_signature(self.observations.values().map(|o| &o.signature))
+        appearance::mean_signature(std::iter::once(&self.signature_sum))
+    }
+
+    /// Agrega una observacion y su firma a la suma.
+    pub(crate) fn observe(&mut self, frame: usize, det: &FrameDetection) {
+        add_signature(&mut self.signature_sum, &det.signature);
+        self.observations.insert(frame, observation(det));
+    }
+
+    /// Une las observaciones de `other` (otro fragmento del mismo jugador).
+    pub(crate) fn absorb(&mut self, other: &mut Tracklet) {
+        let moved = std::mem::take(&mut other.observations);
+        self.observations.extend(moved);
+        let sum = other.signature_sum;
+        add_signature(&mut self.signature_sum, &sum);
+        other.signature_sum = [0.0; appearance::SIGNATURE_LEN];
+    }
+}
+
+#[cfg(test)]
+impl Tracklet {
+    /// Para pruebas: un track ya armado con esas cajas (confianza 0,9, sin firma).
+    pub(crate) fn for_test(id: u32, boxes: &[(usize, BoxPx)]) -> Tracklet {
+        let first = boxes.first().map(|b| b.1).unwrap_or(BoxPx { x1: 0.0, y1: 0.0, x2: 10.0, y2: 30.0 });
+        Tracklet {
+            id,
+            kalman: BoxKalman::new(&first, 0.05, 0.0125),
+            signature: [0.0; appearance::SIGNATURE_LEN],
+            last_frame: boxes.last().map_or(0, |b| b.0),
+            hits: boxes.len(),
+            confirmed: true,
+            observations: boxes.iter().map(|&(f, bbox)| (f, Observation { bbox, confidence: 0.9, referee: 0.0 })).collect(),
+            signature_sum: [0.0; appearance::SIGNATURE_LEN],
+            review: Vec::new(),
+        }
     }
 }
 
@@ -183,7 +221,7 @@ impl OnlineTracker {
             }
             track.last_frame = frame;
             track.hits += 1;
-            track.observations.insert(frame, observation(det));
+            track.observe(frame, det);
             if track.hits >= n_confirm {
                 track.confirmed = true;
             }
@@ -207,18 +245,19 @@ impl OnlineTracker {
             if used[j] || det.confidence < p.new_track_confidence {
                 continue;
             }
-            let mut observations = BTreeMap::new();
-            observations.insert(frame, observation(det));
-            self.active.push(Tracklet {
+            let mut track = Tracklet {
                 id: self.next_id,
                 kalman: BoxKalman::new(&det.bbox, p.kalman_position_weight, p.kalman_velocity_weight),
                 signature: det.signature,
                 last_frame: frame,
                 hits: 1,
                 confirmed: n_confirm <= 1,
-                observations,
+                observations: BTreeMap::new(),
+                signature_sum: [0.0; appearance::SIGNATURE_LEN],
                 review: Vec::new(),
-            });
+            };
+            track.observe(frame, det);
+            self.active.push(track);
             self.next_id += 1;
         }
     }
@@ -231,7 +270,17 @@ impl OnlineTracker {
 }
 
 fn observation(det: &FrameDetection) -> Observation {
-    Observation { bbox: det.bbox, confidence: det.confidence, referee: det.referee, signature: det.signature }
+    Observation { bbox: det.bbox, confidence: det.confidence, referee: det.referee }
+}
+
+/// Suma una firma si no esta vacia (como `appearance::mean_signature`).
+fn add_signature(sum: &mut Signature, signature: &Signature) {
+    if appearance::is_empty(signature) {
+        return;
+    }
+    for (total, value) in sum.iter_mut().zip(signature.iter()) {
+        *total += value;
+    }
 }
 
 /// Parecido de color; si alguna firma esta vacia (no se pudo medir) no opina.
@@ -252,4 +301,56 @@ fn iou_matrix(tracks: &[usize], dets: &[usize], active: &[Tracklet], detections:
         }
     }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn detection(x: f64, bins: &[(usize, f32)]) -> FrameDetection {
+        let mut signature = [0.0; appearance::SIGNATURE_LEN];
+        for &(bin, value) in bins {
+            signature[bin] = value;
+        }
+        appearance::normalize(&mut signature);
+        FrameDetection { bbox: BoxPx { x1: x, y1: 0.0, x2: x + 10.0, y2: 30.0 }, confidence: 0.9, referee: 0.0, signature }
+    }
+
+    fn tracklet(id: u32) -> Tracklet {
+        Tracklet {
+            id,
+            kalman: BoxKalman::new(&BoxPx { x1: 0.0, y1: 0.0, x2: 10.0, y2: 30.0 }, 0.05, 0.0125),
+            signature: [0.0; appearance::SIGNATURE_LEN],
+            last_frame: 0,
+            hits: 0,
+            confirmed: true,
+            observations: BTreeMap::new(),
+            signature_sum: [0.0; appearance::SIGNATURE_LEN],
+            review: Vec::new(),
+        }
+    }
+
+    /// La firma media con la suma agregada es la misma que el promedio de todas
+    /// las firmas vistas (lo que se calculaba antes guardando una por observacion),
+    /// tambien despues de unir dos fragmentos; las firmas vacias no cuentan.
+    #[test]
+    fn la_suma_agregada_da_el_mismo_promedio_que_todas_las_firmas() {
+        let a_dets = [detection(0.0, &[(1, 1.0)]), detection(1.0, &[(1, 0.5), (2, 0.5)]), detection(2.0, &[])];
+        let b_dets = [detection(3.0, &[(5, 1.0)]), detection(4.0, &[(1, 0.2), (5, 0.8)])];
+        let (mut a, mut b) = (tracklet(1), tracklet(2));
+        for (frame, det) in a_dets.iter().enumerate() {
+            a.observe(frame, det);
+        }
+        for (frame, det) in b_dets.iter().enumerate() {
+            b.observe(frame + 10, det);
+        }
+        a.absorb(&mut b);
+        let expected = appearance::mean_signature(a_dets.iter().chain(b_dets.iter()).map(|d| &d.signature));
+        let actual = a.mean_signature();
+        for (x, y) in expected.iter().zip(actual.iter()) {
+            assert!((x - y).abs() < 1e-6, "{x} vs {y}");
+        }
+        assert_eq!(a.observations.len(), 5);
+        assert!(b.observations.is_empty() && appearance::is_empty(&b.signature_sum));
+    }
 }

@@ -28,6 +28,32 @@ pub struct FrameSourceRequest {
     pub video_path: String,
     /// Cuadros por segundo del export: FFmpeg entrega el video a ese ritmo.
     pub fps: f64,
+    /// Tamaño de salida del export: si el video es más grande, FFmpeg lo entrega ya
+    /// achicado (un 1080p exportado a 720p eran 8,3 MB por cuadro; así, 3,7 MB).
+    #[serde(default)]
+    pub max_width: Option<u32>,
+    #[serde(default)]
+    pub max_height: Option<u32>,
+}
+
+/// Tamaño de entrega: el del video, achicado (nunca agrandado) para caber en la
+/// salida. Se compara lado largo con lado largo y corto con corto, porque los
+/// cuadros llegan sin rotar y la salida está en la orientación que se ve.
+fn delivery_size(width: u32, height: u32, max_width: Option<u32>, max_height: Option<u32>) -> (u32, u32) {
+    let (Some(max_w), Some(max_h)) = (max_width, max_height) else {
+        return (width, height);
+    };
+    if max_w == 0 || max_h == 0 {
+        return (width, height);
+    }
+    let (long_in, short_in) = (width.max(height) as f64, width.min(height) as f64);
+    let (long_out, short_out) = (max_w.max(max_h) as f64, max_w.min(max_h) as f64);
+    let scale = (long_out / long_in).min(short_out / short_in);
+    if scale >= 1.0 {
+        return (width, height);
+    }
+    let even = |value: f64| (((value / 2.0).round() as u32) * 2).max(2);
+    (even(width as f64 * scale), even(height as f64 * scale))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +106,8 @@ impl Drop for Decoder {
 pub struct Source {
     video: PathBuf,
     fps: f64,
+    /// Tamaño al que FFmpeg achica cada cuadro (None = el del archivo).
+    scaled: Option<(u32, u32)>,
     frame_bytes: usize,
     decoder: Option<Decoder>,
     last: Vec<u8>,
@@ -90,15 +118,24 @@ pub struct Source {
 
 impl Source {
     pub fn new(video: PathBuf, fps: f64, width: u32, height: u32) -> Self {
-        let frame_bytes = width as usize * height as usize * 4;
-        Self { video, fps, frame_bytes, decoder: None, last: vec![0; frame_bytes], last_index: -1, has_last: false }
+        Self::with_size(video, fps, width, height, None)
+    }
+
+    /// Como `new`, pero con los cuadros achicados a `scaled` (ancho, alto).
+    pub fn with_size(video: PathBuf, fps: f64, width: u32, height: u32, scaled: Option<(u32, u32)>) -> Self {
+        let (w, h) = scaled.unwrap_or((width, height));
+        let frame_bytes = w as usize * h as usize * 4;
+        Self { video, fps, scaled, frame_bytes, decoder: None, last: vec![0; frame_bytes], last_index: -1, has_last: false }
     }
 
     fn spawn(&self, start: f64) -> Result<Decoder, String> {
         let mut child = ffmpeg::command("ffmpeg")
             .args(["-v", "error", "-nostdin", "-noautorotate", "-ss", &format!("{:.4}", start.max(0.0)), "-i"])
             .arg(&self.video)
-            .args(["-an", "-sn", "-vf", &format!("fps={}", self.fps), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .args(["-an", "-sn", "-vf", &match self.scaled {
+                Some((w, h)) => format!("fps={},scale={w}:{h}:flags=bilinear", self.fps),
+                None => format!("fps={}", self.fps),
+            }, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -160,7 +197,9 @@ pub async fn export_frames_open(request: FrameSourceRequest) -> Result<FrameSour
         return Err(format!("cuadros por segundo no válidos: {}", request.fps));
     }
     let probe_video = video.clone();
-    let (width, height) = tokio::task::spawn_blocking(move || probe_size(&probe_video)).await.map_err(|e| e.to_string())??;
+    let (file_width, file_height) = tokio::task::spawn_blocking(move || probe_size(&probe_video)).await.map_err(|e| e.to_string())??;
+    let (width, height) = delivery_size(file_width, file_height, request.max_width, request.max_height);
+    let scaled = ((width, height) != (file_width, file_height)).then_some((width, height));
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("no se pudo abrir el canal de cuadros: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let token = random_token();
@@ -180,7 +219,7 @@ pub async fn export_frames_open(request: FrameSourceRequest) -> Result<FrameSour
             let _ = writer.send(Message::Close(None)).await;
             return;
         }
-        let mut source = Some(Source::new(video, fps, width, height));
+        let mut source = Some(Source::with_size(video, fps, file_width, file_height, scaled));
         while let Some(Ok(message)) = reader.next().await {
             let seconds = match message {
                 Message::Text(text) => text.trim().parse::<f64>().ok(),
@@ -223,6 +262,20 @@ pub async fn export_frames_open(request: FrameSourceRequest) -> Result<FrameSour
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entrega_achicado_al_tamano_de_salida_sin_agrandar() {
+        // 1080p exportado a 720p.
+        assert_eq!(delivery_size(1920, 1080, Some(1280), Some(720)), (1280, 720));
+        // Video vertical guardado sin rotar (1080x1920) y salida que se ve vertical (720x1280).
+        assert_eq!(delivery_size(1080, 1920, Some(720), Some(1280)), (720, 1280));
+        // Más chico que la salida, o sin tamaño pedido: tal cual.
+        assert_eq!(delivery_size(1280, 720, Some(1920), Some(1080)), (1280, 720));
+        assert_eq!(delivery_size(1920, 1080, None, None), (1920, 1080));
+        // Siempre lados pares.
+        let (w, h) = delivery_size(1920, 1080, Some(853), Some(480));
+        assert!(w % 2 == 0 && h % 2 == 0 && w <= 854 && h <= 480, "{w}x{h}");
+    }
 
     /// Video de prueba con FFmpeg: 2 s a 10 cps, cada cuadro de un gris distinto.
     fn sample_video(dir: &std::path::Path) -> Option<PathBuf> {
