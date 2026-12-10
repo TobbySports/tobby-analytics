@@ -3,9 +3,27 @@
     <button [disabled]="busy()" (click)="run(() => open(true))">Crear proyecto</button>
     <button [disabled]="busy()" (click)="run(() => open(false))">Abrir proyecto</button>
     <button (click)="news.show()">Novedades</button>
+    <button title="Abrir el Explorador (Ctrl+Alt+E)" (click)="openExplorer()">Explorador</button>
     <button [disabled]="busy()" (click)="run(() => backupPreferences())">Respaldar preferencias</button>
     <button [disabled]="busy()" (click)="run(() => restorePreferences())">Restaurar preferencias</button>
   </nav></header>
+  @if (projectTabs().length) {
+    <nav class="project-tabs" role="tablist" aria-label="Proyectos abiertos">
+      @for (tab of projectTabs(); track tab.key) {
+        <span class="project-tab" [class.active]="activeTabKey() === tab.key">
+          <button role="tab" [attr.aria-selected]="activeTabKey() === tab.key" [title]="tab.project?.path ?? 'Sin proyecto'"
+              [disabled]="busy()" (click)="run(() => activateTab(tab.key))">{{ tab.project?.name ?? 'Sin proyecto' }}</button>
+          <!-- Como la referencia, «Cerrar pestaña» sólo con más de una. -->
+          @if (projectTabs().length > 1) {
+            <button class="close-tab" [attr.aria-label]="'Cerrar pestaña ' + (tab.project?.name ?? 'Sin proyecto')" title="Cerrar pestaña" [disabled]="busy()"
+                (click)="run(() => closeTab(tab.key))">×</button>
+          }
+        </span>
+      }
+      <button title="Nuevo proyecto en nueva pestaña (Ctrl+Alt+N)" [disabled]="busy()" (click)="run(() => open(true, null, true))">＋</button>
+      <button title="Abrir proyecto en nueva pestaña (Ctrl+Alt+O)" [disabled]="busy()" (click)="run(() => open(false, null, true))">Abrir…</button>
+    </nav>
+  }
   @if (news.visible()) {
     <section class="news-panel" aria-label="Novedades de Tobby">
       <h2>Novedades de Tobby</h2>
@@ -15,15 +33,33 @@
       <button (click)="news.hide()">Cerrar</button>
     </section>
   }
+  @if (!workspace()) {
+    @if (startupReady()) {
+      <app-startup [recents]="recentWorkspaces()" [busy]="busy()"
+        (createWorkspace)="run(() => open(true))"
+        (openWorkspace)="run(() => open(false))"
+        (openRecent)="run(() => open(false, $event))"
+        (forgetRecent)="run(() => forgetRecent($event))" />
+    } @else {
+      <section class="startup-loading" role="status">Preparando tus proyectos…</section>
+    }
+  }
   @if (workspace(); as db) {
     @if (!coding.timeline()) {
-      <!-- Sin secuencia abierta: el organizador solo, para elegir o crear una. -->
+      <!-- Live puede crear su propia secuencia: la captura debe ser accesible también en un proyecto vacío. -->
       <section class="organizer-alone">
         @defer (on immediate) {
           <app-organizer-panel [workspace]="db" [activeTimelineId]="coding.timeline()?._id ?? null"
               (openTimeline)="run(() => select($event))" (closeTimeline)="run(() => select(''))"
-              (newWorkspace)="run(() => open(true))" (openWorkspace)="run(() => open(false))" (importVideo)="run(() => importVideoInto($event))" />
+              (newWorkspace)="run(() => open(true, null, $event))" (openWorkspace)="run(() => open(false, null, $event))" (closeWorkspace)="run(() => closeActiveProject())" (closeTab)="run(() => closeActiveTab())" [tabCount]="projectTabs().length" (importVideo)="run(() => importVideoInto($event))" />
         } @placeholder { <p role="status">Cargando el organizador…</p> }
+        <details class="empty-live">
+          <summary>Grabar en vivo</summary>
+          <p>Usa una cámara, una URL/RTMP o graba sólo la codificación. Tobby creará y abrirá la secuencia automáticamente.</p>
+          @defer (on interaction) {
+            <app-capture-panel [workspaceId]="db.id" [parentId]="focusedFolderId()" />
+          } @placeholder { <p>Abre esta sección para preparar la captura.</p> }
+        </details>
       </section>
     }
     @if (coding.timeline()) {
@@ -34,7 +70,7 @@
           @defer (on immediate) {
             <app-organizer-panel [workspace]="db" [activeTimelineId]="coding.timeline()?._id ?? null"
               (openTimeline)="run(() => select($event))" (closeTimeline)="run(() => select(''))"
-              (newWorkspace)="run(() => open(true))" (openWorkspace)="run(() => open(false))" (importVideo)="run(() => importVideoInto($event))" />
+              (newWorkspace)="run(() => open(true, null, $event))" (openWorkspace)="run(() => open(false, null, $event))" (closeWorkspace)="run(() => closeActiveProject())" (closeTab)="run(() => closeActiveTab())" [tabCount]="projectTabs().length" (importVideo)="run(() => importVideoInto($event))" />
           } @placeholder { <p role="status">Cargando el organizador…</p> }
         </ng-template>
         <ng-template appLayoutPanel="player" panelTitle="Reproductor">
@@ -67,13 +103,44 @@
         <ng-template appLayoutPanel="events" panelTitle="Eventos">
       <fieldset class="plain" [disabled]="busy()">
         <button (click)="run(() => importEvents())">Importar XML / CSV</button>
-        <button [disabled]="coding.codes().length < 2" (click)="run(() => merge())">Unir según orden de códigos</button>
+        <details>
+          <summary>Unir secuencias…</summary>
+          <div class="merge-form">
+            <label><input type="checkbox" [(ngModel)]="mergeOrdered"> Ordenado (sigue el orden de los códigos)</label>
+            <label><input type="checkbox" [(ngModel)]="mergeStrict"> Estricto (sin eventos de otros códigos en medio)</label>
+            <label>Brecha máxima (s)
+              <input type="number" min="0" step="1" [(ngModel)]="mergeMaxGapSeconds" placeholder="Sin límite">
+            </label>
+            <label><input type="checkbox" [(ngModel)]="mergeInterrupt"> Interrumpir si aparece otro código</label>
+            <button [disabled]="coding.codes().length < 2" (click)="run(() => merge())">Unir</button>
+          </div>
+        </details>
         <button [disabled]="!coding.events().length" (click)="run(() => clips())">Crear recortes del filtro</button>
         <label>Filtrar por código <select [(ngModel)]="selectedCode"><option value="">Todos</option>
           @for (code of coding.codes(); track code._id) { <option [value]="code._id">{{ code.name }}</option> }
         </select></label>
         @defer (on immediate) {
-          <app-coding-events-table [codeId]="selectedCode" (seek)="seekToEvent($event)" (createClips)="run(() => clipsOf($event))" />
+          <app-coding-events-table [codeId]="selectedCode" (seek)="seekToEvent($event)" />
+        }
+        @if (selectedEvent(); as ev) {
+          <div class="event-settings">
+            <h4>Ajustes del evento</h4>
+            <label>Color
+              <input type="color" [value]="$any(ev).options.color?.color ?? '#2e4580'" (change)="run(() => coding.setEventColor($any(ev)._id, $any($event.target).value))">
+            </label>
+            @if (coding.tags().length) {
+              <fieldset class="event-tags">
+                <legend>Etiquetas</legend>
+                @for (tag of coding.tags(); track tag._id) {
+                  <label class="tag-check">
+                    <input type="checkbox" [checked]="$any(ev).tagIds.includes(tag._id)"
+                      (change)="run(() => toggleEventTag($any(ev)._id, $any(ev).tagIds, tag._id, $any($event.target).checked))">
+                    {{ tag.name }}
+                  </label>
+                }
+              </fieldset>
+            }
+          </div>
         }
       </fieldset>
         </ng-template>
@@ -102,11 +169,11 @@
         </ng-template>
         <ng-template appLayoutPanel="export" panelTitle="Exportar">
           @defer (on immediate) {
-            <app-export-panel [workspace]="db" [currentTimelineId]="coding.timeline()?._id ?? null" />
+            <app-export-panel [workspace]="db" [currentTimelineId]="coding.timeline()?._id ?? null" (openOrigin)="run(() => openExportOrigin($event))" />
           }
         </ng-template>
         <ng-template appLayoutPanel="capture" panelTitle="Cámara">
-          @defer (on immediate) { <app-capture-panel (recorded)="run(() => importCapturedVideo($event))" /> }
+          @defer (on immediate) { <app-capture-panel [workspaceId]="workspace()?.id ?? null" [parentId]="focusedFolderId()" /> }
         </ng-template>
         <ng-template appLayoutPanel="communication" panelTitle="Compartir en vivo">
           @defer (on immediate) { <app-communication-panel /> }
@@ -127,6 +194,11 @@
     <button [disabled]="busy()" (click)="pendingImportPath.set(null)">Cancelar importación</button>
   }
 </main>
+<!-- El Explorador (pantalla completa); se carga al abrirlo. -->
+@if (explorer.isOpen()) {
+  @defer (on immediate) { <app-explorer /> }
+}
+<app-export-container-dialog />
 <!-- Capas de toda la app: notificaciones, menú del clic derecho, ventanas bloqueantes y barra de estado. -->
 @defer (on idle) {
   <app-notifications-center />

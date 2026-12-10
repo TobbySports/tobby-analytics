@@ -2,7 +2,12 @@ use chrono::Utc;
 use shared_types::models::database::container::Container;
 use uuid::Uuid;
 
-pub fn create_container(workspace_id: &str, parent_id: Option<&str>, name: &str, order: i32) -> Container {
+pub fn create_container(
+    workspace_id: &str,
+    parent_id: Option<&str>,
+    name: &str,
+    order: i32,
+) -> Container {
     let now = Utc::now().timestamp_millis() as f64;
     Container {
         id: format!("container|{}", Uuid::new_v4()),

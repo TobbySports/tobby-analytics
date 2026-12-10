@@ -1,4 +1,5 @@
 import { AnimationTimeType, AnimationType } from '../../../models/rendering/animations/animation-type.model';
+import { addLiveAnimations } from '../../playback/live-animations';
 import { AnimationEasing, applyEasing } from './easing';
 
 // Transiciones de los objetos dibujados (aparecer, desaparecer, latir...).
@@ -145,6 +146,23 @@ interface Entry {
  */
 export class RendererAnimationEngine {
   private readonly _entries = new Map<string, Entry>();
+  private _revision = 0;
+  private _liveCount = 0;
+
+  /** Cambia cada vez que se agrega o quita una animación. */
+  get revision(): number {
+    return this._revision;
+  }
+
+  /** Hay animaciones que se mueven con el reloj aunque el video esté en pausa. */
+  hasLiveAnimations(): boolean {
+    return this._liveCount > 0;
+  }
+
+  private _changeLive(delta: number): void {
+    this._liveCount += delta;
+    addLiveAnimations(delta);
+  }
   private _lastTime = 0;
   private _lastAccumulated = 0;
 
@@ -154,7 +172,10 @@ export class RendererAnimationEngine {
 
   add(renderer: AnimatableRenderer, animation: RendererAnimation): string {
     const uniqueId = `${renderer.objectId}|${animation.type}|${animation.id}`;
+    if (this._entries.get(uniqueId)?.animation.timeType === AnimationTimeType.AccumulatedTime) this._changeLive(-1);
     this._entries.set(uniqueId, { renderer, animation });
+    this._revision++;
+    if (animation.timeType === AnimationTimeType.AccumulatedTime) this._changeLive(1);
     return uniqueId;
   }
 
@@ -163,7 +184,10 @@ export class RendererAnimationEngine {
     if (!entry) {
       return;
     }
-    this._entries.delete(uniqueId);
+    if (this._entries.delete(uniqueId)) {
+      this._revision++;
+      if (entry.animation.timeType === AnimationTimeType.AccumulatedTime) this._changeLive(-1);
+    }
     for (const target of entry.animation.targetParams) {
       entry.renderer.applyAnimationValue(target.container, null, entry.animation);
     }

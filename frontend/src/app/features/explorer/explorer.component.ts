@@ -1,0 +1,97 @@
+import { Component, inject, ViewEncapsulation } from '@angular/core';
+import { ExplorerService, ExplorerView } from './core/explorer.service';
+import { ExplorerDialogsService } from './explorer-dialogs.service';
+import { ExplorerFlowsService } from './explorer-flows.service';
+import { ExplorerSearchComponent } from './explorer-search.component';
+import { ExplorerWorkspacesComponent } from './explorer-workspaces.component';
+
+/**
+ * El Explorador de Tobby, a pantalla completa sobre la app (como Nexus
+ * Explorer de la referencia): barra con minimizar y cerrar, sus dos pantallas
+ * y las ventanitas de sesiones.
+ */
+@Component({
+  selector: 'app-explorer',
+  imports: [ExplorerWorkspacesComponent, ExplorerSearchComponent],
+  template: `
+    @if (explorer.isOpen() && !explorer.minimized()) {
+      <div class="explorer" role="dialog" aria-label="Explorador">
+        <div class="titlebar">
+          <span class="badge" aria-hidden="true">⌕</span>
+          <span class="title">Explorador</span>
+          <span class="grow"></span>
+          <button type="button" class="icon" aria-label="Minimizar el Explorador" title="Minimizar" (click)="explorer.minimized.set(true)">–</button>
+          <button type="button" class="icon" aria-label="Cerrar el Explorador" title="Cerrar" (click)="flows.requestClose()">✕</button>
+        </div>
+        <div class="content">
+          @if (explorer.view() === view.WorkspaceSelection) {
+            <app-explorer-workspaces (cancel)="flows.requestClose()" />
+          } @else {
+            <app-explorer-search />
+          }
+        </div>
+
+        @if (dialogs.current(); as dialog) {
+          <div class="modal-backdrop">
+            <form class="modal" (submit)="$event.preventDefault()">
+              @switch (dialog.kind) {
+                @case ('create-session') {
+                  <h3>Crear Nueva Sesión</h3>
+                  <label>Nombre de la sesión <input #name type="text" [value]="dialog.name" (keydown.enter)="dialog.resolve({ name: name.value, copySettings: copy.checked }); dialogs.done()"></label>
+                  <label class="check"><input #copy type="checkbox"> Copiar la configuración de la sesión actual</label>
+                  <p class="hint">Incluye los proyectos seleccionados, las secuencias de codificación, los criterios de búsqueda, los filtros y las selecciones actuales.</p>
+                  <div class="buttons">
+                    <button type="button" class="ghost" (click)="dialog.resolve(null); dialogs.done()">Cancelar</button>
+                    <button type="button" class="primary" [disabled]="!name.value.trim()" (click)="dialog.resolve({ name: name.value.trim(), copySettings: copy.checked }); dialogs.done()">Crear</button>
+                  </div>
+                }
+                @case ('rename-session') {
+                  <h3>Renombrar Sesión</h3>
+                  <input #rename type="text" aria-label="Nombre" [value]="dialog.name" (keydown.enter)="dialog.resolve(rename.value.trim() || null); dialogs.done()">
+                  <div class="buttons">
+                    <button type="button" class="ghost" (click)="dialog.resolve(null); dialogs.done()">Cancelar</button>
+                    <button type="button" class="primary" (click)="dialog.resolve(rename.value.trim() || null); dialogs.done()">Renombrar</button>
+                  </div>
+                }
+                @case ('name') {
+                  <h3>{{ dialog.title }}</h3>
+                  <input #named type="text" aria-label="Nombre" [value]="dialog.name" (keydown.enter)="dialog.resolve(named.value.trim() || null); dialogs.done()">
+                  <div class="buttons">
+                    <button type="button" class="ghost" (click)="dialog.resolve(null); dialogs.done()">Cancelar</button>
+                    <button type="button" class="primary" (click)="dialog.resolve(named.value.trim() || null); dialogs.done()">Aceptar</button>
+                  </div>
+                }
+                @case ('save-session') {
+                  <h3>Cambios de sesión sin guardar</h3>
+                  <p>Tienes cambios sin guardar en la sesión actual. ¿Quieres guardarlos antes de continuar?</p>
+                  <div class="buttons">
+                    <button type="button" class="ghost" (click)="dialog.resolve('cancel'); dialogs.done()">Cancelar</button>
+                    <button type="button" class="ghost" (click)="dialog.resolve('discard'); dialogs.done()">Descartar</button>
+                    <button type="button" class="primary" (click)="dialog.resolve('save'); dialogs.done()">Guardar</button>
+                  </div>
+                }
+                @case ('confirm-close') {
+                  <h3>¿Cerrar el Explorador?</h3>
+                  <p>¿Estás seguro de que quieres cerrar el Explorador? Se perderá cualquier selección no guardada.</p>
+                  <label class="check"><input #again type="checkbox"> No volver a mostrar</label>
+                  <div class="buttons">
+                    <button type="button" class="ghost" (click)="dialog.resolve({ close: false, dontShowAgain: false }); dialogs.done()">Cancelar</button>
+                    <button type="button" class="primary" (click)="dialog.resolve({ close: true, dontShowAgain: again.checked }); dialogs.done()">Cerrar</button>
+                  </div>
+                }
+              }
+            </form>
+          </div>
+        }
+      </div>
+    }
+  `,
+  styleUrl: './explorer.css',
+  encapsulation: ViewEncapsulation.None,
+})
+export class ExplorerComponent {
+  protected readonly explorer = inject(ExplorerService);
+  protected readonly dialogs = inject(ExplorerDialogsService);
+  protected readonly flows = inject(ExplorerFlowsService);
+  protected readonly view = ExplorerView;
+}

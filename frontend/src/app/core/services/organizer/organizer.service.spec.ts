@@ -224,6 +224,19 @@ describe('OrganizerService: elementos', () => {
     expect(observables.getCanNavigateFocusedPath()).toBe(true);
   });
 
+  it('navegar abre la vecina en el reproductor enfocado (el de codificación, el que se ve en Tobby)', async () => {
+    const ws = await newWorkspace();
+    const a = await organizer.addTimelineWithType(ws, TimelineType.Slide, null, null, false);
+    const b = await organizer.addTimelineWithType(ws, TimelineType.TacticalBoard, null, null, false);
+    organizer.setWorkspaceRenderedElements(ws, [a!._id, b!._id]);
+    playback.getFocusedKind = () => PlaybackKind.Coding;
+    const observables = organizer.getWorkspaceObservablesByWorkspaceId(ws)!;
+    await organizer.setTimeline(a!, organizer['_databaseService'].get(ws)!.workspace, { timelineType: TimelineType.Coding });
+    await organizer.nextElement(ws);
+    expect(observables.getWorkspaceTimelineByPlaybackId('playback-coding')?.timeline._id).toBe(b!._id);
+    expect(observables.getWorkspaceTimelineByPlaybackId('playback-annotation')).toBeFalsy();
+  });
+
   it('abrir un timeline marca si su video existe', async () => {
     const ws = await newWorkspace();
     fake.probes.set('D:/a.mp4', PROBE);

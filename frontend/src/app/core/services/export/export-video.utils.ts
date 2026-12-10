@@ -22,6 +22,8 @@ export interface ExportItem {
   timeline: TimelineDocument;
   /** Pausas de la secuencia (el video queda quieto en ellas). */
   pauses?: readonly SequencePause[];
+  /** Tramo de otra secuencia (un evento de codificación): sus dibujos son los de esa secuencia. */
+  sourceTimelineId?: string;
 }
 
 export interface ExportFilePlan {
@@ -91,17 +93,20 @@ export function mostRepeated<T>(values: readonly T[], key: (value: T) => string 
 
 /** Tamaño de salida (par): el más repetido de los videos o el elegido. */
 export function outputSize(settings: Pick<ExportVideoSettings, 'videoSizeType' | 'videoResolution'>, items: readonly ExportItem[]): { width: number; height: number } {
-  const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
+  const even = (v: number, max: number) => Math.min(max, Math.max(2, Math.round((Number.isFinite(v) ? v : 2) / 2) * 2));
   if (settings.videoSizeType.selected !== 'most-repeated') {
-    return { width: even(settings.videoResolution.x.value), height: even(settings.videoResolution.y.value) };
+    return { width: even(settings.videoResolution.x.value, 7680), height: even(settings.videoResolution.y.value, 4320) };
   }
   const sizes = items.map((item) => item.timeline.medias[0]?.video).filter((v) => v && v.width > 0 && v.height > 0).map((v) => ({ width: v!.width, height: v!.height }));
   const size = mostRepeated(sizes, (s) => `${s.width}x${s.height}`) ?? { width: 1920, height: 1080 };
-  return { width: even(size.width), height: even(size.height) };
+  return { width: even(size.width, 7680), height: even(size.height, 4320) };
 }
 
 /** Cuadros por segundo de salida: el más repetido o el elegido ('25', '30'...). */
-export function outputFps(settings: Pick<ExportVideoSettings, 'videoFrameRateType'>, items: readonly ExportItem[]): number {
+export function outputFps(settings: Pick<ExportVideoSettings, 'videoFrameRateType' | 'customFrameRate'>, items: readonly ExportItem[]): number {
+  if (settings.videoFrameRateType.selected === 'custom') {
+    return Math.min(240, Math.max(1, Number(settings.customFrameRate?.value) || 30));
+  }
   const chosen = Number(settings.videoFrameRateType.selected);
   if (Number.isFinite(chosen) && chosen > 0) return chosen;
   const rates = items.map((item) => item.timeline.fps || item.timeline.medias[0]?.video.fps || 0).filter((fps) => fps > 0);

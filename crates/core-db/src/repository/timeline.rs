@@ -79,11 +79,22 @@ impl Db {
     }
 
     pub fn get_timeline(&self, id: &str) -> rusqlite::Result<Option<Timeline>> {
-        self.conn().query_row("SELECT * FROM timelines WHERE id = ?1", params![id], row_to_timeline).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM timelines WHERE id = ?1",
+                params![id],
+                row_to_timeline,
+            )
+            .optional()
     }
 
-    pub fn list_timelines_by_workspace(&self, workspace_id: &str) -> rusqlite::Result<Vec<Timeline>> {
-        let mut stmt = self.conn().prepare("SELECT * FROM timelines WHERE workspace_id = ?1 ORDER BY order_index")?;
+    pub fn list_timelines_by_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> rusqlite::Result<Vec<Timeline>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT * FROM timelines WHERE workspace_id = ?1 ORDER BY order_index")?;
         let rows = stmt.query_map(params![workspace_id], row_to_timeline)?;
         rows.collect()
     }
@@ -100,7 +111,8 @@ impl Db {
     }
 
     pub fn delete_timeline(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM timelines WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM timelines WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

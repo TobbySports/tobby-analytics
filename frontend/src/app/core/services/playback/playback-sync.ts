@@ -10,7 +10,8 @@ import type { PlaybackTimes } from './playback.model';
 // tipo de timeline para que, por ejemplo, el reproductor de codificacion no
 // reaccione a lo que pasa en uno de anotacion.
 
-export type PlaybackSyncMessage =
+/** Cada mensaje dice de qué reproductor sale: el mismo en otra ventana (ej. la segunda pantalla) siempre lo atiende. */
+export type PlaybackSyncMessage = { playbackId?: string } & (
   | { type: 'play'; timelineType: TimelineType | null; reverse: boolean }
   | { type: 'pause'; timelineType: TimelineType | null; sync: boolean; timeCode: TimeCodeOptions; timeCodeEnd: TimeCodeOptions }
   | { type: 'seek'; timelineType: TimelineType | null; timeCode: TimeCodeOptions; timeCodeEnd: TimeCodeOptions; isSeeking: boolean; force: boolean }
@@ -19,7 +20,9 @@ export type PlaybackSyncMessage =
   | { type: 'delay'; timelineType: TimelineType | null; delay: number }
   | { type: 'use-timeline-time-code'; timelineType: TimelineType | null; value: boolean }
   | { type: 'mute'; timelineType: TimelineType | null; mute: boolean }
-  | { type: 'can-navigate'; timelineType: TimelineType | null; canNavigate: boolean };
+  | { type: 'can-navigate'; timelineType: TimelineType | null; canNavigate: boolean }
+  | { type: 'element'; timelineType: TimelineType | null; direction: 'next' | 'previous' }
+);
 
 export interface PlaybackSyncChannel {
   publish(message: PlaybackSyncMessage): void;

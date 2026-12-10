@@ -1,7 +1,7 @@
 import { createFreehandOptions, createLineOptions } from '../../factories/rendering/line-options.factory';
 import { shapeFromGesture } from './drawing-gesture';
 import { AnnotationDatabase } from '../database/annotation-database';
-import { createCircleOptions, createPolygonOptions, createRingAnnotationOptions, createShapePlanarAnnotationOptions } from '../../factories/rendering/shape-options.factory';
+import { createCircleOptions, createPolygonOptions, createRingAnnotationOptions, createShape3dOptions, createShapePlanarAnnotationOptions } from '../../factories/rendering/shape-options.factory';
 import { createGroupVideoAnnotationOptions } from '../../factories/rendering/group-options.factory';
 import { describe, expect, it, vi } from 'vitest';
 import { BehaviorSubject } from 'rxjs';
@@ -28,7 +28,7 @@ import { RendererUserData, RenderingCanvasType, RenderingType } from './renderin
 /** GPU simulada: registra que se dibujo y en que destino. */
 function createFakeGpu() {
   let target: THREE.WebGLRenderTarget | null = null;
-  const gpu: GpuRenderer & { renders: { scene: THREE.Object3D; target: THREE.WebGLRenderTarget | null }[]; sizes: [number, number][]; disposed: boolean } = {
+  const gpu: GpuRenderer & { renders: { scene: THREE.Object3D; camera: THREE.Camera; target: THREE.WebGLRenderTarget | null }[]; sizes: [number, number][]; disposed: boolean } = {
     autoClear: true,
     outputColorSpace: '',
     renders: [],
@@ -42,7 +42,7 @@ function createFakeGpu() {
     setClearAlpha: () => {},
     clear: () => {},
     clearDepth: () => {},
-    render: (scene) => gpu.renders.push({ scene, target }),
+    render: (scene, camera) => gpu.renders.push({ scene, camera, target }),
     dispose: () => (gpu.disposed = true),
   };
   return gpu;
@@ -176,6 +176,33 @@ describe('orden de dibujo', () => {
 });
 
 describe('RenderEngine', () => {
+  it('usa la cámara calibrada solo para escenas 3D sin cámara propia', () => {
+    const { engine, gpu } = createEngine();
+    const renderer = ready(new SquareRenderer(createContext(engine), '3d', { is3d: { checked: true } }));
+    renderer.set3dPerspective(true);
+    const calibrated = new THREE.Camera();
+    engine.setCalibratedCamera3d(calibrated);
+    engine.render();
+    expect(gpu.renders.find((entry) => entry.scene.userData['is3d'])?.camera).toBe(calibrated);
+    engine.setCalibratedCamera3d(null);
+    engine.render();
+    expect(gpu.renders.filter((entry) => entry.scene.userData['is3d']).at(-1)?.camera).toBe(engine.getCamera3d());
+  });
+
+  it('con otra cámara calibrada (ej. otro zoom en pausa) los dibujos se vuelven a actualizar', () => {
+    const { engine } = createEngine();
+    const renderer = ready(new SquareRenderer(createContext(engine), '3d-zoom', { is3d: { checked: true } }));
+    const update = vi.spyOn(renderer, 'update');
+    engine.update(null);
+    const before = update.mock.calls.length;
+    // Mismo cuadro: sin cambios no se actualiza otra vez.
+    engine.update(null);
+    expect(update.mock.calls.length).toBe(before);
+    engine.setCalibratedCamera3d(new THREE.Camera());
+    engine.update(null);
+    expect(update.mock.calls.length).toBe(before + 1);
+  });
+
   it('prepara la GPU y solo dibuja cuando algo cambio', () => {
     const { engine, gpu } = createEngine();
     expect(gpu.autoClear).toBe(false);
@@ -213,7 +240,7 @@ describe('RenderEngine', () => {
     for (let i = 0; i < 100; i++) {
       engine.zoomIn();
     }
-    expect(engine.getCamera2dZoom()).toBe(4);
+    expect(engine.getCamera2dZoom()).toBe(10);
     engine.resetZoom();
     expect(engine.getCamera2dZoom()).toBe(1);
     expect(zooms.length).toBeGreaterThan(0);
@@ -331,6 +358,17 @@ describe('VideoRenderer', () => {
     expect(video.texture!.flipY).toBe(false);
     expect(video.texture!.colorSpace).toBe(THREE.SRGBColorSpace);
     expect(video.areResourcesReady).toBe(true);
+  });
+
+  it('como la referencia: sin renderizado directo en GPU el cuadro se copia por la CPU antes de dibujarse', () => {
+    const element = document.createElement('video');
+    const { video } = createVideo(media(1920, 1080), element);
+    expect(video.directGpuRendering).toBe(true);
+    video.setDirectGpuRendering(false);
+    expect(video.texture).toBeInstanceOf(THREE.CanvasTexture);
+    expect(video.texture!.flipY).toBe(false);
+    video.setDirectGpuRendering(true);
+    expect(video.texture).toBeInstanceOf(THREE.VideoTexture);
   });
 
   it('entra centrado en el lienzo y respeta la rotacion del archivo', () => {
@@ -501,6 +539,142 @@ describe('conexion con el reproductor', () => {
     item.options = options;
     return item;
   }
+
+  it('no guarda visualizaciones 3D sin calibración activa y explica el motivo', () => {
+    const rejected = vi.fn();
+    const { controller, save } = canvasFor({ onDrawingRejected: rejected });
+    const shape = doc('annotation|3d-no-field', VideoComponentType.Shape3d, {
+      position: { x: { value: 0.2 }, y: { value: 0.3 }, z: { value: 0 } },
+    });
+
+    (controller as any)._saveAnnotation(shape, true);
+
+    expect(save).not.toHaveBeenCalled();
+    expect(rejected).toHaveBeenCalledWith('field-calibration-required');
+    controller.tearDown();
+  });
+
+  it('con pausas en la secuencia, la calibración y el tracking se leen en el tiempo del video', () => {
+    // Pausa de 1 s a 3 s: a los 5 s de la secuencia se ve el segundo 3 del video.
+    const { controller, playback } = canvasFor({ pauses: () => [{ start: 1000, end: 3000 }] });
+    const frameAt = vi.fn(() => ({ frame_index: 0 }));
+    (controller as any)._fieldCalibrationPlayer = { frameAt };
+    playback.seekTime(5000);
+    expect((controller as any)._hasActiveFieldCalibration()).toBe(true);
+    expect(frameAt).toHaveBeenLastCalledWith(3000);
+    // Dentro de la pausa, el cuadro congelado (el del inicio de la pausa).
+    playback.seekTime(2000);
+    (controller as any)._hasActiveFieldCalibration();
+    expect(frameAt).toHaveBeenLastCalledWith(1000);
+    expect((controller as any)._context.mediaTimeMs(5000)).toBe(3000);
+    controller.tearDown();
+  });
+
+  it('una línea 3D dibujada (ej. la «Distancia») guarda sus puntos en coordenadas de cancha', () => {
+    const draft = doc('annotation|line-3d', VideoComponentType.Line, createLineOptions({ is3d: { checked: true } }, null, null, null, null));
+    const { controller, save, emit } = canvasFor({ newAnnotation: () => draft });
+    // Cancha simulada: el césped que se ve en (x, y) del lienzo es (x/2, y/2).
+    vi.spyOn(controller.engine, 'groundPointAtCanvas').mockImplementation((x, y) => ({ x: x / 2, y: y / 2 }));
+    controller.setDrawingTool('line');
+    // Del (0,2; 0,2) al (0,6; 0,4) del lienzo.
+    emit('dragstart', { x: 0.6, y: 0.4 }, null, { x: 0.4, y: 0.2 });
+    emit('dragend', { x: 0.6, y: 0.4 }, null, { x: 0.4, y: 0.2 });
+    expect(save).toHaveBeenCalledTimes(1);
+    const options = save.mock.calls[0][0].options;
+    // Antes quedaba (0,4; 0,3): el punto medio del lienzo leído como si fuera de cancha.
+    expect([options.position.x.value, options.position.y.value].map((v: number) => +v.toFixed(4))).toEqual([0.2, 0.15]);
+    const ends = options.points.map((p: any) => [p.x.value + options.position.x.value, p.y.value + options.position.y.value].map((v: number) => +v.toFixed(4)));
+    expect(ends).toEqual([[0.1, 0.1], [0.3, 0.2]]);
+    controller.tearDown();
+  });
+
+  it('arrastrar un dibujo 3D lo mueve sobre el césped, también si sigue a un jugador', () => {
+    const { controller } = canvasFor();
+    (controller as any)._hasActiveFieldCalibration = () => true;
+    // El césped se ve al doble en el lienzo.
+    vi.spyOn(controller.engine, 'canvasPointOfGround').mockImplementation((x, y) => ({ x: x * 2, y: y * 2 }));
+    vi.spyOn(controller.engine, 'groundPointAtCanvas').mockImplementation((x, y) => ({ x: x / 2, y: y / 2 }));
+    const line = doc('annotation|drag-3d', VideoComponentType.Line, createLineOptions({ is3d: { checked: true }, position: { x: { value: 0.3 }, y: { value: 0.2 }, z: { value: 0 } } }, null, null, null, null));
+    (controller as any)._dragAnchor = new THREE.Vector3(0.3, 0.2, 0);
+    let moved = (controller as any)._translateForDrag(line, 0.2, 0);
+    // 0,2 del lienzo son 0,1 de cancha (antes se sumaba 0,2 tal cual).
+    expect(moved.options.position.x.value).toBeCloseTo(0.4);
+    expect(moved.options.position.y.value).toBeCloseTo(0.2);
+    // Con jugador la posición es un desplazamiento desde sus pies: se suma lo mismo.
+    const tracked = doc('annotation|drag-3d-tracked', VideoComponentType.Ring, { is3d: { checked: true }, position: { x: { value: 0.01 }, y: { value: 0 }, z: { value: 0 } } });
+    (controller as any)._dragAnchor = new THREE.Vector3(0.5, 0.5, 0);
+    moved = (controller as any)._translateForDrag(tracked, 0.2, 0);
+    expect(moved.options.position.x.value).toBeCloseTo(0.11);
+    controller.tearDown();
+  });
+
+  it('guarda la Forma 3D con la posición estable que entrega la calibración', () => {
+    const rejected = vi.fn();
+    const { controller, save } = canvasFor({ onDrawingRejected: rejected });
+    const shape = doc('annotation|3d-field', VideoComponentType.Shape3d, {
+      position: { x: { value: 0.2 }, y: { value: 0.3 }, z: { value: 0 } },
+    });
+    vi.spyOn(controller as any, '_fieldPointAtCanvas').mockReturnValue({ x: 0.42, y: 0.31 });
+
+    (controller as any)._saveAnnotation(shape);
+
+    expect(rejected).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][0].options.fieldPosition).toEqual({ x: 0.42, y: 0.31 });
+    controller.tearDown();
+  });
+
+  it('no guarda una forma plana anclada al césped sin un cuadro calibrado', () => {
+    const rejected = vi.fn();
+    const { controller, save } = canvasFor({ onDrawingRejected: rejected });
+    const shape = doc('annotation|ground-no-field', VideoComponentType.ShapePlanar, {
+      is3d: { checked: true },
+      position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } },
+      size: { x: { value: 0.1 }, y: { value: 0.1 } },
+    });
+
+    (controller as any)._saveAnnotation(shape, true);
+
+    expect(save).not.toHaveBeenCalled();
+    expect(rejected).toHaveBeenCalledWith('field-calibration-required');
+    controller.tearDown();
+  });
+
+  it('al editar una forma 3D sin cuadro calibrado no la descarta ni avisa', () => {
+    const rejected = vi.fn();
+    const { controller, save } = canvasFor({ onDrawingRejected: rejected });
+    const planar = doc('annotation|ground-edit', VideoComponentType.ShapePlanar, {
+      is3d: { checked: true },
+      position: { x: { value: 0.5 }, y: { value: 0.3 }, z: { value: 0 } },
+      size: { x: { value: 0.1 }, y: { value: 0.1 } },
+    });
+    const cube = doc('annotation|cube-edit', VideoComponentType.Shape3d, {
+      position: { x: { value: 0.2 }, y: { value: 0.3 }, z: { value: 0 } },
+      fieldPosition: { x: 0.4, y: 0.3 },
+    });
+
+    (controller as any)._saveAnnotation(planar);
+    (controller as any)._saveAnnotation(cube);
+
+    expect(rejected).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1][0].options.fieldPosition).toEqual({ x: 0.4, y: 0.3 });
+    controller.tearDown();
+  });
+
+  it('mover una Forma 3D recalcula su punto de la cancha', () => {
+    const { controller, save } = canvasFor();
+    const cube = doc('annotation|cube-move', VideoComponentType.Shape3d, {
+      position: { x: { value: 0.6 }, y: { value: 0.5 }, z: { value: 0 } },
+      fieldPosition: { x: 0.1, y: 0.1 },
+    });
+    vi.spyOn(controller as any, '_fieldPointAtCanvas').mockReturnValue({ x: 0.55, y: 0.2 });
+
+    (controller as any)._saveAnnotation(cube);
+
+    expect(save.mock.calls[0][0].options.fieldPosition).toEqual({ x: 0.55, y: 0.2 });
+    controller.tearDown();
+  });
 
   it('los hijos cuelgan de su grupo y arrastrar un hijo mueve el grupo entero', () => {
     const { controller, save, emit } = canvasFor();
@@ -682,6 +856,26 @@ describe('conexion con el reproductor', () => {
     controller.input.setSelection([id]);
     const renderer = controller.engine.getRendererObject(id) as BaseObjectRenderer;
     expect(renderer.rootGroupObject.children.filter(child => child.userData['annotationPointIndex'] !== undefined || child.userData['annotationResizeCorner'])).toHaveLength(0);
+    controller.tearDown();
+  });
+
+  it('un dibujo 3D (cubo) no tiene esquinas 2D: se elige y se arrastra entero', () => {
+    const id = 'annotation|cubo';
+    const item = doc(id, VideoComponentType.Shape3d, createShape3dOptions({ position: { x: { value: 0.5 }, y: { value: 0.5 }, z: { value: 0 } } }, null, id, 'db'));
+    const { controller, save, emit } = canvasFor();
+    controller.setAnnotations([item]);
+    controller.input.setSelection([id]);
+    const renderer = controller.engine.getRendererObject(id) as BaseObjectRenderer;
+    expect(renderer.rootGroupObject.children.filter(child => child.userData['annotationResizeCorner'])).toHaveLength(0);
+    const hit = { rendererId: id, object: (renderer as any).mesh };
+    emit('dragstart', { x: 0.5, y: 0.5 }, hit);
+    emit('drag', { x: 0.6, y: 0.55 }, hit, { x: 0.1, y: 0.05 });
+    emit('dragend', { x: 0.6, y: 0.55 }, hit, { x: 0.1, y: 0.05 });
+    expect(save).toHaveBeenCalledTimes(1);
+    const saved = save.mock.calls[0][0].options;
+    expect(saved.position.x.value).toBeCloseTo(0.6);
+    expect(saved.position.y.value).toBeCloseTo(0.55);
+    expect(saved.scale.x.value).toBe(item.options!['scale'].x.value);
     controller.tearDown();
   });
 

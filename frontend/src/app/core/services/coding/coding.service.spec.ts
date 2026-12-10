@@ -9,6 +9,7 @@ import { WorkspaceDatabases } from '../database/workspace-databases';
 import { UndoRedoService } from '../undo-redo.service';
 import { CodingElementsService } from './coding-elements.service';
 import { CodingService } from './coding.service';
+import { CodingPadService } from './coding-pad.service';
 import { DuplicateCodingImportError } from './coding-import';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -26,6 +27,67 @@ describe('Codificacion por timeline', () => {
     service = TestBed.inject(CodingService);
     elements = TestBed.inject(CodingElementsService);
     service.selectTimeline(ref);
+  });
+
+  it('un cambio de este equipo lleva la fecha de ahora; uno de un celular conserva la suya y avisa su origen', async () => {
+    const origins: (string | null)[] = [];
+    elements.changes$.subscribe(({ origin }) => origins.push(origin));
+    service.addCode('Pase');
+    service.startRecording(service.codes()[0]._id, 100);
+    service.finishRecording(500);
+    const event = service.events()[0];
+    vi.spyOn(Date, 'now').mockReturnValue(9_000_000);
+    service.setEventInterval(event._id, 200, 750);
+    expect(service.events()[0].dateUpdate).toBe(9_000_000);
+    elements.save('ws', [{ ...service.events()[0], endTime: 800, dateUpdate: 42 }], [], null, 'tel-1');
+    expect(service.events()[0]).toMatchObject({ endTime: 800, dateUpdate: 42 });
+    expect(origins.at(-1)).toBe('tel-1');
+    // Deshacer cuenta como cambio de este equipo.
+    await TestBed.inject(UndoRedoService).undo();
+    expect(origins.at(-1)).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('borrar un código compartido con otra secuencia solo lo quita de esta, y también sus vínculos como destino', () => {
+    db.updateMany(D.Timeline, ['timeline-2'], [{}]);
+    service.addCode('Ataque');
+    service.addCode('Defensa');
+    const [ataque, defensa] = service.codes();
+    // «Ataque» también está en otra secuencia, con un evento allí.
+    elements.save('ws', [{ ...ataque, timelineIds: ['timeline-1', 'timeline-2'] }], [], null);
+    service.record(ataque._id, 5000);
+    const otherEvent = { ...service.events()[0], _id: 'coding-event|otra', timelineId: 'timeline-2' };
+    elements.save('ws', [otherEvent], [], null);
+    // Un vínculo absoluto donde «Ataque» es el destino.
+    const link = createCodingLink({ options: { sourceId: { selected: defensa._id }, destinationId: { selected: ataque._id } } }, ref);
+    elements.save('ws', [link], [], null);
+    service.removeCodes([ataque._id]);
+    expect(service.codes().map((c) => c.name)).toEqual(['Defensa']);
+    expect(service.events()).toEqual([]);
+    expect(service.links()).toEqual([]);
+    // En la otra secuencia el código sigue y su evento no queda apuntando a un código inexistente.
+    const kept = db.getById(D.CodingCode, ataque._id)!;
+    expect(kept.timelineIds).toEqual(['timeline-2']);
+    expect(db.getById(D.CodingEvent, 'coding-event|otra')).not.toBeNull();
+  });
+
+  it('el panel de codificación tampoco borra un código compartido, y Convertir no repite el número', () => {
+    const pad = TestBed.inject(CodingPadService);
+    db.updateMany(D.Timeline, ['timeline-2'], [{}]);
+    const a = pad.addCode('A');
+    pad.addCode('B');
+    pad.addCode('C');
+    const shared = service.codes().find((c) => c._id === a)!;
+    elements.save('ws', [{ ...shared, timelineIds: ['timeline-1', 'timeline-2'] }], [], null);
+    pad.remove([a]);
+    expect(service.codes().map((c) => c.name)).toEqual(['B', 'C']);
+    expect(db.getById(D.CodingCode, a)!.timelineIds).toEqual(['timeline-2']);
+    // Convertir una etiqueta en código: el número sale del más alto + 1, no de la cantidad.
+    const tag = pad.addTag('Presión');
+    const converted = pad.convert(tag, D.CodingCode);
+    const orders = service.codes().map((c) => c.order);
+    expect(new Set(orders).size).toBe(orders.length);
+    expect(service.codes().find((c) => c._id === converted)!.order).toBe(Math.max(...orders));
   });
 
   it('edita el intervalo de un evento y lo restaura con deshacer', async () => {
@@ -142,5 +204,94 @@ describe('Codificacion por timeline', () => {
     first.position.x.value = 10;
     expect(first.rotation2d.x.value).toBe(0);
     expect(createBaseRendererOptions().position.x.value).toBe(0);
+  });
+
+  it('fusiona los eventos superpuestos de cada código en uno (como Metrica), en un paso de deshacer', async () => {
+    service.addCode('Pase');
+    service.addCode('Tiro');
+    const [pase, tiro] = service.codes();
+    service.record(pase._id, 2000, 1000);
+    service.record(pase._id, 3000, 1500); // pisa al anterior
+    service.record(pase._id, 3500, 2900); // pisa al anterior (encadenado)
+    service.record(pase._id, 6000, 5000); // aparte
+    service.record(tiro._id, 1800, 1200); // otro código: no se toca
+    expect(service.mergeOverlappingEvents()).toBe(2);
+    expect(service.events().filter((e) => e.codeId === pase._id).map((e) => [e.startTime, e.endTime])).toEqual([[1000, 3500], [5000, 6000]]);
+    expect(service.events().filter((e) => e.codeId === tiro._id)).toHaveLength(1);
+    await TestBed.inject(UndoRedoService).undo();
+    expect(service.events()).toHaveLength(5);
+    await db.flush();
+  });
+
+  it('mover eventos a la fila de otro código cambia su código en un solo paso', async () => {
+    service.addCode('Pase');
+    service.addCode('Tiro');
+    const [pase, tiro] = service.codes();
+    service.record(pase._id, 2000, 1000);
+    service.record(pase._id, 4000, 3000);
+    const ids = service.events().map((e) => e._id);
+    expect(service.moveEvents(ids.map((id, i) => ({ id, startTime: 1500 + i * 2000, endTime: 2500 + i * 2000, codeId: tiro._id })))).toBe(2);
+    expect(service.events().map((e) => [e.codeId, e.startTime])).toEqual([[tiro._id, 1500], [tiro._id, 3500]]);
+    await TestBed.inject(UndoRedoService).undo();
+    expect(service.events().map((e) => [e.codeId, e.startTime])).toEqual([[pase._id, 1000], [pase._id, 3000]]);
+    await db.flush();
+  });
+
+  it('el código fusionado queda debajo del último de origen y los números no se repiten', async () => {
+    service.addCode('Pase');
+    service.addCode('Tiro');
+    service.addCode('Gol');
+    const [pase, tiro] = service.codes();
+    service.duplicateCodes([pase._id]);
+    expect(service.codes().map((c) => c.originalOrder)).toEqual([0, 3, 1, 2]);
+    service.record(pase._id, 2000, 1000);
+    service.record(tiro._id, 3000, 2100);
+    vi.mocked(invoke).mockImplementation(async command => command === 'merge_coding_sequences' ? [[0, 1]] : undefined);
+    expect(await service.mergeSequencesFromEvents(service.events().map((e) => e._id), { ordered: true, strict: true }, { maxGap: null, interruptOnForeignEvent: false })).toBe(1);
+    expect(service.codes().map((c) => c.name)).toEqual(['Pase', 'Pase copia', 'Tiro', 'Pase + Tiro', 'Gol']);
+    expect(service.codes()[3].originalOrder).toBe(4);
+    service.reassignCodeOrder();
+    expect(service.codes().map((c) => c.originalOrder)).toEqual([0, 1, 2, 3, 4]);
+    await db.flush();
+  });
+
+  it('siguiente/anterior evento como Metrica: por inicio desde la aguja, y entre los elegidos dando la vuelta', async () => {
+    service.addCode('Pase');
+    const code = service.codes()[0]._id;
+    for (const [start, end] of [[1000, 2000], [5000, 6000], [9000, 10000]]) service.record(code, end, start);
+    const [a, b, c] = service.events().map((e) => e._id);
+    expect(service.adjacentEvent('next', 3000)?._id).toBe(b);
+    expect(service.eventIdPlayed()).toBe(b);
+    expect(service.selectedEventIds()).toEqual([b]);
+    expect(service.adjacentEvent('next', 5000)?._id).toBe(c);
+    expect(service.adjacentEvent('next', 9000)?._id).toBe(a); // da la vuelta
+    expect(service.adjacentEvent('previous', 1000)?._id).toBe(c);
+    service.selectEvents([a, c]);
+    service.setEventIdPlayed(a);
+    expect(service.adjacentEvent('next', 0)?._id).toBe(c); // entre los elegidos
+    expect(service.adjacentEvent('next', 0)?._id).toBe(a);
+    await db.flush();
+  });
+
+  it('exportar eventos como video: un tramo de la secuencia por evento, sin guardarlo', async () => {
+    db.updateMany(D.Timeline, [ref._id], [{ start: 0, end: 60_000, startOffset: 0, endOffset: 0, name: 'Partido',
+      medias: [{ type: 'video', video: { filePath: 'videos/p.mp4' } }] } as any]);
+    service.addCode('Gol');
+    const code = service.codes()[0]._id;
+    service.record(code, 8000, 6000);
+    const built = service.eventExportTimelines(service.events().map((e) => e._id))!;
+    expect(built.title).toBe('Gol');
+    expect(built.sourceTimelineId).toBe(ref._id);
+    expect(built.timelines.map((t) => [t.name, t.startOffset, t.endOffset])).toEqual([['Gol - 1', 6000, 52_000]]);
+    expect(db.getAll(D.Timeline)).toHaveLength(1);
+    await db.flush();
+  });
+
+  it('añadir evento en la aguja: dura al menos un cuadro', async () => {
+    service.addCode('Pase');
+    const id = service.addEventAt(service.codes()[0]._id, 1000);
+    const event = service.events().find((e) => e._id === id)!;
+    expect(event.endTime - event.startTime).toBeGreaterThanOrEqual(40);
+    await db.flush();
   });
 });

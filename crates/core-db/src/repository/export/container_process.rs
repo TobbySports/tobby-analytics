@@ -33,7 +33,10 @@ fn row_to_container_process(row: &Row) -> rusqlite::Result<ExportContainerProces
 }
 
 impl Db {
-    pub fn insert_export_container_process(&self, p: &ExportContainerProcess) -> rusqlite::Result<()> {
+    pub fn insert_export_container_process(
+        &self,
+        p: &ExportContainerProcess,
+    ) -> rusqlite::Result<()> {
         self.conn().execute(
             "INSERT INTO export_container_processes (id, status, progress, name, settings, container_ids) VALUES (?1,?2,?3,?4,?5,?6)",
             params![
@@ -44,13 +47,25 @@ impl Db {
         Ok(())
     }
 
-    pub fn get_export_container_process(&self, id: &str) -> rusqlite::Result<Option<ExportContainerProcess>> {
+    pub fn get_export_container_process(
+        &self,
+        id: &str,
+    ) -> rusqlite::Result<Option<ExportContainerProcess>> {
         self.conn()
-            .query_row("SELECT * FROM export_container_processes WHERE id = ?1", params![id], row_to_container_process)
+            .query_row(
+                "SELECT * FROM export_container_processes WHERE id = ?1",
+                params![id],
+                row_to_container_process,
+            )
             .optional()
     }
 
-    pub fn update_export_container_process_progress(&self, id: &str, status: ExportStatus, progress: f64) -> rusqlite::Result<()> {
+    pub fn update_export_container_process_progress(
+        &self,
+        id: &str,
+        status: ExportStatus,
+        progress: f64,
+    ) -> rusqlite::Result<()> {
         self.conn().execute(
             "UPDATE export_container_processes SET status=?2, progress=?3 WHERE id=?1",
             params![id, serde_json::to_string(&status).unwrap(), progress],
@@ -59,7 +74,10 @@ impl Db {
     }
 
     pub fn delete_export_container_process(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM export_container_processes WHERE id = ?1", params![id])?;
+        self.conn().execute(
+            "DELETE FROM export_container_processes WHERE id = ?1",
+            params![id],
+        )?;
         Ok(())
     }
 }

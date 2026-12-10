@@ -4,7 +4,7 @@ import type { ColorField, SelectedField, ValueField, Vector2 } from '../../../fa
 import type { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import { cssAlpha, cssToThreeColor } from '../../../utils/color.utils';
 import type { ReadonlyTimeCode } from '../../playback/playback.class';
-import { BaseObjectRenderer, RenderingContext } from '../base-object.renderer';
+import { BaseObjectRenderer, PlayerFoot, RenderingContext } from '../base-object.renderer';
 import type { Vec3 } from '../geometry/curve.utils';
 import { FillMaterial, FillType } from '../geometry/fill-material';
 import { RibbonLineMaterial } from '../geometry/line-material';
@@ -38,6 +38,8 @@ export interface LineLikeOptions extends AnnotationBaseRendererOptions {
   hasArrow?: { checked: boolean };
   isDashed?: { checked: boolean };
   tOpacity?: ValueField;
+  /** Cantidad explícita de chevrones para flechas dinámicas (0 = automática). */
+  nSegments?: ValueField;
 }
 
 /** Ancho de una linea por unidad de `widthMultiplier` (como la referencia: 0,01 a cada lado). */
@@ -110,6 +112,131 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
     this.refreshGeometry();
   }
 
+  /** Une a los jugadores que sigue (línea y polígono, como la referencia con dos jugadores por tramo). */
+  protected get joinsTracks(): boolean {
+    return false;
+  }
+
+  /**
+   * Como la referencia (onUpdateTrackIds + _updateTracking): los jugadores reemplazan los
+   * puntos de la línea empezando por el final; los primeros (puntos − jugadores) quedan
+   * fijos donde se pusieron (TrackSource.Custom). Con un jugador y dos puntos, la línea
+   * sale del punto fijo y termina en el jugador; con más jugadores que puntos, pasa por
+   * todos en el orden en que se agregaron (si el primero se repite al final, el polígono
+   * se cierra en él). Si a un jugador no se lo ve, se esconden los tramos que lo tocan.
+   */
+  protected override applyTrackPositions(feet: readonly (PlayerFoot | null)[]): boolean {
+    if (!this.joinsTracks || feet.length < 1) {
+      this._trackIdsByPoint = [];
+      if (this._pointsOverride && this.joinsTracks) {
+        this._hiddenSegments = null;
+        this.setPointsOverride(null);
+      }
+      return false;
+    }
+    const ids = this.trackIds;
+    const own = this.options.points.map((p): Vec3 => [p.x.value, p.y.value, 0]);
+    // El jugador que cierra el polígono (el primero repetido al final) no cuenta cuando
+    // quedan puntos fijos: como la referencia, se quita al empezar a usarlos.
+    const closing = ids.length > 1 && ids[0] === ids[ids.length - 1];
+    const unique = closing ? feet.length - 1 : feet.length;
+    const custom = Math.max(0, own.length - unique);
+    const trackFeet = custom > 0 && closing ? feet.slice(0, -1) : feet;
+    const trackIds = custom > 0 && closing ? ids.slice(0, -1) : ids;
+    this._trackIdsByPoint = [...own.slice(0, custom).map(() => null), ...trackIds.slice(0, trackFeet.length)];
+    // En 3D los pies se llevan al césped (antes se usaban las coordenadas del lienzo y la
+    // línea caía fuera de la cancha).
+    const world = trackFeet.map((f) => (f ? this.trackedWorldPoint(f) : null));
+    if (!custom && world.every((p) => !p)) {
+      this.setTrackingHidden(true);
+      return true;
+    }
+    this.setTrackingHidden(false);
+    const root = this.rootGroupObject;
+    root.updateWorldMatrix(true, false);
+    const tracked = world.map((p): Vec3 | null => {
+      if (!p) return null;
+      const local = root.worldToLocal(p.clone());
+      return [local.x, local.y, this.is3d ? local.z : 0];
+    });
+    // Los puntos fijos son los propios (relativos a la posición, como en la referencia:
+    // posición + punto).
+    this.setTrackSegments([...own.slice(0, custom), ...tracked]);
+    return true;
+  }
+
+  /** Jugador de cada punto de la línea (`null` = punto fijo puesto a mano). */
+  private _trackIdsByPoint: (string | null)[] = [];
+
+  /** Cantidad de tramos (pares de puntos seguidos). */
+  get segmentCount(): number {
+    return Math.max(0, this.getPoints().length - 1);
+  }
+
+  /** La línea une jugadores en este cuadro (cada tramo lleva su propia copia de los hijos). */
+  get tracksSegments(): boolean {
+    return this._trackIdsByPoint.some((id) => id !== null);
+  }
+
+  /** Jugadores en los extremos del tramo `i` (`null` = punto fijo). */
+  segmentTrackIds(i: number): [string | null, string | null] {
+    return [this._trackIdsByPoint[i] ?? null, this._trackIdsByPoint[i + 1] ?? null];
+  }
+
+  /** El tramo `i` no se dibuja porque a uno de sus jugadores no se lo ve. */
+  isSegmentHidden(i: number): boolean {
+    return !!this._hiddenSegments?.has(i);
+  }
+
+  /**
+   * Marco del tramo `i` (en el espacio de la raíz de la línea): donde va lo que cuelga de
+   * ese tramo, con el mismo anclaje que el primero (como las instancias por tramo de la
+   * referencia).
+   */
+  segmentFrame(i: number, target = new THREE.Matrix4()): THREE.Matrix4 {
+    const points = this.getPoints();
+    const a = this.options.anchorPointVisualization;
+    const frame = this._anchorFrame(points[i], points[i + 1], a.x.value, a.y.value, a.z.value);
+    return target.compose(frame.position, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), frame.rotation), new THREE.Vector3(1, 1, 1));
+  }
+
+  /**
+   * Tramos visibles de una línea que une jugadores: como la referencia (un tramo por
+   * par de jugadores), si a uno no se lo ve sólo se esconden los tramos que lo tocan;
+   * el resto sigue a la vista. Sin huecos es una sola línea.
+   */
+  protected setTrackSegments(points: (Vec3 | null)[]): void {
+    if (points.every((p) => !!p)) {
+      this._hiddenSegments = null;
+      this.setPointsOverride(points as Vec3[]);
+      return;
+    }
+    // Se dibuja la línea entera con los puntos que faltan interpolados de sus vecinos y se
+    // ocultan (con un hueco) los tramos que tocan a un jugador que no se ve.
+    const filled = points.map((p, i) => p ?? points.slice(i + 1).find((q) => !!q) ?? [...points].slice(0, i).reverse().find((q) => !!q)!) as Vec3[];
+    this._hiddenSegments = new Set(points.flatMap((p, i) => (p ? [] : [i - 1, i])).filter((i) => i >= 0 && i < points.length - 1));
+    this.setPointsOverride(filled);
+  }
+
+  /** Tramos (índice del primer punto) que no se dibujan porque falta un jugador. */
+  private _hiddenSegments: Set<number> | null = null;
+  protected get hiddenSegments(): ReadonlySet<number> | null {
+    return this._hiddenSegments;
+  }
+
+  /**
+   * Extremos del tramo `i` en coordenadas del mundo (lienzo en 2D, cancha en 3D). Lo usa
+   * el texto de «Distancia» para medir cuando un extremo es un punto puesto a mano, como
+   * la referencia con los puntos sin jugador (TrackSource.Custom).
+   */
+  segmentWorld(i: number): [THREE.Vector3, THREE.Vector3] | null {
+    const points = this.getPoints();
+    if (i < 0 || i + 1 >= points.length) return null;
+    const root = this.rootGroupObject;
+    root.updateWorldMatrix(true, false);
+    return [new THREE.Vector3(...points[i]).applyMatrix4(root.matrixWorld), new THREE.Vector3(...points[i + 1]).applyMatrix4(root.matrixWorld)];
+  }
+
   /** Color que pone el padre (ej. fuera de juego automatico); `null` vuelve al propio. */
   setColorOverride(color: string | null): void {
     if (color === this._colorOverride) return;
@@ -130,13 +257,19 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
       group.rotation.z = 0;
       return;
     }
-    const [a, b] = points;
+    const frame = this._anchorFrame(points[0], points[1], x, y, z);
+    group.position.copy(frame.position);
+    group.rotation.z = frame.rotation;
+  }
+
+  /** Punto y giro del anclaje sobre el tramo de `a` a `b`. */
+  private _anchorFrame(a: Vec3 | undefined, b: Vec3 | undefined, x: number, y: number, z: number): { position: THREE.Vector3; rotation: number } {
+    if (!a || !b) return { position: new THREE.Vector3(a?.[0] ?? 0, a?.[1] ?? 0, z), rotation: 0 };
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
     const length = Math.hypot(dx, dy) || 0.0001;
     const side = 2 * LineAnchorUnit * this.options.widthMultiplier.value * y;
-    group.position.set(a[0] + dx * x + (dy / length) * side, a[1] + dy * x - (dx / length) * side, z);
-    group.rotation.z = Math.atan2(dy, dx);
+    return { position: new THREE.Vector3(a[0] + dx * x + (dy / length) * side, a[1] + dy * x - (dx / length) * side, z), rotation: Math.atan2(dy, dx) };
   }
 
   /** Recorrido a dibujar a partir de los puntos. */
@@ -159,7 +292,7 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
 
   /** Corrimiento de la sombra: 3 píxeles en 2D y 0,0025 de la cancha en 3D (como la referencia). */
   private get _shadowOffset(): number {
-    return this.is3d ? ShadowOffset3d : (ShadowOffsetPixels / Math.max(1, this.renderEngine.getWidth())) * this.renderEngine.getAspectRatio();
+    return this.is3d ? ShadowOffset3d : ((ShadowOffsetPixels * this.renderEngine.getDisplayScale()) / Math.max(1, this.renderEngine.getWidth())) * this.renderEngine.getAspectRatio();
   }
 
   protected get isClosed(): boolean {
@@ -216,9 +349,11 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
       this.options.isPlanar.checked,
       this.options.tMax?.value ?? 1,
       this.options.fixedArrow?.checked ?? true,
+      this.options.nSegments?.value ?? 0,
       this.animationDatas['curveIn']?.progress,
       this.animationDatas['curveOut']?.progress,
       this.renderEngine.getWidth(),
+      this._hiddenSegments ? [...this._hiddenSegments] : null,
     ]);
     if (!force && key === this._geometryKey) {
       return;
@@ -292,6 +427,11 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
 
   /** Cuanto se ve: hasta `tMax` y segun las transiciones de dibujar/borrar. */
   private _visibleRange(): [number, number] {
+    return this.visibleRange();
+  }
+
+  /** Tramo visible [desde, hasta] de la curva (0..1); las estelas lo cambian. */
+  protected visibleRange(): [number, number] {
     const tMax = this.options.tMax?.value ?? 1;
     const inProgress = this.animationDatas['curveIn']?.progress;
     const outProgress = this.animationDatas['curveOut']?.progress;
@@ -312,8 +452,9 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
   /** Tramos de la linea: cada par de puntos seguidos (y el cierre si es cerrada). */
   private _segments(points: Vec3[]): [Vec3, Vec3][] {
     const segments: [Vec3, Vec3][] = [];
-    for (let i = 0; i < points.length - 1; i++) segments.push([points[i], points[i + 1]]);
-    if (this.isClosed && points.length > 2) segments.push([points[points.length - 1], points[0]]);
+    const hidden = this._hiddenSegments;
+    for (let i = 0; i < points.length - 1; i++) if (!hidden?.has(i)) segments.push([points[i], points[i + 1]]);
+    if (this.isClosed && points.length > 2 && !hidden?.has(points.length - 1)) segments.push([points[points.length - 1], points[0]]);
     return segments;
   }
 
@@ -347,9 +488,12 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
   private _rebuild(): void {
     const points = this.getPoints();
     this._path = this.buildPath(points);
-    if (this.drawsBySegment && (points.length > 2 || (this.isClosed && points.length > 2))) {
+    const gaps = !!this._hiddenSegments?.size;
+    if (gaps || (this.drawsBySegment && (points.length > 2 || (this.isClosed && points.length > 2)))) {
       this._rebuildBySegment(points);
-      this._rebuildFill(points);
+      // Con un jugador fuera de cuadro el área no está completa: sin relleno.
+      if (gaps) this.fillMesh.visible = false;
+      else this._rebuildFill(points);
       const anchor = this.options.anchorPointVisualization;
       this.updateAnchorPoint(anchor.x.value, anchor.y.value, anchor.z.value);
       return;
@@ -389,9 +533,10 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
     const lengths = visible.length >= 2 ? cumulativeLengths(visible) : [0];
     const total = lengths[lengths.length - 1];
     if (this.arrowType === 'dynamic' && !closed) {
-      let count = total / ChevronLength / (this.options.widthMultiplier.value * 0.5);
+      let count = this.options.nSegments?.value ?? 0;
+      if (count <= 0) count = total / ChevronLength / (this.options.widthMultiplier.value * 0.5);
       const height = this.options.height?.value ?? 0;
-      if (this.is3d && height > 0) count *= 1 + height * 5;
+      if ((this.options.nSegments?.value ?? 0) <= 0 && this.is3d && height > 0) count *= 1 + height * 5;
       return { data: buildChevrons(visible, Math.max(1, Math.round(count)), width, thickness), dashEnd: 1 };
     }
     const fixedArrow = this.options.fixedArrow?.checked ?? true;

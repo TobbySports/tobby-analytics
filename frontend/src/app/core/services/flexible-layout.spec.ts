@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DefaultLayout } from './flexible-layout.service';
+import { DefaultLayout, LayoutPresets } from './flexible-layout.service';
 import { findPanel, LayoutState, MaxColumns, MinColumnWidth, movePanel, normalizeLayout, nudgePanel, resizeColumns, toggleCollapsed } from './flexible-layout.utils';
 
 const ids = ['player', 'coding', 'events', 'annotations', 'inspector', 'presets', 'canvas-options'];
@@ -66,5 +66,15 @@ describe('disposición de paneles', () => {
     const state = toggleCollapsed(base(), 'player');
     expect(state.columns[0].panels[0].collapsed).toBe(true);
     expect(toggleCollapsed(state, 'player').columns[0].panels[0].collapsed).toBe(false);
+  });
+
+  it('ofrece nueve disposiciones completas y válidas', () => {
+    expect(LayoutPresets).toHaveLength(9);
+    for (const preset of LayoutPresets) {
+      const state = normalizeLayout(preset.layout, ids, DefaultLayout);
+      expect(state.columns.flatMap((column) => column.panels.map((panel) => panel.id)).sort()).toEqual([...ids].sort());
+      expect(widths(state)).toBeCloseTo(1);
+      expect(state.columns.every((column) => column.panels.length > 0)).toBe(true);
+    }
   });
 });

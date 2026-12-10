@@ -11,6 +11,7 @@ import { FlexibleLayoutService } from '../../../core/services/flexible-layout.se
 import type { RendererAnimation } from '../../../core/services/rendering/animations/renderer-animation-engine';
 import { AnnotationEditorService } from '../../../core/services/rendering/annotation-editor.service';
 import { DrawingSessionService } from '../../../core/services/rendering/drawing-session.service';
+import { AutomatedTrackingDataService } from '../../../core/services/automated-tracking-data.service';
 import { buildSettingsTabs, readControl, settingsHierarchy, writeControl, type BuiltControl, type BuiltGroup, type BuiltTab } from '../../../core/services/rendering/element-settings/element-settings';
 import { getAt, type SettingsControl, type SettingsMenuItem, type SettingsTabType } from '../../../core/services/rendering/element-settings/element-settings.model';
 import { fillMenu, menuClick, type SettingsAction, type SettingsContext } from '../../../core/services/rendering/element-settings/element-settings.rules';
@@ -34,12 +35,20 @@ interface PendingEdit {
  * lo propio del control). Los cambios se ven mientras se ajustan y se guardan
  * al soltar, en un solo paso de deshacer.
  */
+import { CodeSettingsComponent } from './code-settings.component';
+import { TagSettingsComponent } from './tag-settings.component';
+import { CodingService } from '../../../core/services/coding/coding.service';
+
 @Component({
   selector: 'app-element-settings',
-  imports: [SettingsControlComponent, SelectFieldComponent],
+  imports: [SettingsControlComponent, SelectFieldComponent, CodeSettingsComponent, TagSettingsComponent],
   template: `
     @if (session.selection().length > 1) {
       <p class="empty">Múltiples elementos seleccionados</p>
+    } @else if (!item() && selectedTagId(); as tagId) {
+      <app-tag-settings [tagId]="tagId" />
+    } @else if (!item() && selectedCodeId(); as codeId) {
+      <app-code-settings [codeId]="codeId" />
     } @else if (!item()) {
       <p class="empty">No hay elemento seleccionado</p>
     } @else if (!tabs().length) {
@@ -102,8 +111,20 @@ interface PendingEdit {
                             <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="addOptions(control)" [disabled]="control.disabled"
                               (edit)="$event.phase === 'end' && addTransition(control, $event.value)" />
                           </div>
+                        } @else if (control.def.id === 'trackIds') {
+                          <!-- Jugadores a los que sigue el dibujo (del tracking de clip completo o por tramo). -->
+                          <div class="list" (contextmenu)="openControlMenu($event, control)">
+                            @for (trackId of trackValues(control); track $index; let i = $index) {
+                              <div class="item track" (contextmenu)="openItemMenu($event, control, i)">
+                                <app-select-field [ariaLabel]="'Anclar a'" [value]="trackId" [options]="playerOptions(trackId)" [disabled]="control.disabled"
+                                  (edit)="$event.phase === 'end' && setTrack(control, i, $any($event.value))" />
+                                <button type="button" class="menu" aria-label="Menú del jugador" (click)="openItemMenu($event, control, i)">⋮</button>
+                              </div>
+                            }
+                            <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="addPlayerOptions(control)" [disabled]="control.disabled"
+                              (edit)="$event.phase === 'end' && addTrack(control, $any($event.value))" />
+                          </div>
                         } @else {
-                          <!-- Jugadores: hace falta el seguimiento automático. -->
                           <div class="list">
                             <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="[{ value: '', label: control.def.label }]" [disabled]="true" />
                           </div>
@@ -177,6 +198,20 @@ interface PendingEdit {
 })
 export class ElementSettingsComponent {
   protected readonly session = inject(DrawingSessionService);
+  private readonly _playerTracking = inject(AutomatedTrackingDataService);
+  private readonly _mediaId = computed(() => this.session.target()?.timeline.medias[0]?.id ?? null);
+  private readonly _coding = inject(CodingService);
+  /** Sin dibujo elegido, un código elegido en la secuencia muestra sus ajustes (como la referencia). */
+  protected readonly selectedCodeId = computed(() => {
+    const ids = this._coding.selectedCodeIds();
+    return ids.length === 1 && this._coding.codes().some((code) => code._id === ids[0]) ? ids[0] : null;
+  });
+  /** Sin dibujo elegido y sin código elegido, una etiqueta elegida en el pad muestra sus ajustes. */
+  protected readonly selectedTagId = computed(() => {
+    if (this.selectedCodeId()) return null;
+    const ids = this._coding.selectedTagIds();
+    return ids.length === 1 && this._coding.tags().some((tag) => tag._id === ids[0]) ? ids[0] : null;
+  });
   private readonly _editor = inject(AnnotationEditorService);
   private readonly _visualizations = inject(VisualizationService);
   private readonly _menu = inject(ContextMenuService);
@@ -202,9 +237,12 @@ export class ElementSettingsComponent {
   });
 
   private readonly _env = computed(() => ({
-    ...this._visualizations.sceneContext(this.session.target()),
+    ...this._visualizations.sceneContext(this.session.target(), this.session.currentTime()),
+    // Con tracking de jugadores del video, los dibujos se pueden anclar a ellos.
+    hasTracking: !!this._playerTracking.result(this._mediaId()),
     hasBall: false,
     aspect: this.session.aspect(),
+    surfaces: this.session.target()?.timeline.medias[0]?.surfaces ?? [],
     favorites: (item: AnnotationDocument) => this._visualizations.favoritesOf(this.session.items(), item),
   }));
 
@@ -313,6 +351,50 @@ export class ElementSettingsComponent {
 
   protected transitionKind(control: BuiltControl) {
     return transitionKindOfList(control.def.id);
+  }
+
+  // -- Jugadores («Tracking de Jugadores») ----------------------------------------------
+
+  protected trackValues(control: BuiltControl): string[] {
+    return [...((getAt(this._item(control.dataId)?.options, control.path)?.values as string[] | undefined) ?? [])];
+  }
+
+  /** Jugadores del tracking; el que ya no existe (se borró o se unió) queda marcado. */
+  protected playerOptions(current: string): SelectOption[] {
+    const players = this._playerTracking.players(this._mediaId()).map((p) => ({ value: String(p.id), label: p.label }));
+    return players.some((p) => p.value === current) ? players : [{ value: current, label: `Jugador ${current} (ya no está)` }, ...players];
+  }
+
+  protected addPlayerOptions(control: BuiltControl): SelectOption[] {
+    const values = this.trackValues(control);
+    const used = new Set(values);
+    const players = this._playerTracking.players(this._mediaId());
+    if (!players.length) return [{ value: '', label: 'Sin tracking de jugadores: procesa el clip o un tramo' }];
+    // Un polígono puede volver a su primer jugador para cerrarse (como la referencia).
+    return [{ value: '', label: control.def.label }, ...players.map((p) => ({ value: String(p.id), label: p.label, disabled: used.has(String(p.id)) && !(String(p.id) === values[0] && values.length > 2) }))];
+  }
+
+  protected addTrack(control: BuiltControl, trackId: string): void {
+    if (!trackId) return;
+    this._setTracks(control.dataId, [...this.trackValues(control), trackId]);
+  }
+
+  protected setTrack(control: BuiltControl, index: number, trackId: string): void {
+    const values = this.trackValues(control);
+    if (!trackId || values[index] === trackId) return;
+    values[index] = trackId;
+    this._setTracks(control.dataId, values);
+  }
+
+  private _setTracks(dataId: string, values: string[]): void {
+    const target = this.session.target();
+    if (!target) return;
+    try {
+      this._editor.setTrackIds(target, dataId, values);
+      this.error.set('');
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : String(error));
+    }
   }
 
   protected addOptions(control: BuiltControl): SelectOption[] {
@@ -507,6 +589,19 @@ export class ElementSettingsComponent {
     if (!ctx) return;
     this._open(event, structuredClone(control.def.menu ?? []), (id) => {
       const action = menuClick(control.def.onClickMenu?.rule, id, ctx, null, index);
+      if (control.def.id === 'trackIds') {
+        const values = this.trackValues(control);
+        if (action?.kind === 'remove-item') {
+          this._setTracks(control.dataId, values.filter((_, i) => i !== action.index));
+        } else if (id === 'rename-track') {
+          const target = this.session.target();
+          const trackId = Number(values[index]);
+          const current = this._playerTracking.playerName(this._mediaId(), trackId) ?? '';
+          const name = target ? window.prompt(`Nombre o dorsal del jugador ${trackId}:`, current) : null;
+          if (target && name !== null) void this._playerTracking.rename(target, trackId, name).catch((error) => this.error.set(String(error)));
+        }
+        return;
+      }
       if (action?.kind === 'remove-item') {
         this._apply(control.dataId, control.key, 'end', () => this._listChange(control, this.listValues(control).filter((_, i) => i !== action.index)));
       }

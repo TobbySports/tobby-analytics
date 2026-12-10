@@ -1,3 +1,4 @@
+import { groupMemberChanges, trackListChanges } from './element-settings/track-list';
 import { createTextAnnotationOptions } from '../../factories/rendering/text-options.factory';
 import { createAnnotationBaseRendererOptions } from '../../factories/rendering/annotation-base-options.factory';
 import { createGroupVideoAnnotationOptions } from '../../factories/rendering/group-options.factory';
@@ -108,8 +109,13 @@ export function drawingComponents(items: readonly AnnotationDocument[], id: stri
     byParent.set(item.parentId, siblings);
   }
   const result: DrawingComponent[] = [];
+  // Con un ciclo de padres guardado (datos viejos o corruptos), cada dibujo se visita una vez:
+  // sin esto la recursión no terminaba y desbordaba la pila.
+  const visited = new Set<string>([id]);
   const visit = (parentId: string, depth: number) => {
     for (const child of [...(byParent.get(parentId) ?? [])].sort((a, b) => b.order - a.order)) {
+      if (visited.has(child._id)) continue;
+      visited.add(child._id);
       result.push({ item: child, depth });
       visit(child._id, depth + 1);
     }
@@ -162,6 +168,15 @@ export function drawingProperties(item: AnnotationDocument): DrawingProperties {
 }
 
 /** Ediciones persistentes; los movimientos intermedios pertenecen al lienzo. */
+/** Un guardado de dibujos hecho en otra ventana (la segunda pantalla). */
+export interface ForwardedAnnotationSave {
+  workspaceId: string;
+  documents: AnnotationDocument[];
+  removed: AnnotationDocument[];
+  groupId: string | null;
+  recordHistory: boolean;
+}
+
 @Injectable({ providedIn: 'root' })
 export class AnnotationEditorService {
   private readonly databases = inject(DatabaseService);
@@ -531,6 +546,17 @@ export class AnnotationEditorService {
     if (next.length) this.save(target, next);
   }
 
+  /** Jugadores a los que sigue un dibujo («Tracking de Jugadores»), con sus piezas si es un grupo; un paso de deshacer. */
+  setTrackIds(target: WorkspaceTimeline, id: string, values: readonly string[]): void {
+    const all = this.items(target);
+    const item = all.find((v) => v._id === id);
+    if (!item?.options) throw new Error('El dibujo ya no existe');
+    const edits = [{ id, changes: trackListChanges(item, values) }, ...groupMemberChanges(all, item, values)];
+    const byId = new Map<string, AnnotationDocument>();
+    for (const e of edits) for (const doc of this.buildOptions(target, e.id, e.changes)) byId.set(doc._id, doc);
+    if (byId.size) this.save(target, [...byId.values()]);
+  }
+
   /** Ajustes favoritos (★) de un dibujo. */
   setFavorites(target: WorkspaceTimeline, id: string, favoriteOptionIds: readonly string[]): void {
     this._change(target, id, (next) => (next.favoriteOptionIds = [...new Set(favoriteOptionIds)]));
@@ -611,6 +637,70 @@ export class AnnotationEditorService {
     return all.filter(item => selected.has(item._id));
   }
 
+  /**
+   * Como la referencia (groupParental): los elegidos pasan a ser hijos del
+   * dibujo `parentId`, que se queda donde está. Los hijos toman su inicio y fin.
+   * Si el padre estaba bajo uno de los elegidos, sale de esa cadena para no
+   * formar un ciclo. Un solo paso de deshacer.
+   */
+  groupParental(target: WorkspaceTimeline, parentId: string, ids: readonly string[]): void {
+    const all = this.items(target);
+    const parent = all.find(v => v._id === parentId);
+    if (!parent?.options) throw new Error('Elige el dibujo padre');
+    const chosen = new Set(ids.filter(id => id !== parentId));
+    const children = all.filter(v => chosen.has(v._id) && v.options);
+    if (!children.length) throw new Error('Selecciona al menos dos dibujos');
+    const updated = new Map<string, AnnotationDocument>();
+    const next = (doc: AnnotationDocument) => updated.get(doc._id) ?? doc;
+    // Sacar al padre de cualquier cadena que pase por uno de los hijos elegidos, a cualquier
+    // altura: con C > M > P y C elegido como hijo de P, antes solo se miraba el padre directo
+    // (M, no elegido) y se guardaba el ciclo C → P → M → C, que hacía desaparecer los dibujos.
+    // Se sube por toda la cadena; el dibujo que cuelga de un elegido pasa al padre de ese elegido,
+    // y se repite hasta que en la cadena no quede ninguno.
+    const byId = new Map(all.map(v => [v._id, v]));
+    const lift = (doc: AnnotationDocument, parentDocId: string | null) => {
+      const moved = structuredClone(doc);
+      moved.parentId = parentDocId;
+      if (moved.options) {
+        moved.options['parentDataId'] = parentDocId;
+        moved.options['parentAnnotationId'] = parentDocId;
+      }
+      updated.set(moved._id, moved);
+    };
+    for (let guard = 0; guard <= all.length; guard++) {
+      let cursor = next(parent);
+      const seen = new Set<string>([cursor._id]);
+      let changed = false;
+      while (cursor.parentId) {
+        const original = byId.get(cursor.parentId);
+        if (!original) break;
+        const up = next(original);
+        // Un ciclo que ya estaba guardado se corta aquí.
+        if (seen.has(up._id)) { lift(cursor, null); changed = true; break; }
+        seen.add(up._id);
+        if (chosen.has(up._id)) { lift(cursor, up.parentId ?? null); changed = true; break; }
+        cursor = up;
+      }
+      if (!changed) break;
+    }
+    const newParent = next(parent);
+    for (const child of children) {
+      const moved = structuredClone(child);
+      moved.parentId = newParent._id;
+      moved.startTime = newParent.startTime;
+      moved.endTime = newParent.endTime;
+      if (moved.options) {
+        moved.options['parentDataId'] = newParent._id;
+        moved.options['parentAnnotationId'] = newParent._id;
+        moved.options['startTime'] = newParent.startTime;
+        moved.options['endTime'] = newParent.endTime;
+      }
+      updated.set(moved._id, moved);
+    }
+    this.save(target, [...updated.values()]);
+  }
+
+  /** Como la referencia (groupStandard) en su versión por defecto: el grupo nuevo con los elegidos. */
   group(target: WorkspaceTimeline, ids: readonly string[]): string {
     const items = this.items(target).filter(item => ids.includes(item._id) && !item.parentId && item.options);
     if (items.length < 2) throw new Error('Selecciona al menos dos dibujos sin agrupar');
@@ -754,6 +844,25 @@ export class AnnotationEditorService {
 
   save(target: WorkspaceTimeline, documents: AnnotationDocument[], removed: AnnotationDocument[] = [], groupId: string | null = null, recordHistory = true): void {
     if ([...documents, ...removed].some(item => item.workspaceId !== target.workspace.id || item.timelineId !== target.timeline._id)) throw new Error('El dibujo pertenece a otra secuencia');
+    this.saveInWorkspace(target.workspace.id, documents, removed, groupId, recordHistory);
+  }
+
+  /**
+   * Guarda dibujos de cualquier secuencia de un proyecto (lo usa el organizador
+   * al crear, duplicar o borrar secuencias), con su paso de deshacer.
+   */
+  private _forward: ((save: ForwardedAnnotationSave) => void) | null = null;
+
+  /**
+   * Segunda pantalla: lo que se guarda se ve al instante aquí y se manda a la
+   * ventana principal, que lo guarda y lleva el deshacer.
+   */
+  forwardSavesTo(forward: ((save: ForwardedAnnotationSave) => void) | null): void {
+    this._forward = forward;
+  }
+
+  saveInWorkspace(workspaceId: string, documents: AnnotationDocument[], removed: AnnotationDocument[] = [], groupId: string | null = null, recordHistory = true): void {
+    const target = { workspace: { id: workspaceId } };
     const db = this.databases.get(target.workspace.id);
     if (!db) throw new Error('Proyecto cerrado');
     const after: DocumentChange[] = [...documents.map(document => ({ dbType: DatabaseType.Annotation, id: document._id, document: structuredClone(document) })), ...removed.map(document => ({ dbType: DatabaseType.Annotation, id: document._id, document: null }))];
@@ -766,6 +875,10 @@ export class AnnotationEditorService {
       this.revision.update(value => value + 1);
     };
     apply(after);
+    if (this._forward) {
+      this._forward({ workspaceId, documents: structuredClone(documents), removed: structuredClone(removed), groupId, recordHistory });
+      return;
+    }
     if (recordHistory) this.history.add({ groupId, undo: () => apply(before), redo: () => apply(after) });
   }
 

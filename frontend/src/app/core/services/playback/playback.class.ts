@@ -96,6 +96,11 @@ export class Playback {
   private _wasPlayingBeforeSeek = false;
   private _wasPlayingReverseBeforeSeek = false;
   private _playAfterSeekTimeout: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Quienes retienen el reloj (ej. el `<video>` que está arrancando o saltando): mientras
+   * haya alguno, reproducir no avanza el tiempo. Así el reloj no se adelanta al video.
+   */
+  private readonly _clockHolds = new Set<object>();
   private _isLive = false;
   private _allowBuffering = false;
   private _isBuffering = false;
@@ -298,6 +303,10 @@ export class Playback {
   get allowBuffering(): boolean {
     return this._allowBuffering;
   }
+  /** Necesita ticks a 60 Hz (reproduce, se arrastra, en vivo o con buffer); si no, alcanzan pocos. */
+  get needsSmoothTicks(): boolean {
+    return this._isPlaying || this._isSeeking || this._isLive || this._allowBuffering;
+  }
   /** Hay algo para reproducir (la zona enfocada no esta vacia). */
   get isAvailable(): boolean {
     return this._startFocus < this._endFocus;
@@ -433,6 +442,20 @@ export class Playback {
     }
   }
 
+  /**
+   * Retiene o suelta el reloj mientras se reproduce (`owner` identifica a quien lo pide;
+   * varios pueden retenerlo a la vez). Al soltarlo sigue desde donde quedó, sin saltar.
+   */
+  holdClock(owner: object, held: boolean): void {
+    if (held) this._clockHolds.add(owner);
+    else this._clockHolds.delete(owner);
+  }
+
+  /** Si algo retiene el reloj (el video todavía no lo alcanzó). */
+  get isClockHeld(): boolean {
+    return this._clockHolds.size > 0;
+  }
+
   /** El video ya llego al frame pedido: si habia un "play con seek", arranca. */
   markSeekAsReady(broadcast = true): void {
     if (this._playAfterSeekTimeout) {
@@ -467,6 +490,7 @@ export class Playback {
 
     const wasSeeking = this._isSeeking;
     this._isSeeking = seeking;
+    if (seeking && !wasSeeking && this._isAnimated) this._onAnimationChange(this);
     this._seek$.next({ timeCode: this._timeCode, previousTimeCode: this._previousTimeCode, timeCodeEnd: this._timeCodeEnd, isSeeking: seeking, wasSeeking, force });
     if (seeking !== wasSeeking) {
       this._seekChanged$.next({ timeCode: this._timeCode, previousTimeCode: this._previousTimeCode, timeCodeEnd: this._timeCodeEnd, isSeeking: seeking });
@@ -525,8 +549,15 @@ export class Playback {
   readonly seekBackward15Seconds = () => this.seekTime(this._time - 15000);
   readonly seekForward15Seconds = () => this.seekTime(this._time + 15000);
 
-  readonly previousElement = () => this._previousElement$.next();
-  readonly nextElement = () => this._nextElement$.next();
+  /** Elemento anterior / siguiente; se avisa a las otras ventanas (ej. desde la segunda pantalla navega la principal). */
+  readonly previousElement = (broadcast: unknown = true) => {
+    this._previousElement$.next();
+    if (broadcast !== false) this._publish({ type: 'element', timelineType: this._timelineType, direction: 'previous' });
+  };
+  readonly nextElement = (broadcast: unknown = true) => {
+    this._nextElement$.next();
+    if (broadcast !== false) this._publish({ type: 'element', timelineType: this._timelineType, direction: 'next' });
+  };
 
   // -- Tiempos del timeline ---------------------------------------------------
 
@@ -676,6 +707,7 @@ export class Playback {
       return;
     }
     this._isLive = live;
+    if (live && this._isAnimated) this._onAnimationChange(this);
     this._live$.next(live);
   }
 
@@ -688,6 +720,7 @@ export class Playback {
   /** Con buffer (captura), llegar al final espera a que haya mas material. */
   setAllowBuffering(allowBuffering: boolean): void {
     this._allowBuffering = allowBuffering;
+    if (allowBuffering && this._isAnimated) this._onAnimationChange(this);
   }
 
   /** Reenvia todo el estado (ej. a una ventana que se acaba de abrir). */
@@ -735,7 +768,8 @@ export class Playback {
     }
     let pause = false;
     let seekToLive = false;
-    if (this._isPlaying) {
+    // Retenido (el video arrancando o saltando): el tiempo espera, sin acumular.
+    if (this._isPlaying && !this._clockHolds.size) {
       const direction = this._isPlayingReverse ? -1 : 1;
       const time = Math.max(0, this._time) + this._dt * direction * this._speedFactor;
       this._frame = Math.round(time * 0.001 * this._fps);
@@ -793,6 +827,8 @@ export class Playback {
     }
     this._isPlaying = true;
     this._isPlayingReverse = reverse;
+    // Despierta el bucle si estaba en ticks lentos (todo en pausa).
+    if (this._isAnimated) this._onAnimationChange(this);
     this._playing$.next(true);
     this._play$.next({ reverse });
     if (broadcast) {
@@ -924,7 +960,7 @@ export class Playback {
   }
 
   private _publish(message: PlaybackSyncMessage): void {
-    this._channel?.publish(message);
+    this._channel?.publish({ ...message, playbackId: this.id });
   }
 
   /** Guarda preferencias solo desde el reproductor principal de la ventana principal. */
@@ -936,7 +972,7 @@ export class Playback {
   }
 
   private readonly _onSyncMessage = (message: PlaybackSyncMessage): void => {
-    if (!shouldProcessSyncMessage(this.type, message.timelineType)) {
+    if (message.playbackId !== this.id && !shouldProcessSyncMessage(this.type, message.timelineType)) {
       return;
     }
     switch (message.type) {
@@ -951,11 +987,14 @@ export class Playback {
         this._timeCode.set(message.timeCode);
         this._timeCodeEnd.set(message.timeCodeEnd);
         this.pause(message.sync, false);
+        // El time-code ya se puso arriba, así que no cuenta como cambio: se avisa igual.
+        this._timeCode$.next(this._timeCodeState);
         break;
       case 'seek':
         this._timeCode.set(message.timeCode);
         this._timeCodeEnd.set(message.timeCodeEnd);
         this.seekTime(this._timeCode.timeCount, message.isSeeking, false, message.force);
+        this._timeCode$.next(this._timeCodeState);
         break;
       case 'times':
         this.setTimes(message.timelineId, message.times, false);
@@ -974,6 +1013,14 @@ export class Playback {
         break;
       case 'can-navigate':
         this.setCanNavigate(message.canNavigate, false);
+        break;
+      case 'element':
+        // «Anterior / siguiente» de otra ventana (la segunda pantalla) navega la lista de la
+        // ventana principal. Las demás ventanas no lo atienden: antes el Showcase, que acepta
+        // mensajes de cualquier tipo, también movía su propia lista con cada paso de la principal.
+        if (!this._isMainWindow) break;
+        if (message.direction === 'next') this.nextElement(false);
+        else this.previousElement(false);
         break;
     }
   };

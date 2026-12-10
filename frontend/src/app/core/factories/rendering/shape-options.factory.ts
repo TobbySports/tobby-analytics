@@ -139,7 +139,14 @@ export function createShape3dOptions(payload: object = {}, media: AnnotationMedi
   return {
     color: { color: '#ffffff' } as ColorField,
     type: { selected: 'cube' } as SelectedField,
-    size: { x: { value: 0.1 }, y: { value: 0.1 }, z: { value: 0.1 } },
+    // Unidades normalizadas por el largo de cancha: 0,02 son 2,1 m en 105 m.
+    size: { x: { value: 0.02 }, y: { value: 0.02 }, z: { value: 0.02 } },
+    /** Posición estable sobre la cancha, normalizada por su largo. */
+    fieldPosition: null as { x: number; y: number } | null,
     ...createAnnotationBaseRendererOptions(payload, media, annotationId, annotationStorageType),
+    // Una forma con volumen siempre pertenece a la escena y cámara 3D. Antes
+    // sólo tenía geometría 3D, pero podía ordenarse y proyectarse como 2D.
+    is3d: { checked: true },
+    is3dLocked: { checked: true },
   };
 }

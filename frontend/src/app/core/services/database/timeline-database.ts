@@ -38,6 +38,10 @@ export interface TimelineDocument extends DatabaseDocument {
   medias: TimelineMedia[];
   backgroundColor: string;
   codingPadBackgroundColor: string;
+  /** Zoom propio del tablero de codificación (1 = 100 %). */
+  codingPadZoom?: number;
+  /** Profundidad visual de los vínculos del panel. */
+  codingPadLinksVisibility?: 'front' | 'back' | 'hidden';
   cameraCenter: { x: number; y: number };
   cameraZoom: number;
   cameraLockScale: boolean;
@@ -80,6 +84,8 @@ export class TimelineDatabase extends BaseDatabase<TimelineDocument> {
       medias: [],
       backgroundColor: '#000000',
       codingPadBackgroundColor: '#000000',
+      codingPadZoom: 1,
+      codingPadLinksVisibility: 'back',
       cameraCenter: { x: 0.5, y: 0.5 },
       cameraZoom: 1.0,
       cameraLockScale: false,

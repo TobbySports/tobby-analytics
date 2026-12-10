@@ -8,6 +8,7 @@ import {
   OnDestroy,
   signal,
   viewChild,
+  Injector,
 } from '@angular/core';
 
 import { FormsModule } from '@angular/forms';
@@ -21,7 +22,11 @@ import {
   type PadBounds,
   type PadAppearance,
   type PadAlignment,
+  type PadLinkType,
+  type PadLinksVisibility,
+  type PadStaticPreset,
 } from '../../core/services/coding/coding-pad.service';
+import { CodingLinkType } from '../../core/models/rendering/coding-pad-link-options.model';
 
 import { FileDialogService } from '../../core/services/file-dialog.service';
 
@@ -35,6 +40,8 @@ interface Gesture {
   x: number;
   y: number;
   width: number;
+  /** Píxeles en pantalla de la altura lógica del tablero (400 px por el zoom). */
+  height: number;
   resize: boolean;
   bounds: Map<string, PadBounds>;
   moved: boolean;
@@ -59,9 +66,19 @@ export class CodingPadComponent implements OnDestroy {
 
   protected readonly staticType = DatabaseType.CodingStatic;
 
-  protected readonly editing = signal(false);
+  /** Grabar o editar: compartido con el botón de la línea de tiempo (como Metrica). */
+  protected readonly editing = this.pad.editing;
 
   protected readonly intervals = signal(false);
+  /** Modo de selección del pad (fuera del modo edición): qué tipo de elemento responde a los clics. */
+  protected readonly padMode = signal<'events' | 'tags' | 'statics'>('events');
+  /** Compatibilidad con el control binario anterior; la visibilidad detallada añade frente/detrás. */
+  protected readonly showLinks = signal(true);
+  protected readonly linksVisibility = signal<PadLinksVisibility>('back');
+  protected readonly zoom = signal(100);
+  protected readonly background = signal('#edf3f1');
+  protected template = '';
+  protected savedTemplate = '';
 
   protected readonly selected = signal<readonly string[]>([]);
 
@@ -70,6 +87,7 @@ export class CodingPadComponent implements OnDestroy {
   protected readonly message = signal('');
 
   private readonly dialogs = inject(FileDialogService);
+  private readonly injector = inject(Injector);
 
   private readonly sources = inject(MediaSourceService);
 
@@ -85,7 +103,10 @@ export class CodingPadComponent implements OnDestroy {
 
   protected draft: PadAppearance | null = null;
   protected alignment: PadAlignment = 'left';
+  protected linkType: PadLinkType = CodingLinkType.Activation;
   protected includeLink = true;
+  protected staticPreset: PadStaticPreset = 'text';
+  protected convertTarget: DatabaseType.CodingCode | DatabaseType.CodingTag | DatabaseType.CodingStatic = DatabaseType.CodingCode;
 
   protected readonly views = computed(() =>
     this.pad
@@ -115,6 +136,15 @@ export class CodingPadComponent implements OnDestroy {
         return next.length === current.length ? current : next;
       });
     });
+    // Cuando se edita el pad y se selecciona una etiqueta, exponer su id al inspector.
+    effect(() => {
+      const editing = this.editing();
+      const sel = this.selected();
+      if (!editing || sel.length !== 1) { this.pad.coding.selectTags([]); return; }
+      const item = this.pad.items().find(v => v.item._id === sel[0]);
+      if (item?.item.type === this.tagType) this.pad.coding.selectTags([sel[0]]);
+      else this.pad.coding.selectTags([]);
+    });
     effect(() => {
       const timeline = this.pad.coding.timeline();
 
@@ -125,6 +155,12 @@ export class CodingPadComponent implements OnDestroy {
       this.cancel();
       this.selected.set([]);
       this.message.set('');
+      if (timeline) {
+        const settings = this.pad.panelSettings();
+        this.background.set(settings.background);
+        this.zoom.set(Math.round(settings.zoom * 100));
+        this.linksVisibility.set(settings.linksVisibility);
+      }
     });
 
     effect(() => {
@@ -173,6 +209,96 @@ export class CodingPadComponent implements OnDestroy {
     this.selected.set([]);
   }
 
+  protected setZoom(value: number): void {
+    this.previewZoom(value);
+    this.savePanelSettings();
+  }
+
+  /** Mientras se arrastra el control solo cambia la vista; se guarda al soltar (`change`), no
+   * con cada movimiento (antes era una escritura a la base por cada paso del arrastre). */
+  protected previewZoom(value: number): void {
+    this.zoom.set(Math.min(200, Math.max(50, Math.round(value / 10) * 10)));
+  }
+
+  protected zoomToFit(): void {
+    const height = this.boardHeight();
+    const available = Math.max(240, Math.min(512, window.innerHeight * .55));
+    this.setZoom(Math.min(100, Math.floor((available / height) * 100 / 10) * 10));
+  }
+
+  protected setBackground(value: string): void {
+    this.background.set(value);
+    this.savePanelSettings();
+  }
+
+  protected setLinksVisibility(value: PadLinksVisibility): void {
+    this.linksVisibility.set(value);
+    this.showLinks.set(value !== 'hidden');
+    this.savePanelSettings();
+  }
+
+  private savePanelSettings(): void {
+    if (this.pad.coding.timeline()) void this.act(() => this.pad.savePanelSettings(this.background(), this.zoom() / 100, this.linksVisibility()));
+  }
+
+  protected applyTemplate(): void {
+    const index = Number(this.template);
+    if (this.template === '' || !Number.isInteger(index)) return;
+    void this.act(() => {
+      this.pad.applyTemplate(index);
+      this.template = '';
+    });
+  }
+
+  protected addCode(): void {
+    const name = window.prompt('Nombre del código', 'Nuevo código');
+    if (name?.trim()) void this.act(() => this.selected.set([this.pad.addCode(name)]));
+  }
+
+  protected addTag(): void {
+    const name = window.prompt('Nombre de la etiqueta', 'Nueva etiqueta');
+    if (name?.trim()) void this.act(() => this.selected.set([this.pad.addTag(name)]));
+  }
+
+  protected addStatic(): void {
+    const needsText = this.staticPreset !== 'divider';
+    const text = needsText ? window.prompt(this.staticPreset === 'heading' ? 'Texto del encabezado' : 'Texto', '') : '';
+    if (!needsText || text !== null) void this.act(() => this.selected.set([this.pad.addStatic(this.staticPreset, text ?? '')]));
+  }
+
+  protected saveTemplate(): void {
+    const name = window.prompt('Nombre de la plantilla', 'Mi panel');
+    if (name?.trim()) void this.act(() => this.pad.saveTemplate(name));
+  }
+
+  protected applySavedTemplate(): void {
+    const index = Number(this.savedTemplate);
+    if (this.savedTemplate === '' || !Number.isInteger(index)) return;
+    void this.act(() => { this.pad.applySavedTemplate(index); this.savedTemplate = ''; });
+  }
+
+  protected deleteSavedTemplate(): void {
+    const index = Number(this.savedTemplate);
+    if (this.savedTemplate === '' || !Number.isInteger(index)) return;
+    this.pad.deleteSavedTemplate(index);
+    this.savedTemplate = '';
+  }
+
+  protected async convertSelected(): Promise<void> {
+    const id = this.selected()[0];
+    if (!id) return;
+    // Convertir un código borra sus eventos (y una etiqueta sale de los eventos que la llevan):
+    // como la referencia, se pide confirmación antes (igual se puede deshacer).
+    const usedBy = this.pad.coding.events().filter((event) => event.codeId === id || event.tagIds.includes(id)).length;
+    if (usedBy > 0) {
+      const { BlockingPopupService } = await import('../../core/services/blocking-popup.service');
+      const { ActionPopupType } = await import('../../core/models/blocking-popup/blocking-popup.model');
+      const answer = await this.injector.get(BlockingPopupService).showActionPopup(ActionPopupType.ConfirmConversionCodingPadElement);
+      if (answer.actionType !== 'ok') return;
+    }
+    void this.act(() => this.selected.set([this.pad.convert(id, this.convertTarget)]));
+  }
+
   protected async act(action: () => unknown): Promise<void> {
     this.message.set('');
 
@@ -188,13 +314,20 @@ export class CodingPadComponent implements OnDestroy {
   }
 
   protected activate(event: MouseEvent, id: string): void {
-    if (this.disabled()) return;
+    if (this.disabled() || !this.pad.enabled()) return;
 
     if (this.editing()) {
       if (event.detail === 0) this.selected.set([id]);
 
       return;
     }
+
+    const item = this.pad.items().find(v => v.item._id === id);
+    const type = item?.item.type;
+    const mode = this.padMode();
+    if (mode === 'events' && type === this.tagType) return;
+    if (mode === 'tags' && type === this.codeType) return;
+    if (mode === 'statics' && type !== this.staticType) return;
 
     void this.act(() => this.pad.activate(id, Math.round(this.playback().time), this.intervals()));
   }
@@ -229,6 +362,8 @@ export class CodingPadComponent implements OnDestroy {
       x: event.clientX,
       y: event.clientY,
       width,
+      // Con zoom el tablero se ve más grande o más chico: el arrastre tiene que seguir al ratón.
+      height: 400 * (this.zoom() / 100),
       resize,
       bounds: new Map(
         this.pad
@@ -254,7 +389,7 @@ export class CodingPadComponent implements OnDestroy {
 
     const dx = (event.clientX - gesture.x) / gesture.width;
 
-    const dy = (event.clientY - gesture.y) / 400;
+    const dy = (event.clientY - gesture.y) / gesture.height;
 
     if (!gesture.moved && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 3)
       return;
@@ -331,13 +466,34 @@ export class CodingPadComponent implements OnDestroy {
       return;
     }
 
-    if (this.disabled() || event.repeat) return;
+    if (this.disabled() || !this.pad.enabled() || event.repeat) return;
 
     if (this.editing()) {
+      if (shortcutMatches('CmdOrCtrl+A', event)) {
+        event.preventDefault();
+        this.selected.set(this.pad.items().map((view) => view.item._id));
+        return;
+      }
+      if (shortcutMatches('CmdOrCtrl+C', event)) {
+        event.preventDefault();
+        if (this.selected().length) this.pad.copy(this.selected());
+        return;
+      }
+      if (shortcutMatches('CmdOrCtrl+V', event)) {
+        event.preventDefault();
+        void this.act(() => this.selected.set(this.pad.paste()));
+        return;
+      }
       if (shortcutMatches('CmdOrCtrl+D', event)) {
         event.preventDefault();
         event.stopPropagation();
         this.duplicateSelection();
+        return;
+      }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && this.selected().length) {
+        event.preventDefault();
+        const ids = this.selected();
+        void this.act(() => { this.pad.remove(ids); this.selected.set([]); });
         return;
       }
       const moves: Record<string, [number, number]> = {
@@ -412,7 +568,28 @@ export class CodingPadComponent implements OnDestroy {
 
   protected linkSelection(): void {
     if (this.disabled()) return;
-    void this.act(() => this.pad.linkSelection(this.selected(), this.includeLink));
+    const type = this.linkType === CodingLinkType.Activation && !this.includeLink
+      ? CodingLinkType.Deactivation
+      : this.linkType;
+    void this.act(() => this.pad.linkSelection(this.selected(), type));
+  }
+
+  protected selectAll(): void {
+    this.selected.set(this.pad.items().map((view) => view.item._id));
+  }
+
+  protected copySelection(): void {
+    if (this.selected().length) this.pad.copy(this.selected());
+  }
+
+  protected pasteSelection(): void {
+    void this.act(() => this.selected.set(this.pad.paste()));
+  }
+
+  protected deleteSelection(): void {
+    const ids = this.selected();
+    if (!ids.length) return;
+    void this.act(() => { this.pad.remove(ids); this.selected.set([]); });
   }
 
   protected captureShortcut(event: KeyboardEvent): void {
@@ -437,6 +614,13 @@ export class CodingPadComponent implements OnDestroy {
 
     if (path && this.firstSelected()?.item._id === selected && this.draft)
       this.draft.imagePath = path;
+  }
+
+  protected async addImage(): Promise<void> {
+    const path = await this.dialogs.showOpenDialog('Imagen del panel', [
+      { name: 'Imágenes', extensions: ['png', 'jpg', 'jpeg', 'webp'] },
+    ]);
+    if (path) await this.act(() => this.selected.set([this.pad.addImage(path)]));
   }
 
   protected saveAppearance(): void {

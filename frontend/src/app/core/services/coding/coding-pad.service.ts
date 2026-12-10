@@ -1,4 +1,5 @@
-import { Injectable, computed, inject } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { detachFromTimeline } from './coding.service';
 
 import { createCodingCode } from '../../factories/coding/coding-code.factory';
 import { createCodingTag } from '../../factories/coding/coding-tag.factory';
@@ -6,6 +7,7 @@ import { createCodingStatic, createCodingLink } from '../../factories/coding/cod
 import type { CodingItem } from './coding-elements.service';
 import { parseShortcut } from '../../libs/shortcuts';
 import { DatabaseType } from '../../models/database/database-type.model';
+import { CodingLinkType } from '../../models/rendering/coding-pad-link-options.model';
 
 import type {
   CodingCodeDocument,
@@ -16,6 +18,7 @@ import type {
 import { CodingService } from './coding.service';
 
 import { CodingElementsService } from './coding-elements.service';
+import { LiveCaptureService } from '../capture/live-capture.service';
 
 export interface PadBounds {
   x: number;
@@ -33,6 +36,9 @@ export interface PadView {
 }
 
 export type PadAlignment = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
+export type PadLinkType = CodingLinkType.Absolute | CodingLinkType.Activation | CodingLinkType.Deactivation;
+export type PadLinksVisibility = 'front' | 'back' | 'hidden';
+export type PadStaticPreset = 'text' | 'heading' | 'divider' | 'field' | 'field-filled' | 'half-field' | 'goal' | 'shirt';
 
 export interface PadAppearance {
   name: string;
@@ -43,6 +49,27 @@ export interface PadAppearance {
   shape: string;
   imagePath: string;
 }
+
+export interface CodingPadTemplate {
+  name: string;
+  description: string;
+  codes: readonly string[];
+  tags: readonly string[];
+}
+
+interface SavedPadTemplate {
+  name: string;
+  items: { type: DatabaseType.CodingCode | DatabaseType.CodingTag | DatabaseType.CodingStatic; name: string; options: Record<string, any> }[];
+  links: { source: number; destination: number; type: PadLinkType }[];
+}
+
+const SavedTemplatesKey = 'tobby.coding-pad.templates.v1';
+
+export const CodingPadTemplates: readonly CodingPadTemplate[] = [
+  { name: 'Partido básico', description: 'Acciones esenciales y equipo.', codes: ['Gol', 'Tiro', 'Pase clave', 'Recuperación', 'Pérdida', 'Falta'], tags: ['Local', 'Visitante'] },
+  { name: 'Análisis táctico', description: 'Fases y comportamientos colectivos.', codes: ['Ataque posicional', 'Presión alta', 'Transición ofensiva', 'Transición defensiva', 'Balón parado', 'Ocasión'], tags: ['Éxito', 'Neutral', 'Error'] },
+  { name: 'Rendimiento individual', description: 'Acciones técnicas de un jugador.', codes: ['Pase', 'Duelo', 'Conducción', 'Finalización', 'Intercepción', 'Desmarque'], tags: ['Positivo', 'Negativo', 'Pie derecho', 'Pie izquierdo'] },
+];
 
 export function clampPadBounds(bounds: PadBounds): PadBounds {
   if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite))
@@ -58,8 +85,34 @@ export function clampPadBounds(bounds: PadBounds): PadBounds {
 @Injectable({ providedIn: 'root' })
 export class CodingPadService {
   readonly coding = inject(CodingService);
+  /**
+   * Modo del pad, como «Grabar / Editar» de la referencia: grabando, los botones
+   * (y sus atajos) crean eventos; editando, se mueven y se configuran. Lo
+   * comparten el pad y la línea de tiempo de codificación.
+   */
+  readonly editing = signal(true);
+  /** Permite dejar el panel visible como referencia sin registrar eventos por accidente. */
+  readonly enabled = signal(true);
+  readonly templates = CodingPadTemplates;
+  readonly savedTemplates = signal<readonly SavedPadTemplate[]>(this.readSavedTemplates());
+  private clipboard: SavedPadTemplate | null = null;
 
   private readonly elements = inject(CodingElementsService);
+  /** En pausa de captura no se marca nada (como Metrica: el modo de codificación se apaga). */
+  private readonly live = inject(LiveCaptureService);
+
+  private readSavedTemplates(): SavedPadTemplate[] {
+    try {
+      const value = globalThis.localStorage?.getItem(SavedTemplatesKey);
+      const parsed = value ? JSON.parse(value) : [];
+      return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item.name === 'string' && Array.isArray(item.items)) : [];
+    } catch { return []; }
+  }
+
+  private persistSavedTemplates(templates: readonly SavedPadTemplate[]): void {
+    try { globalThis.localStorage?.setItem(SavedTemplatesKey, JSON.stringify(templates)); } catch { /* almacenamiento no disponible */ }
+    this.savedTemplates.set(templates);
+  }
 
   readonly items = computed<PadView[]>(() => {
     const counts = new Map<string, number>();
@@ -109,6 +162,32 @@ export class CodingPadService {
 
   flush(): Promise<void> {
     return this.elements.workspace(this.ref().workspaceId).flush();
+  }
+
+  panelSettings(): { background: string; zoom: number; linksVisibility: PadLinksVisibility } {
+    const ref = this.ref();
+    const timeline = this.elements.workspace(ref.workspaceId).getById(DatabaseType.Timeline, ref._id);
+    return {
+      background: timeline?.codingPadBackgroundColor || '#edf3f1',
+      zoom: Math.min(2, Math.max(.5, timeline?.codingPadZoom ?? 1)),
+      linksVisibility: timeline?.codingPadLinksVisibility ?? 'back',
+    };
+  }
+
+  sourceName(): string {
+    const ref = this.ref();
+    return this.elements.workspace(ref.workspaceId).getById(DatabaseType.Timeline, ref._id)?.name || ref._id;
+  }
+
+  savePanelSettings(background: string, zoom: number, linksVisibility: PadLinksVisibility = 'back'): void {
+    const ref = this.ref();
+    if (!/^#[0-9a-f]{6}$/i.test(background) || !Number.isFinite(zoom) || !['front', 'back', 'hidden'].includes(linksVisibility)) throw new Error('Ajustes del panel inválidos');
+    const workspace = this.elements.workspace(ref.workspaceId);
+    const timeline = workspace.getById(DatabaseType.Timeline, ref._id);
+    if (!timeline) throw new Error('Selecciona una secuencia abierta');
+    const safeZoom = Math.min(2, Math.max(.5, zoom));
+    if (timeline.codingPadBackgroundColor === background && (timeline.codingPadZoom ?? 1) === safeZoom && (timeline.codingPadLinksVisibility ?? 'back') === linksVisibility) return;
+    workspace.updateMany(DatabaseType.Timeline, [ref._id], [{ codingPadBackgroundColor: background, codingPadZoom: safeZoom, codingPadLinksVisibility: linksVisibility, dateUpdate: Date.now() }]);
   }
 
   private ref() {
@@ -270,13 +349,217 @@ export class CodingPadService {
     return [...mapping.values()];
   }
 
-  linkSelection(ids: readonly string[], include: boolean): void {
+  linkSelection(ids: readonly string[], requestedType: PadLinkType | boolean): void {
+    // El booleano mantiene compatibilidad con proyectos y llamadas anteriores.
+    const type = typeof requestedType === 'boolean'
+      ? (requestedType ? CodingLinkType.Activation : CodingLinkType.Deactivation)
+      : requestedType;
     const selected = this.selectedViews(ids);
     const code = selected.find((view) => view.item.type === DatabaseType.CodingCode);
     const tag = selected.find((view) => view.item.type === DatabaseType.CodingTag);
-    if (selected.length !== 2 || !code || !tag)
-      throw new Error('Selecciona un código y una etiqueta para vincularlos');
-    this.coding.linkTag(code.item._id, tag.item._id, include);
+    if (selected.length !== 2) throw new Error('Selecciona exactamente dos elementos para vincularlos');
+    if (type !== CodingLinkType.Absolute) {
+      if (!code || !tag) throw new Error('Los vínculos de activación requieren un código y una etiqueta');
+      this.coding.linkTag(code.item._id, tag.item._id, type === CodingLinkType.Activation);
+      return;
+    }
+    const ref = this.ref();
+    const [source, destination] = selected;
+    const existing = this.coding.links().find((link) =>
+      link.options?.['sourceId']?.selected === source.item._id &&
+      link.options?.['destinationId']?.selected === destination.item._id,
+    );
+    const options = {
+      ...(existing?.options ?? {}),
+      sourceId: { selected: source.item._id },
+      destinationId: { selected: destination.item._id },
+      type: { selected: CodingLinkType.Absolute },
+    };
+    const link = existing
+      ? { ...existing, name: `${source.item.name} → ${destination.item.name}`, options }
+      : createCodingLink({ name: `${source.item.name} → ${destination.item.name}`, options }, ref);
+    this.elements.save(ref.workspaceId, [link]);
+  }
+
+  addCode(name: string): string {
+    const ref = this.ref();
+    if (!name.trim()) throw new Error('Escribe el nombre del código');
+    const order = Math.max(-1, ...this.coding.codes().map((item) => item.order)) + 1;
+    const item = createCodingCode({ name: name.trim(), order, originalOrder: order }, ref);
+    this.elements.save(ref.workspaceId, [item]);
+    return item._id;
+  }
+
+  addTag(name: string): string {
+    const ref = this.ref();
+    if (!name.trim()) throw new Error('Escribe el nombre de la etiqueta');
+    const order = Math.max(-1, ...this.coding.tags().map((item) => item.order)) + 1;
+    const item = createCodingTag({ name: name.trim(), order }, ref);
+    this.elements.save(ref.workspaceId, [item]);
+    return item._id;
+  }
+
+  addStatic(preset: PadStaticPreset, text = ''): string {
+    const ref = this.ref();
+    const values = {
+      text: { name: text.trim() || 'Texto', color: '#edf3f1', titleColor: '#173d37', bounds: { x: .05, y: .05, width: .28, height: .1 }, shapeType: undefined },
+      heading: { name: text.trim() || 'Encabezado', color: '#173d37', titleColor: '#ffffff', bounds: { x: .05, y: .05, width: .9, height: .11 }, shapeType: undefined },
+      divider: { name: '', color: '#168d7a', titleColor: '#168d7a', bounds: { x: .05, y: .05, width: .9, height: .025 }, shapeType: undefined },
+      field: { name: '', color: '#edf3f1', titleColor: '#168d7a', bounds: { x: .05, y: .05, width: .88, height: .7 }, shapeType: 'field' as const },
+      'field-filled': { name: '', color: '#3a7d44', titleColor: '#ffffff', bounds: { x: .05, y: .05, width: .88, height: .7 }, shapeType: 'field-filled' as const },
+      'half-field': { name: '', color: '#edf3f1', titleColor: '#168d7a', bounds: { x: .05, y: .05, width: .88, height: .4 }, shapeType: 'half-field' as const },
+      goal: { name: '', color: '#edf3f1', titleColor: '#168d7a', bounds: { x: .3, y: .05, width: .4, height: .15 }, shapeType: 'goal' as const },
+      shirt: { name: '', color: '#2e4580', titleColor: '#ffffff', bounds: { x: .05, y: .05, width: .18, height: .2 }, shapeType: 'shirt' as const },
+    }[preset];
+    const shapeOptions = values.shapeType ? { shapeType: { selected: values.shapeType } } : {};
+    const item = createCodingStatic({ name: values.name, options: {
+      color: { color: values.color }, titleColor: { color: values.titleColor }, padBounds: values.bounds,
+      ...shapeOptions,
+    } }, ref);
+    this.elements.save(ref.workspaceId, [item]);
+    return item._id;
+  }
+
+  saveTemplate(name: string): void {
+    const views = this.items();
+    if (!name.trim()) throw new Error('Escribe un nombre para la plantilla');
+    if (!views.length) throw new Error('No hay elementos para guardar');
+    const indexes = new Map(views.map((view, index) => [view.item._id, index]));
+    const template: SavedPadTemplate = {
+      name: name.trim(),
+      items: views.map(({ item }) => ({ type: item.type as SavedPadTemplate['items'][number]['type'], name: item.name, options: structuredClone(item.options ?? {}) })),
+      links: this.coding.links().flatMap((link) => {
+        const source = indexes.get(link.options?.['sourceId']?.selected);
+        const destination = indexes.get(link.options?.['destinationId']?.selected);
+        return source === undefined || destination === undefined ? [] : [{ source, destination, type: link.options?.['type']?.selected as PadLinkType }];
+      }),
+    };
+    const templates = [...this.savedTemplates()];
+    const existing = templates.findIndex((item) => item.name.toLocaleLowerCase() === template.name.toLocaleLowerCase());
+    if (existing >= 0) templates[existing] = template;
+    else templates.push(template);
+    this.persistSavedTemplates(templates);
+  }
+
+  applySavedTemplate(index: number): void {
+    const template = this.savedTemplates()[index];
+    if (!template) throw new Error('Plantilla guardada desconocida');
+    if (this.items().length) throw new Error('La plantilla solo se puede aplicar a un panel vacío');
+    const ref = this.ref();
+    let codeOrder = 0, tagOrder = 0;
+    const items = template.items.map((saved) => {
+      const payload = { name: saved.name, options: structuredClone(saved.options) };
+      if (saved.type === DatabaseType.CodingCode) return createCodingCode({ ...payload, order: codeOrder, originalOrder: codeOrder++ }, ref);
+      if (saved.type === DatabaseType.CodingTag) return createCodingTag({ ...payload, order: tagOrder++ }, ref);
+      return createCodingStatic(payload, ref);
+    });
+    const links = template.links.flatMap((saved) => {
+      const source = items[saved.source], destination = items[saved.destination];
+      return source && destination ? [createCodingLink({ name: `${source.name} → ${destination.name}`, options: {
+        sourceId: { selected: source._id }, destinationId: { selected: destination._id }, type: { selected: saved.type },
+      } }, ref)] : [];
+    });
+    this.elements.save(ref.workspaceId, [...items, ...links]);
+  }
+
+  deleteSavedTemplate(index: number): void {
+    if (!this.savedTemplates()[index]) return;
+    this.persistSavedTemplates(this.savedTemplates().filter((_, current) => current !== index));
+  }
+
+  convert(id: string, target: DatabaseType.CodingCode | DatabaseType.CodingTag | DatabaseType.CodingStatic): string {
+    const ref = this.ref();
+    const source = this.items().find((view) => view.item._id === id)?.item;
+    if (!source) throw new Error('Elemento desconocido');
+    if (source.type === target) return source._id;
+    const payload = { name: source.name, options: structuredClone(source.options ?? {}) };
+    // El número sale del más alto + 1 (como «Agregar código»): con `length`, tras borrar un
+    // código el nuevo repetía el «#n» de otro.
+    const codeOrder = Math.max(-1, ...this.coding.codes().map((item) => item.order)) + 1;
+    const tagOrder = Math.max(-1, ...this.coding.tags().map((item) => item.order)) + 1;
+    const created = target === DatabaseType.CodingCode
+      ? createCodingCode({ ...payload, order: codeOrder, originalOrder: codeOrder }, ref)
+      : target === DatabaseType.CodingTag
+        ? createCodingTag({ ...payload, order: tagOrder }, ref)
+        : createCodingStatic(payload, ref);
+    const relatedLinks = this.coding.links().filter((link) =>
+      link.options?.['sourceId']?.selected === id || link.options?.['destinationId']?.selected === id,
+    );
+    // Si el elemento también está en otras secuencias, ahí sigue: aquí solo se le quita esta.
+    const detached = detachFromTimeline([source, ...relatedLinks] as (CodingItem & { timelineIds: string[] })[], ref._id);
+    const removed: CodingItem[] = detached.removed;
+    const updatedEvents = source.type === DatabaseType.CodingTag
+      ? this.coding.events().flatMap((event) => event.tagIds.includes(id)
+        ? [{ ...event, tagIds: event.tagIds.filter((tag) => tag !== id), dateUpdate: Date.now() }]
+        : [])
+      : [];
+    if (source.type === DatabaseType.CodingCode) removed.push(...this.coding.events().filter((event) => event.codeId === id));
+    this.elements.save(ref.workspaceId, [created, ...detached.updated, ...updatedEvents], removed);
+    return created._id;
+  }
+
+  /** Elimina la selección y sus referencias como una sola operación reversible. */
+  remove(ids: readonly string[]): void {
+    const ref = this.ref();
+    const wanted = new Set(ids);
+    const chosen: CodingItem[] = this.items().filter(({ item }) => wanted.has(item._id)).map(({ item }) => item);
+    const removedCodes = new Set(chosen.filter((item) => item.type === DatabaseType.CodingCode).map((item) => item._id));
+    const removedTags = new Set(chosen.filter((item) => item.type === DatabaseType.CodingTag).map((item) => item._id));
+    chosen.push(...this.coding.links().filter((link) => wanted.has(link._id) || wanted.has(link.options?.['sourceId']?.selected) || wanted.has(link.options?.['destinationId']?.selected)));
+    // Un código o etiqueta compartido con otras secuencias sigue en ellas: aquí solo se le quita
+    // esta secuencia. Los eventos son siempre de esta secuencia.
+    const unique = [...new Map(chosen.map((item) => [item._id, item])).values()] as (CodingItem & { timelineIds: string[] })[];
+    const detached = detachFromTimeline(unique, ref._id);
+    const removed: CodingItem[] = [...detached.removed];
+    const updatedEvents = this.coding.events().flatMap((event) => {
+      if (removedCodes.has(event.codeId)) { removed.push(event); return []; }
+      const tagIds = event.tagIds.filter((id) => !removedTags.has(id));
+      return tagIds.length === event.tagIds.length ? [] : [{ ...event, tagIds, dateUpdate: Date.now() }];
+    });
+    this.elements.save(ref.workspaceId, [...detached.updated, ...updatedEvents], removed);
+  }
+
+  copy(ids: readonly string[]): number {
+    const views = this.selectedViews(ids);
+    const indexes = new Map(views.map((view, index) => [view.item._id, index]));
+    this.clipboard = {
+      name: 'Portapapeles',
+      items: views.map(({ item }) => ({ type: item.type as SavedPadTemplate['items'][number]['type'], name: item.name, options: structuredClone(item.options ?? {}) })),
+      links: this.coding.links().flatMap((link) => {
+        const source = indexes.get(link.options?.['sourceId']?.selected);
+        const destination = indexes.get(link.options?.['destinationId']?.selected);
+        return source === undefined || destination === undefined ? [] : [{ source, destination, type: link.options?.['type']?.selected as PadLinkType }];
+      }),
+    };
+    return views.length;
+  }
+
+  paste(): string[] {
+    const clipboard = this.clipboard;
+    if (!clipboard?.items.length) throw new Error('No hay elementos copiados del panel');
+    const ref = this.ref();
+    let codeOrder = Math.max(-1, ...this.coding.codes().map((item) => item.order)) + 1;
+    let tagOrder = Math.max(-1, ...this.coding.tags().map((item) => item.order)) + 1;
+    const items = clipboard.items.map((saved) => {
+      const options = structuredClone(saved.options);
+      if (options['padBounds']) options['padBounds'] = {
+        ...options['padBounds'], x: Math.min(.92, Number(options['padBounds'].x ?? 0) + .025), y: Number(options['padBounds'].y ?? 0) + .04,
+      };
+      options['shortcut'] = { text: '' };
+      options['showShortcut'] = { checked: false };
+      const payload = { name: `${saved.name} (copia)`, options };
+      if (saved.type === DatabaseType.CodingCode) return createCodingCode({ ...payload, order: codeOrder, originalOrder: codeOrder++ }, ref);
+      if (saved.type === DatabaseType.CodingTag) return createCodingTag({ ...payload, order: tagOrder++ }, ref);
+      return createCodingStatic(payload, ref);
+    });
+    const links = clipboard.links.flatMap((saved) => {
+      const source = items[saved.source], destination = items[saved.destination];
+      return source && destination ? [createCodingLink({ name: `${source.name} → ${destination.name}`, options: {
+        sourceId: { selected: source._id }, destinationId: { selected: destination._id }, type: { selected: saved.type },
+      } }, ref)] : [];
+    });
+    this.elements.save(ref.workspaceId, [...items, ...links]);
+    return items.map((item) => item._id);
   }
 
   private selectedViews(ids: readonly string[]): PadView[] {
@@ -300,6 +583,60 @@ export class CodingPadService {
         ]),
       ),
     );
+  }
+
+  /** Crea un panel inicial completo en una secuencia vacía, como un solo paso de deshacer. */
+  applyTemplate(index: number): void {
+    const template = CodingPadTemplates[index];
+    if (!template) throw new Error('Plantilla de codificación desconocida');
+    if (this.items().length) throw new Error('La plantilla solo se puede aplicar a un panel vacío');
+    const ref = this.ref();
+    const now = Date.now();
+    const header = createCodingStatic({
+      name: template.name,
+      options: { color: { color: '#173d37' }, titleColor: { color: '#ffffff' }, padBounds: { x: .02, y: .02, width: .96, height: .1 } },
+      dateCreation: now,
+      dateUpdate: now,
+    }, ref);
+    const codeWidth = .3;
+    const codeItems = template.codes.map((name, order) => createCodingCode({
+      name,
+      order,
+      originalOrder: order,
+      options: {
+        color: { color: order % 2 ? '#286d61' : '#20584f' },
+        padBounds: { x: .02 + (order % 3) * .32, y: .15 + Math.floor(order / 3) * .17, width: codeWidth, height: .13 },
+      },
+      dateCreation: now,
+      dateUpdate: now,
+    }, ref));
+    const tagItems = template.tags.map((name, order) => createCodingTag({
+      name,
+      order,
+      options: {
+        color: { color: order % 2 ? '#f2c94c' : '#f7df7b' },
+        padBounds: { x: .02 + (order % 4) * .24, y: .52 + Math.floor(order / 4) * .15, width: .22, height: .11 },
+      },
+      dateCreation: now,
+      dateUpdate: now,
+    }, ref));
+    this.elements.save(ref.workspaceId, [header, ...codeItems, ...tagItems]);
+  }
+
+  addImage(path: string): string {
+    if (!path.trim()) throw new Error('Selecciona una imagen');
+    const ref = this.ref();
+    const name = path.replaceAll('\\', '/').split('/').pop() || 'Imagen';
+    const item = createCodingStatic({
+      name,
+      options: {
+        image: { path },
+        color: { color: '#ffffff' },
+        padBounds: { x: .05, y: .05, width: .3, height: .25 },
+      },
+    }, ref);
+    this.elements.save(ref.workspaceId, [item]);
+    return item._id;
   }
 
   appearance(id: string): PadAppearance {
@@ -376,6 +713,7 @@ export class CodingPadService {
   }
 
   activate(id: string, time: number, interval = false): void {
+    if (!this.enabled() || this.live.state() === 'paused') return;
     const item = this.items().find((view) => view.item._id === id)?.item;
 
     if (!item) return;

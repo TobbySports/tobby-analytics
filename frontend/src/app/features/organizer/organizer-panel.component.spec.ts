@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TimelineType } from '../../core/models/database/timeline.model';
 import { TestBed } from '@angular/core/testing';
 import { createFakeTauri, FakeTauri } from '../../core/testing/fake-tauri';
+import { NotificationsCenterService } from '../../core/services/notifications-center.service';
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 const dialogs = vi.hoisted(() => ({ open: vi.fn(), save: vi.fn() }));
@@ -22,7 +24,15 @@ import { UndoRedoService } from '../../core/services/undo-redo.service';
 import type { OrganizerElement } from '../../core/utils/organizer/organizer-item.utils';
 import { isSourceTimeline, linkMismatch, trimmedPath, trimRange, VideoConversionService } from '../../core/services/export/video-conversion.service';
 import { FileDialogService } from '../../core/services/file-dialog.service';
-import { OrganizerPanelComponent, organizerIcon, organizerNothingToShow, parseTagsText, type OrganizerRow } from './organizer-panel.component';
+import { OrganizerPanelComponent, organizerColorWithOpacity, organizerIcon, organizerNothingToShow, parseTagsText, type OrganizerRow } from './organizer-panel.component';
+
+describe('color del organizador', () => {
+  it('conserva color y opacidad en hexadecimal CSS', () => {
+    expect(organizerColorWithOpacity('#123456', 0)).toBe('#12345600');
+    expect(organizerColorWithOpacity('#123456', 50)).toBe('#12345680');
+    expect(organizerColorWithOpacity('#123456', 100)).toBe('#123456ff');
+  });
+});
 
 let fake: FakeTauri;
 let organizer: OrganizerService;
@@ -279,20 +289,44 @@ describe('OrganizerPanel: menús', () => {
     expect(elementMenu([x]).ids).toContain('close');
   });
 
-  it('clic derecho en vacío: pegar sólo con algo copiado, nuevo elemento y ver ocultos', async () => {
+  it('clic derecho en vacío: pegar sólo con algo copiado, nuevo elemento, ver ocultos e importar contenedor', async () => {
     let menu = menuOf(() => panel.onBackgroundMenu(new MouseEvent('contextmenu')));
-    expect(menu.ids).toEqual(['new', 'show-hidden']);
+    expect(menu.ids).toEqual(['new', 'show-hidden', 'import-container']);
     const x = await sequence('X');
     organizer.setClipboard(ClipboardAction.Copy, db.id, [x._id]);
     menu = menuOf(() => panel.onBackgroundMenu(new MouseEvent('contextmenu')));
-    expect(menu.ids).toEqual(['paste', 'new', 'show-hidden']);
+    expect(menu.ids).toEqual(['paste', 'new', 'show-hidden', 'import-container']);
   });
 
-  it('nuevo elemento: mismo orden que la referencia; imagen, diapositiva y tablero todavía deshabilitados', () => {
+  it('nuevo elemento: mismo orden que la referencia; diapositiva, tablero e imagen crean su secuencia', () => {
     const menu = menuOf(() => panel.openNewMenu(new MouseEvent('click')));
     expect(menu.ids).toEqual(['import-video', 'import-image', 'new-slide', 'new-board', 'new-folder', 'new-coding']);
-    const disabled = (menu.menu.children as ContextMenuElement[]).filter((c) => c.disabled).map((c) => c.id);
-    expect(disabled).toEqual(['import-image', 'new-slide', 'new-board']);
+    expect((menu.menu.children as ContextMenuElement[]).filter((c) => c.disabled).map((c) => c.id)).toEqual([]);
+    const add = vi.spyOn(organizer, 'addTimelineWithType').mockResolvedValue(null as any);
+    const images = vi.spyOn(organizer, 'addTimelinesFromImagePaths').mockResolvedValue(undefined as any);
+    menu.choose('new-slide');
+    menu.choose('new-board');
+    menu.choose('import-image');
+    expect(add.mock.calls.map((c) => c[1])).toEqual([TimelineType.Slide, TimelineType.TacticalBoard]);
+    expect(images).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('OrganizerPanel: pestañas de proyecto (como la referencia)', () => {
+  it('menú ≡: abrir, nuevo y cerrar proyecto; en nueva pestaña; «Cerrar pestaña» sólo con más de una', () => {
+    const emitted: string[] = [];
+    panel.openWorkspace.subscribe((tab: boolean) => emitted.push(`abrir${tab ? '-pestaña' : ''}`));
+    panel.newWorkspace.subscribe((tab: boolean) => emitted.push(`nuevo${tab ? '-pestaña' : ''}`));
+    panel.closeWorkspace.subscribe(() => emitted.push('cerrar'));
+    panel.closeTab.subscribe(() => emitted.push('cerrar-pestaña'));
+    let menu = menuOf(() => (panel as any).openPanelMenu(new MouseEvent('click')));
+    expect(menu.ids).toEqual(['open-workspace', 'new-workspace', 'close-workspace', 'new-workspace-tab', 'open-workspace-tab', 'reveal-workspace']);
+    for (const id of ['open-workspace', 'new-workspace', 'close-workspace', 'new-workspace-tab', 'open-workspace-tab']) menu.choose(id);
+    (panel as any).tabCount = () => 2;
+    menu = menuOf(() => (panel as any).openPanelMenu(new MouseEvent('click')));
+    expect(menu.ids).toContain('close-tab');
+    menu.choose('close-tab');
+    return settle().then(() => expect(emitted).toEqual(['abrir', 'nuevo', 'cerrar', 'nuevo-pestaña', 'abrir-pestaña', 'cerrar-pestaña']));
   });
 });
 
@@ -448,7 +482,13 @@ describe('OrganizerPanel: video (recortar, enlazar, mostrar en carpeta)', () => 
     panel.onStatusIconClick({ element, error: false, warning: true });
     await until(() => convert.mock.calls.length > 0);
     expect(convert).toHaveBeenCalledTimes(1);
+    // Como la referencia: si el archivo ya no está, avisa en vez de abrir la carpeta.
     tauri.invoke.mockClear();
+    elementMenu([element]).choose('show-in-folder');
+    const notices = TestBed.inject(NotificationsCenterService) as any;
+    await until(() => notices._notifications$.value.some((n: { title: string }) => n.title === 'notifications.fileNoLongerExists.title'));
+    expect(tauri.invoke).not.toHaveBeenCalledWith('reveal_in_folder', expect.anything());
+    fake.existingPaths.add('C:/videos/partido.mp4');
     elementMenu([element]).choose('show-in-folder');
     await until(() => tauri.invoke.mock.calls.some(([c]) => c === 'reveal_in_folder'));
     expect(tauri.invoke).toHaveBeenCalledWith('reveal_in_folder', { path: 'C:/videos/partido.mp4' });

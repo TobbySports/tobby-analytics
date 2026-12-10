@@ -16,7 +16,11 @@ pub fn create_export_queue_item(
         parent_id: parent_id.map(|s| s.to_string()),
         order,
         progress: if already_finished { 1.0 } else { 0.0 },
-        status: if already_finished { ExportStatus::Finished } else { ExportStatus::Pending },
+        status: if already_finished {
+            ExportStatus::Finished
+        } else {
+            ExportStatus::Pending
+        },
         process_id: None,
     }
 }

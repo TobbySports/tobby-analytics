@@ -69,6 +69,9 @@ export class DatabaseService {
   }
 
   /** Abre (o reusa) el workspace del archivo `path`. `null` si no se pudo. */
+  /** Aperturas en curso por id de proyecto. */
+  private readonly _opening = new Map<string, Promise<WorkspaceDatabases>>();
+
   async open(path: string, consumerId: DatabaseConsumerId, addToRecents = true): Promise<OpenedWorkspace | null> {
     let workspace: WorkspaceDatabases | null = null;
     let openingWorkspaceId: string | null = null;
@@ -81,18 +84,32 @@ export class DatabaseService {
       const workspaceId = workspaceFile.id;
       openingWorkspaceId = workspaceId;
       workspace = this._workspaces.get(workspaceId) ?? null;
+      // Si ya se está abriendo (un doble clic en un reciente), se espera esa misma apertura. Antes
+      // la segunda lo veía «a medio abrir», lanzaba una reparación sobre la base que la primera
+      // estaba abriendo y quedaban dos copias del proyecto con la base bloqueada.
+      const pending = workspace ? null : this._opening.get(workspaceId);
+      if (pending) workspace = await pending;
       if (!workspace) {
-        const workspacesStorage = this._localStorageService.workspaces;
-        if (workspacesStorage.isWorkspaceOpening(workspaceId)) {
-          // La app se cerro a mitad de abrirlo: puede haber quedado corrupto.
-          await this.repair(path);
-        } else {
-          await workspacesStorage.markAsOpening(workspaceId);
+        const opening = (async () => {
+          const workspacesStorage = this._localStorageService.workspaces;
+          if (workspacesStorage.isWorkspaceOpening(workspaceId)) {
+            // La app se cerro a mitad de abrirlo: puede haber quedado corrupto.
+            await this.repair(path);
+          } else {
+            await workspacesStorage.markAsOpening(workspaceId);
+          }
+          const created = new WorkspaceDatabases(workspaceId, workspaceFile.name, path, (error) => this._errors$.next(error), workspaceFile.createdAt ?? null);
+          await created.open();
+          await workspacesStorage.markAsOpened(workspaceId);
+          this._workspaces.set(workspaceId, created);
+          return created;
+        })();
+        this._opening.set(workspaceId, opening);
+        try {
+          workspace = await opening;
+        } finally {
+          this._opening.delete(workspaceId);
         }
-        workspace = new WorkspaceDatabases(workspaceId, workspaceFile.name, path, (error) => this._errors$.next(error), workspaceFile.createdAt ?? null);
-        await workspace.open();
-        await workspacesStorage.markAsOpened(workspaceId);
-        this._workspaces.set(workspaceId, workspace);
       }
       if (addToRecents) {
         this._localStorageService.workspaces.addToRecentWorkspaces({ ...workspace.workspace, path, folderPath: parsePath(path).dir, lastOpened: Date.now() });
@@ -133,6 +150,22 @@ export class DatabaseService {
 
   get(id: string): WorkspaceDatabases | null {
     return this._workspaces.get(id) ?? null;
+  }
+
+  /**
+   * Segunda pantalla: una copia en memoria del workspace que tiene abierto la
+   * ventana principal. No se abre ni se escribe (lo hace la principal); se
+   * llena con lo que ella manda.
+   */
+  mirror(info: { id: string; name: string; path: string }): WorkspaceDatabases {
+    let workspace = this._workspaces.get(info.id);
+    if (!workspace) {
+      workspace = new WorkspaceDatabases(info.id, info.name, info.path);
+      workspace.setReadOnly();
+      this._workspaces.set(info.id, workspace);
+      this.updateWorkspacesState();
+    }
+    return workspace;
   }
 
   getWorkspace(id: string): WorkspaceUtils.WorkspaceInfo | null {

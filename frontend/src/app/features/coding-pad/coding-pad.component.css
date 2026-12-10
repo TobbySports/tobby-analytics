@@ -18,6 +18,7 @@
   color: #526561;
   font-size: 0.85rem;
 }
+.source { font-weight: 650; color: #214b44; }
 .viewport {
   max-height: 32rem;
   overflow: auto;
@@ -29,6 +30,8 @@
   background: #edf3f1;
   min-width: 340px;
 }
+.board.inactive { filter: grayscale(.7); opacity: .72; }
+.zoom { width: 7rem; vertical-align: middle; }
 .board:focus-visible {
   outline: 2px solid #086c61;
   outline-offset: -3px;
@@ -39,7 +42,9 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
+  z-index: 0;
 }
+.connections.front { z-index: 4; }
 .connections line {
   stroke: #168d7a;
   stroke-width: 2;
@@ -167,4 +172,54 @@ kbd,
   max-height: 75%;
   object-fit: contain;
   pointer-events: none;
+}
+
+/* Formas de fútbol */
+.element.field {
+  border-radius: 0;
+  border: 3px solid currentColor;
+  background: transparent !important;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.element.field-filled {
+  border-radius: 0;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+}
+.element.half-field {
+  border-radius: 0;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+  border-top: 3px solid currentColor;
+  border-left: 3px solid currentColor;
+  border-right: 3px solid currentColor;
+}
+.element.goal {
+  border-radius: 0 0 0.3rem 0.3rem;
+  aspect-ratio: 2.5 / 1;
+}
+.element.shirt {
+  clip-path: polygon(20% 0%, 80% 0%, 100% 20%, 85% 20%, 85% 100%, 15% 100%, 15% 20%, 0% 20%);
+}
+
+/* Toggle de modo de selección del pad */
+.mode-toggle {
+  display: flex;
+  border: 1px solid #c0d4cf;
+  border-radius: 0.35rem;
+  overflow: hidden;
+}
+.mode-toggle button {
+  flex: 1;
+  border: none;
+  border-right: 1px solid #c0d4cf;
+  background: #e8f1ef;
+  color: #2a4d47;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.mode-toggle button:last-child { border-right: none; }
+.mode-toggle button.active {
+  background: #16806f;
+  color: #fff;
+  font-weight: 600;
 }

@@ -1,0 +1,63 @@
+/* Explorador de Tobby: tema oscuro propio (paleta de Tobby). Sin encapsular: todo va dentro de .explorer. */
+.explorer {--x-bg: #0e1726;
+  --x-panel: #142033;
+  --x-panel-2: #1a2940;
+  --x-line: #2a3b55;
+  --x-text: #e8eef0;
+  --x-muted: #8fa3b3;
+  --x-accent: #2bc4a8;
+  --x-accent-ink: #062a24;
+  --x-danger: #e5484d;
+  --search-group-1: #4aa3ff;
+  --search-group-2: #45c46b;
+  --search-group-3: #f5a524;
+  --search-group-4: #b07cf0;
+  color: var(--x-text);}
+.explorer {position: fixed; inset: 0 0 2.2rem 0; z-index: 900; display: flex; flex-direction: column; background: var(--x-bg); color: var(--x-text); font-size: .92rem;}
+.explorer .titlebar {display: flex; align-items: center; gap: .6rem; padding: .45rem .8rem; background: #1d3a5f;}
+.explorer .titlebar .title {font-weight: 600;}
+.explorer .badge {display: inline-grid; place-items: center; width: 1.8rem; height: 1.8rem; border-radius: .35rem; background: var(--x-accent); color: var(--x-accent-ink); font-weight: 700;}
+.explorer .content {flex: 1; min-height: 0; display: flex; flex-direction: column;}
+.explorer .grow {flex: 1;}
+.explorer .muted {color: var(--x-muted);}
+.explorer .caps {text-transform: uppercase; letter-spacing: .04em; font-size: .78rem; color: var(--x-muted);}
+.explorer .head {padding: 1rem 1.6rem .8rem; border-bottom: 1px solid var(--x-line);}
+.explorer .head.with-actions {display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem;}
+.explorer .head h2 {margin: 0; font-size: 1.35rem;}
+.explorer .head p {margin: .25rem 0 0; color: var(--x-muted);}
+.explorer .body {flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr minmax(240px, 300px);}
+.explorer .main {overflow: auto; padding: 1rem 1.6rem; display: flex; flex-direction: column; gap: .9rem;}
+.explorer .side {border-left: 1px solid var(--x-line); padding: 1rem; overflow: auto; display: flex; flex-direction: column; gap: .5rem;}
+.explorer .foot {display: flex; align-items: center; gap: .6rem; padding: .7rem 1.6rem; border-top: 1px solid var(--x-line); background: var(--x-panel);}
+.explorer button {font: inherit;}
+.explorer .primary {background: var(--x-accent); color: var(--x-accent-ink); border: 0; border-radius: .3rem; padding: .5rem 1rem; font-weight: 600; cursor: pointer;}
+.explorer .primary:disabled {opacity: .45; cursor: default;}
+.explorer .ghost {background: transparent; color: var(--x-text); border: 0; padding: .5rem .8rem; cursor: pointer;}
+.explorer .action {background: var(--x-panel-2); color: var(--x-text); border: 1px solid var(--x-line); border-radius: .3rem; padding: .5rem .9rem; cursor: pointer;}
+.explorer .action:disabled {opacity: .45; cursor: default;}
+.explorer .split {display: inline-flex;}
+.explorer .split .action:first-child {border-radius: .3rem 0 0 .3rem;}
+.explorer .split .caret {border-radius: 0 .3rem .3rem 0; border-left: 0; padding: .5rem .5rem;}
+.explorer .link {background: none; border: 0; color: #6fb6ff; cursor: pointer; padding: 0;}
+.explorer .link:disabled {color: var(--x-muted); opacity: .6; cursor: default;}
+.explorer .icon {background: none; border: 0; color: var(--x-text); cursor: pointer; padding: .1rem .4rem; font-size: 1rem;}
+.explorer .dot, .explorer .sep {color: var(--x-muted);}
+.explorer .empty {color: var(--x-muted); text-align: center; font-size: .85rem; margin: .4rem 0;}
+.explorer .modal-backdrop {position: fixed; inset: 0; z-index: 950; display: grid; place-items: center; background: rgb(0 0 0 / .55);}
+.explorer .modal {width: min(440px, 92vw); display: grid; gap: .7rem; padding: 1.2rem; background: var(--x-panel); border: 1px solid var(--x-line); border-radius: .5rem; color: var(--x-text);}
+.explorer .modal h3 {margin: 0;}
+.explorer .modal label {display: grid; gap: .3rem;}
+.explorer .modal label.check {display: flex; align-items: center; gap: .5rem;}
+.explorer .modal input[type='text'] {background: var(--x-bg); color: var(--x-text); border: 1px solid var(--x-line); border-radius: .3rem; padding: .45rem; font: inherit;}
+.explorer .modal .hint {margin: 0; color: var(--x-muted); font-size: .82rem;}
+.explorer .modal .buttons {display: flex; justify-content: flex-end; gap: .5rem;}
+@keyframes spin { to { transform: rotate(360deg); } }
+.explorer app-explorer-workspaces, .explorer app-explorer-search { display: contents; }
+.explorer .recent small, .explorer .session small {display: block; color: var(--x-muted); font-size: .78rem;}
+.explorer .new-session {width: 100%; padding: .7rem; border: 1px solid var(--x-accent); border-radius: .35rem; background: #10343a; color: var(--x-accent); font-weight: 600; cursor: pointer;}
+.explorer .sessions {display: flex; flex-direction: column; gap: .35rem;}
+.explorer .session {text-align: left; border: 1px solid var(--x-line); border-radius: .35rem; background: var(--x-panel); color: var(--x-text); padding: .55rem .7rem; cursor: pointer;}
+.explorer .session.current {border-color: var(--x-accent);}
+.explorer .session em {color: #f5a524; font-style: normal;}
+.explorer .content { overflow: auto; }
+.explorer .side > *, .explorer .main > * { flex-shrink: 0; }

@@ -52,7 +52,14 @@ impl LocalStore {
     }
 
     pub fn get(&self, id: &str) -> rusqlite::Result<Option<Value>> {
-        let data: Option<String> = self.conn.query_row("SELECT data FROM local_storage WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
+        let data: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT data FROM local_storage WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
         Ok(data.map(|d| serde_json::from_str(&d).unwrap_or(Value::Null)))
     }
 
@@ -66,22 +73,31 @@ impl LocalStore {
     }
 
     pub fn remove(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM local_storage WHERE id = ?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM local_storage WHERE id = ?1", params![id])?;
         Ok(())
     }
 
     pub fn all(&self) -> rusqlite::Result<Vec<StoredDocument>> {
-        let mut stmt = self.conn.prepare("SELECT id, data FROM local_storage ORDER BY rowid")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, data FROM local_storage ORDER BY rowid")?;
         let rows = stmt.query_map([], |r| {
             let data: String = r.get(1)?;
-            Ok(StoredDocument { id: r.get(0)?, data: serde_json::from_str(&data).unwrap_or(Value::Null) })
+            Ok(StoredDocument {
+                id: r.get(0)?,
+                data: serde_json::from_str(&data).unwrap_or(Value::Null),
+            })
         })?;
         rows.collect()
     }
 
     /// Devuelve el backup y, si hay ruta, lo escribe como JSON.
     pub fn backup(&self, backup_path: Option<&Path>) -> Result<StorageBackup, String> {
-        let backup = StorageBackup { db_name: STORAGE_DB_NAME.into(), docs: self.all().map_err(|e| e.to_string())? };
+        let backup = StorageBackup {
+            db_name: STORAGE_DB_NAME.into(),
+            docs: self.all().map_err(|e| e.to_string())?,
+        };
         if let Some(path) = backup_path {
             let data = serde_json::to_string(&backup).map_err(|e| e.to_string())?;
             std::fs::write(path, data).map_err(|e| e.to_string())?;
@@ -92,17 +108,28 @@ impl LocalStore {
     /// Valida el archivo y el nombre, borra todo y carga los documentos del backup.
     pub fn restore(&mut self, backup_path: &Path) -> Result<(), String> {
         if !backup_path.exists() {
-            return Err(format!("El archivo de respaldo no existe: {}", backup_path.display()));
+            return Err(format!(
+                "El archivo de respaldo no existe: {}",
+                backup_path.display()
+            ));
         }
         let data = std::fs::read_to_string(backup_path).map_err(|e| e.to_string())?;
         let parsed: StorageBackup = serde_json::from_str(&data).map_err(|e| e.to_string())?;
         if parsed.db_name != STORAGE_DB_NAME {
-            return Err(format!("El respaldo no corresponde a '{STORAGE_DB_NAME}': contiene '{}'", parsed.db_name));
+            return Err(format!(
+                "El respaldo no corresponde a '{STORAGE_DB_NAME}': contiene '{}'",
+                parsed.db_name
+            ));
         }
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM local_storage", []).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM local_storage", [])
+            .map_err(|e| e.to_string())?;
         for doc in &parsed.docs {
-            tx.execute("INSERT INTO local_storage (id, data) VALUES (?1, ?2)", params![doc.id, doc.data.to_string()]).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO local_storage (id, data) VALUES (?1, ?2)",
+                params![doc.id, doc.data.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())
     }
@@ -114,7 +141,11 @@ mod tests {
     use serde_json::json;
 
     fn temp_file(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("tobby-ls-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "tobby-ls-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }
@@ -125,7 +156,10 @@ mod tests {
         assert_eq!(store.get("app").unwrap(), None);
         store.put("app", &json!({"languageLocale": "es"})).unwrap();
         store.put("app", &json!({"languageLocale": "en"})).unwrap();
-        assert_eq!(store.get("app").unwrap(), Some(json!({"languageLocale": "en"})));
+        assert_eq!(
+            store.get("app").unwrap(),
+            Some(json!({"languageLocale": "en"}))
+        );
         store.remove("app").unwrap();
         assert_eq!(store.get("app").unwrap(), None);
     }
@@ -150,10 +184,16 @@ mod tests {
     #[test]
     fn restore_valida_archivo_y_nombre() {
         let mut store = LocalStore::open_in_memory().unwrap();
-        assert!(store.restore(&temp_file("no-existe.json")).unwrap_err().starts_with("El archivo de respaldo no existe"));
+        assert!(store
+            .restore(&temp_file("no-existe.json"))
+            .unwrap_err()
+            .starts_with("El archivo de respaldo no existe"));
 
         let path = temp_file("otra.json");
         std::fs::write(&path, r#"{"dbName":"otra","docs":[]}"#).unwrap();
-        assert_eq!(store.restore(&path).unwrap_err(), "El respaldo no corresponde a 'storage': contiene 'otra'");
+        assert_eq!(
+            store.restore(&path).unwrap_err(),
+            "El respaldo no corresponde a 'storage': contiene 'otra'"
+        );
     }
 }

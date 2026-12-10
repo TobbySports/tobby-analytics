@@ -10,11 +10,21 @@ import { AnnotationEditorService } from '../rendering/annotation-editor.service'
 import { CanvasService } from '../canvas.service';
 import { renderTimelineFrames } from './export-frame-renderer';
 import { FrameSocketSender, type FrameSocketInfo } from './frame-socket-sender';
-import { ExportLayers, planExport, type ExportFilePlan, type ExportItem } from './export-video.utils';
+import type { ExportFrameFormat } from './export-frame-renderer';
+
+/**
+ * Los cuadros con dibujos se convierten a YUV 4:2:0 en la GPU: 2,7 veces menos bytes
+ * por la GPU, el socket y FFmpeg. `rgba` es el camino anterior (por si hiciera falta volver).
+ */
+const ExportFrameFormatUsed: ExportFrameFormat = 'yuv420p';
+import { ExportLayers, planExport, timelineRange, type ExportFilePlan, type ExportItem } from './export-video.utils';
 import { MediaProcessService } from './media-process.service';
 import type { WorkspaceInfo } from '../../utils/workspace.utils';
 import { NotificationType } from '../../components/notifications-center/notification-center.model';
-import { NotificationsCenterService } from '../notifications-center.service';
+import { NotificationsCenterService, classifyDiskError } from '../notifications-center.service';
+import { AutomatedTrackingDataService } from '../automated-tracking-data.service';
+import { FieldTrackingService } from '../field-tracking.service';
+import { FrameSourceClient, type FrameSourceInfo } from './frame-source-client';
 
 /** Un archivo que se está exportando (o ya se exportó). */
 export interface ExportJob {
@@ -29,6 +39,16 @@ export interface ExportJob {
   message: string | null;
   createdAt: number;
   timelines: number;
+  /** Secuencias y tramos que produjeron el archivo; opcional para historiales antiguos. */
+  origins?: readonly ExportJobOrigin[];
+}
+
+export interface ExportJobOrigin {
+  workspaceId: string;
+  timelineId: string;
+  name: string;
+  start: number;
+  end: number;
 }
 
 /** Exportación pedida (un plan por archivo) con los ajustes congelados. */
@@ -52,6 +72,8 @@ export class ExportVideoService {
   private readonly _processes = inject(MediaProcessService);
   private readonly _sources = inject(MediaSourceService);
   private readonly _editor = inject(AnnotationEditorService);
+  private readonly _playerTracking = inject(AutomatedTrackingDataService);
+  private readonly _fieldTracking = inject(FieldTrackingService);
   private readonly _canvas = inject(CanvasService);
   private readonly _notifications = inject(NotificationsCenterService);
   private readonly _jobs = signal<readonly ExportJob[]>([]);
@@ -72,11 +94,38 @@ export class ExportVideoService {
    * «Exportar como vídeo»). Exportar las toma y lo vuelve a `null`.
    */
   readonly requestedTimelineIds = signal<readonly string[] | null>(null);
+  /**
+   * Eventos de codificación pedidos para exportar (como «Exportar como vídeo» de
+   * la referencia): tramos de una secuencia que no se guardan en el organizador.
+   */
+  readonly requestedEventItems = signal<{ title: string; items: readonly ExportItem[] } | null>(null);
   readonly hasActive = computed(() => this.jobs().some((job) => job.status === ExportStatus.Pending || job.status === ExportStatus.Running));
 
   /** Qué archivos saldrían (para mostrarlo antes de exportar). */
   plan(items: readonly ExportItem[], settings: ExportVideoSettings, singleName?: string): ExportFilePlan[] {
     return planExport(settings, this._withPauses(items), settings.location.path || '.', singleName);
+  }
+
+  /** Revisa todas las entradas y destinos antes de ocupar la cola. */
+  async validate(items: readonly ExportItem[], settings: ExportVideoSettings, singleName?: string): Promise<string[]> {
+    const plans = this.plan(items, settings, singleName);
+    if (!plans.length) return ['No hay ninguna secuencia con video exportable.'];
+    const issues: string[] = [];
+    const inputs = [...new Set(plans.flatMap((plan) => plan.segments.map((segment) => segment.path)))];
+    await Promise.all(inputs.map(async (path) => {
+      try {
+        const probe = await invoke<{ hasVideo?: boolean }>('probe_media', { path });
+        if (probe && probe.hasVideo === false) issues.push(`«${path}» no contiene video.`);
+      } catch (error) {
+        issues.push(`No se puede leer «${path}»: ${String(error)}`);
+      }
+    }));
+    await Promise.all(plans.map(async (plan) => {
+      if (await invoke<boolean>('path_exists', { path: plan.outputPath }).catch(() => false)) {
+        issues.push(`Ya existe el archivo de salida «${plan.outputPath}». Elige otro nombre o carpeta.`);
+      }
+    }));
+    return issues;
   }
 
   /** Cada secuencia con sus pausas (el video exportado se congela en ellas). */
@@ -100,6 +149,10 @@ export class ExportVideoService {
       message: null,
       createdAt: Date.now(),
       timelines: plan.items.length,
+      origins: plan.items.map((item) => {
+        const range = timelineRange(item.timeline);
+        return { workspaceId: item.workspace.id, timelineId: item.sourceTimelineId ?? item.timeline._id, name: item.timeline.name || 'Sin nombre', ...range };
+      }),
     }));
     this._jobs.update((list) => [...[...jobs].reverse(), ...list]);
     plans.forEach((plan, i) => this._queue.push({ job: jobs[i], plan, settings: frozen }));
@@ -122,6 +175,13 @@ export class ExportVideoService {
   /** Quita del historial lo que ya terminó. */
   clearFinished(): void {
     this._jobs.update((list) => list.filter((job) => job.status === ExportStatus.Pending || job.status === ExportStatus.Running));
+    this._saveHistory();
+  }
+
+  /** Quita un trabajo inactivo concreto del historial. */
+  remove(id: string): void {
+    if (this._jobs().some((job) => job.id === id && (job.status === ExportStatus.Pending || job.status === ExportStatus.Running))) return;
+    this._jobs.update((list) => list.filter((job) => job.id !== id));
     this._saveHistory();
   }
 
@@ -158,8 +218,12 @@ export class ExportVideoService {
       codec: settings.videoCodec.selected,
       quality: settings.videoQualityType.selected,
       bitrate: settings.videoBitrate.value,
+      hardwareAcceleration: settings.videoHardwareAcceleration.checked,
+      pixelFormat: settings.videoPixelFormat.selected,
       audio: settings.hasAudio.checked,
+      audioSampleRate: Math.round((Number(settings.audioSampleRate.selected) || 48) * 1000),
       frames,
+      frameFormat: ExportFrameFormatUsed,
     };
     this._update(id, { status: ExportStatus.Running, detail: frames ? 'Preparando el dibujo' : 'Codificando', progress: 0 });
     try {
@@ -207,16 +271,28 @@ export class ExportVideoService {
       const sendFrame = sender ? (frame: Uint8Array<ArrayBuffer>) => sender!.send(frame) : (frame: Uint8Array<ArrayBuffer>) => invoke<void>('export_video_frame', frame, { headers: { 'x-export-id': id } });
       for (const item of plan.items) {
         const workspaceTimeline = { workspace: item.workspace as WorkspaceInfo, timeline: item.timeline };
+        // Un evento exportado no es una secuencia guardada: los dibujos son los de su secuencia.
+        const drawingsOf = item.sourceTimelineId ? { ...workspaceTimeline, timeline: { ...item.timeline, _id: item.sourceTimelineId } } : workspaceTimeline;
+        // Los dibujos que siguen a jugadores necesitan el tracking de ese video.
+        const media = item.timeline.medias[0];
+        if (media && !this._playerTracking.result(media.id)) await this._playerTracking.load(workspaceTimeline).catch(() => null);
+        if (media && !this._fieldTracking.player(media.id)) await this._fieldTracking.load(workspaceTimeline).catch(() => null);
         await renderTimelineFrames({
+          playerPositions: this._playerTracking,
+          fieldCalibration: this._fieldTracking.player(media?.id),
+          // Con el tamaño de salida, Rust entrega el video ya achicado (menos datos por el canal y al subir la textura).
+          openFrameSource: async (videoPath, fps) => FrameSourceClient.open(await invoke<FrameSourceInfo>('export_frames_open', { request: { videoPath, fps, maxWidth: plan.width, maxHeight: plan.height } })),
           getUnits: () => ({ speedUnit: this._canvas.speedUnit(), distanceUnit: this._canvas.distanceUnit() }),
           workspaceTimeline,
-          annotations: this._editor.items(workspaceTimeline),
+          annotations: this._editor.items(drawingsOf),
           pauses: item.pauses ?? [],
           width: plan.width,
           height: plan.height,
           fps: plan.fps,
           resolveFileUrl: (path) => this._sources.getFileUrl(path),
           clipDescription: settings.hasClipDescription.checked ? this._canvas.clipDescriptionSettings() : null,
+          asynchronousGpuReadback: settings.videoDirectGpuRendering.checked,
+          frameFormat: ExportFrameFormatUsed,
           isCanceled: () => this._canceled.has(id),
           sendFrame,
           onFrame: () => {
@@ -251,7 +327,11 @@ export class ExportVideoService {
         buttons: [{ label: 'Abrir carpeta', action: () => void this.openFolder(job), onActionFeedback: { durationMs: 1500 } }],
       });
     } else if (job?.status === ExportStatus.Error) {
-      this._notifications.addNotification({ type: NotificationType.Error, title: `No se pudo exportar «${job.name}»`, description: job.message ? [job.message] : [] });
+      const message = job.message ?? '';
+      // Como la referencia: carpeta de destino que ya no está, disco lleno o sin permiso tienen su propio aviso.
+      if (/os error 3\b|cannot find the path|no such file or directory|no se puede encontrar la ruta/i.test(message)) this._notifications.notify('videoExport', NotificationType.Error, {}, 'invalidLocation', [job.outputPath]);
+      else if (classifyDiskError(message)) this._notifications.notifyError(message, 'videoExport', {}, 'error');
+      else this._notifications.addNotification({ type: NotificationType.Error, title: `No se pudo exportar «${job.name}»`, description: job.message ? [job.message] : [] });
     }
   }
 

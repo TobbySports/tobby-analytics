@@ -74,6 +74,8 @@ function load(file) {
     const isLayout = local && fs.existsSync(local) && (
       (local.startsWith(optionsDir) && (local.includes(`${path.sep}models${path.sep}`) || local.includes(`${path.sep}constants${path.sep}`)))
       || (local.startsWith(renderingModels) && !local.endsWith('sprite-options.model.ts'))
+      // Tipos de cancha del tablero táctico (sólo datos).
+      || local.startsWith(path.resolve(research, 'reconstructed/src/app/core/models/field-calibration'))
     );
     for (const spec of names) {
       const [orig, alias] = spec.split(/\s+as\s+/).map((s) => s.trim());
@@ -82,7 +84,7 @@ function load(file) {
     }
   }
   // Nombres exportados con «export { a, b }» (se agregan al final, como los «export const»).
-  const exportedVarsEarly = [...src.matchAll(/^export var (\w+)/gm)].map((m) => m[1]);
+  const exportedVarsEarly = [...src.matchAll(/^export (?:var|function) (\w+)/gm)].map((m) => m[1]);
   const listed = [...src.matchAll(/^export\s*\{([^}]*)\};?/gm)].flatMap((m) => m[1].split(',').map((x) => x.trim().split(/\s+as\s+/)[0]).filter(Boolean));
   src = src.replace(/^import[^\n]*$/gm, '')
     .replace(/^export\s*\{[^}]*\};?/gm, '')
@@ -141,7 +143,7 @@ function clean(value, keyName, controlId) {
 }
 
 const Types = {
-  Group: 'group-video', StandardGroup: 'group', ShapePlanar: 'shape-planar', Shape3d: 'shape-3d', Ring: 'ring', Radar: 'radar', Circle: 'circle', Halo: 'halo',
+  Group: 'group-video', StandardGroup: 'group', Slide: 'slide', TacticalBoard: 'tactical-board', ShapePlanar: 'shape-planar', Shape3d: 'shape-3d', Ring: 'ring', Radar: 'radar', Circle: 'circle', Halo: 'halo',
   Polygon: 'line', Line: 'line', Freehand: 'freehand', Trace: 'trail', FutureTrail: 'trail', Magnifier: 'magnifier', Text: 'text',
   Dragger: 'dragger', TeamSize: 'team-size', Offside: 'offside', FieldRadar: 'field-radar', Surface: 'surface',
 };
@@ -155,7 +157,13 @@ for (const [type, file] of Object.entries(Types)) {
   currentType = type;
   const named = clean(rehydrate(layout), undefined, undefined);
   if (GroupLabels[type]) named[1].groups[0].label = translate(GroupLabels[type]);
-  layouts[type] = named;
+  // Diapositiva y tablero: las secciones de la secuencia (calibración de cancha y croma
+  // del medio, `baseId: timeline`) no van en este panel; Tobby las trata como las del video.
+  const ofTimeline = (v) => String(v.baseId ?? '').startsWith('timeline');
+  const own = named
+    .map((tab) => ({ ...tab, groups: tab.groups.filter((g) => !ofTimeline(g) && !(g.components.length > 0 && g.components.every(ofTimeline))) }))
+    .filter((tab, i) => tab.groups.length > 0 || named[i].groups.length === 0);
+  layouts[type] = own;
   void tabs;
 }
 function rehydrate(v) { return v; }

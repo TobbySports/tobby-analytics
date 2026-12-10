@@ -31,7 +31,18 @@ const PanelMime = 'application/x-tobby-panel';
   template: `
     <div class="bar">
       <span>Arrastra el título de un panel para moverlo; los bordes entre columnas cambian su ancho.</span>
-      <button (click)="layout.reset()">Restablecer paneles</button>
+      <span class="layout-actions">
+        <label>Disposición
+          <select #preset (change)="applyPreset(preset.value); preset.value = ''" aria-label="Elegir disposición de paneles">
+            <option value="">Personalizada</option>
+            @for (item of layout.presets; track $index) {
+              <option [value]="$index">{{ $index + 1 }}. {{ item.name }}</option>
+            }
+          </select>
+        </label>
+        <button (click)="layout.closeFocused()" [disabled]="!layout.focusedPanelId()">Cerrar seleccionado</button>
+        <button (click)="layout.reset()">Restablecer paneles</button>
+      </span>
     </div>
     <div #grid class="grid" [style.grid-template-columns]="gridColumns()">
       @for (column of layout.layout().columns; track $index; let c = $index; let last = $last) {
@@ -40,7 +51,7 @@ const PanelMime = 'application/x-tobby-panel';
             <div class="new-column" (dragover)="allowDrop($event, { column: c, index: 0, newColumn: true }, true)" (drop)="drop($event)">Nueva columna aquí</div>
           }
           @for (panel of column.panels; track panel.id; let i = $index) {
-            <section class="panel" [attr.data-panel-id]="panel.id" [class.collapsed]="panel.collapsed" [class.drop-before]="isDropBefore(c, i)" [attr.aria-label]="layout.title(panel.id)"
+            <section class="panel" [attr.data-panel-id]="panel.id" [class.collapsed]="panel.collapsed" [class.focused]="layout.focusedPanelId() === panel.id" [class.drop-before]="isDropBefore(c, i)" [attr.aria-label]="layout.title(panel.id)" tabindex="-1" (focusin)="layout.focus(panel.id)" (pointerdown)="layout.focus(panel.id)"
               (dragover)="allowDrop($event, { column: c, index: i, newColumn: false }, true)" (drop)="drop($event)">
               <header draggable="true" (dragstart)="dragStart($event, panel.id)" (dragend)="dragEnd()">
                 <button class="toggle" [attr.aria-expanded]="!panel.collapsed" (click)="layout.toggle(panel.id)">{{ panel.collapsed ? '▸' : '▾' }} {{ layout.title(panel.id) }}</button>
@@ -71,10 +82,13 @@ const PanelMime = 'application/x-tobby-panel';
   `,
   styles: `
     :host { display: block; }
-    .bar { display: flex; justify-content: space-between; align-items: center; gap: .5rem; font-size: .85rem; opacity: .9; }
+    .bar { display: flex; justify-content: space-between; align-items: center; gap: .5rem; font-size: .85rem; opacity: .9; flex-wrap: wrap; }
+    .layout-actions { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+    .layout-actions label { display: flex; align-items: center; gap: .25rem; }
     .grid { display: grid; gap: 0; align-items: start; }
     .column { display: flex; flex-direction: column; gap: .6rem; min-width: 0; padding: 0 .3rem; }
     .panel { border: 1px solid #cbd4d7; border-radius: .4rem; background: #fff; min-width: 0; }
+    .panel.focused { border-color: #2a8c7b; box-shadow: 0 0 0 1px #2a8c7b; }
     .panel.drop-before, .end-drop.drop-before { box-shadow: 0 -3px 0 #2a8c7b; }
     header { display: flex; align-items: center; justify-content: space-between; gap: .3rem; padding: .15rem .3rem; background: #eef4f3; border-bottom: 1px solid #cbd4d7; border-radius: .4rem .4rem 0 0; cursor: grab; }
     .collapsed header { border-bottom: none; border-radius: .4rem; }
@@ -167,5 +181,10 @@ export class FlexibleLayoutComponent {
   protected keyResize(index: number, delta: number): void {
     this.layout.resize(index, delta);
     this.layout.commitResize();
+  }
+
+  protected applyPreset(value: string): void {
+    const index = Number(value);
+    if (value !== '' && Number.isInteger(index)) this.layout.applyPreset(index);
   }
 }

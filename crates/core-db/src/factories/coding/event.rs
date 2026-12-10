@@ -7,7 +7,11 @@ use uuid::Uuid;
 /// queda invertido (duracion negativa).
 pub fn create_coding_event(timeline_id: &str, code: &Code, time_ms: Option<f64>) -> CodingEvent {
     let current_time = time_ms.unwrap_or(0.0);
-    let pre_time = if code.has_pre_time { code.pre_time_ms } else { 0.0 };
+    let pre_time = if code.has_pre_time {
+        code.pre_time_ms
+    } else {
+        0.0
+    };
     let computed_start = (current_time - pre_time).max(0.0);
     let computed_end = if code.has_post_time {
         current_time + code.post_time_ms

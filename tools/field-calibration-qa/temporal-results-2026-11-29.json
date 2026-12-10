@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "runtime": "Rust release, 12.5 fps",
+  "runs": [
+    {
+      "id": "psg-barcelona-tactical-1080p",
+      "camera": "tactical",
+      "resolution": "1920x1080",
+      "duration_s": 20.0,
+      "device": "DirectML GPU 0",
+      "anchors": 10,
+      "candidates": 0,
+      "propagated": 240,
+      "gaps": 0,
+      "processing_s": 17.3,
+      "expected": "accept"
+    },
+    {
+      "id": "bayern-arsenal-tactical-1080p",
+      "camera": "tactical",
+      "resolution": "1920x1080",
+      "duration_s": 10.0,
+      "device": "DirectML GPU 0",
+      "anchors": 5,
+      "candidates": 0,
+      "propagated": 120,
+      "gaps": 0,
+      "processing_s": 6.7,
+      "expected": "accept"
+    },
+    {
+      "id": "real-madrid-villarreal-tv-1080p",
+      "camera": "tv",
+      "resolution": "1920x1080",
+      "duration_s": 10.0,
+      "device": "DirectML GPU 0",
+      "anchors": 5,
+      "candidates": 1,
+      "propagated": 119,
+      "gaps": 0,
+      "processing_s": 7.8,
+      "expected": "accept"
+    },
+    {
+      "id": "bayern-arsenal-upscaled-4k",
+      "camera": "tactical",
+      "resolution": "3840x2160",
+      "duration_s": 5.0,
+      "device": "DirectML GPU 0",
+      "anchors": 3,
+      "candidates": 0,
+      "propagated": 60,
+      "gaps": 0,
+      "processing_s": 6.7,
+      "peak_memory_mib": 210.7,
+      "expected": "accept",
+      "note": "El clip 4K fue reescalado desde la fuente táctica 1080p; valida resolución y memoria, no detalle óptico 4K nativo."
+    },
+    {
+      "id": "man-city-chelsea-behind-goal-negative",
+      "camera": "tv",
+      "resolution": "1920x1080",
+      "duration_s": 10.0,
+      "device": "DirectML GPU 0",
+      "anchors": 0,
+      "candidates": 63,
+      "propagated": 0,
+      "gaps": 62,
+      "processing_s": 42.0,
+      "expected": "reject",
+      "note": "Toma detrás del arco con geometría insuficiente; no debe dibujar una cancha sólida."
+    }
+  ]
+}

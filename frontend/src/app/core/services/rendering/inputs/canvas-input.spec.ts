@@ -5,7 +5,7 @@ import { VideoComponentType } from '../../../models/rendering/video-component-ty
 import { BaseObjectRenderer, type RenderingContext } from '../base-object.renderer';
 import { type GpuRenderer, RenderEngine } from '../render-engine';
 import { InputOrder, RenderingCanvasType } from '../rendering.model';
-import { CanvasInputController, type CanvasInputEvent } from './canvas-input.controller';
+import { CanvasInputController, setRayFromCamera, type CanvasInputEvent } from './canvas-input.controller';
 
 class Square extends BaseObjectRenderer {
   readonly mesh = new THREE.Mesh(
@@ -338,5 +338,39 @@ describe('entrada del lienzo', () => {
     expect(engine.getCamera2dZoom()).toBe(1);
     expect(canvas.tabIndex).toBe(-1);
     expect(canvas.style.cursor).toBe('crosshair');
+  });
+});
+
+describe('rayo del ratón con la cámara de la cancha calibrada', () => {
+  it('una cámara de proyección propia da el mismo rayo que su equivalente de perspectiva', () => {
+    const perspective = new THREE.PerspectiveCamera(50, 16 / 9, 0.01, 100);
+    perspective.position.set(0.5, -0.4, 0.3);
+    perspective.lookAt(0.5, 0.3, 0);
+    perspective.updateMatrixWorld();
+    // Como `fieldCalibrationCamera`: matriz del mundo identidad y todo en la proyección.
+    const calibrated = new THREE.Camera();
+    calibrated.matrixAutoUpdate = false;
+    calibrated.projectionMatrix.copy(perspective.projectionMatrix).multiply(perspective.matrixWorldInverse);
+    calibrated.projectionMatrixInverse.copy(calibrated.projectionMatrix).invert();
+
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ndc = new THREE.Vector2(0.2, -0.3);
+    const expected = new THREE.Raycaster();
+    expected.setFromCamera(ndc, perspective);
+    const actual = new THREE.Raycaster();
+    setRayFromCamera(actual, ndc, calibrated);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+    expect(actual.ray.direction.angleTo(expected.ray.direction)).toBeLessThan(1e-6);
+    // El origen está sobre la misma recta.
+    expect(expected.ray.distanceSqToPoint(actual.ray.origin)).toBeLessThan(1e-10);
+
+    // Y encuentra un cubo apoyado en el césped justo donde apunta el ratón.
+    const hit = new THREE.Vector3();
+    expected.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hit);
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.02, 0.02), new THREE.MeshBasicMaterial());
+    cube.position.set(hit.x, hit.y, 0.01);
+    cube.updateMatrixWorld();
+    expect(actual.intersectObject(cube, false).length).toBeGreaterThan(0);
   });
 });

@@ -1,7 +1,8 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { describe, expect, it, vi } from 'vitest';
-import { TimelineComponent, type TimelineIntervalEdit, type TimelineItem } from './timeline.component';
+import { LaneColumnWidth, TimelineComponent, type TimelineIntervalEdit, type TimelineItem, type TimelineMenuEvent } from './timeline.component';
 
 @Component({
   imports: [TimelineComponent],
@@ -102,13 +103,51 @@ describe('línea de tiempo', () => {
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     const tabs = [...root.querySelectorAll('.tab')] as HTMLButtonElement[];
-    expect(tabs.map(t => t.textContent?.trim())).toEqual(['Línea de Tiempo de Medios', 'Secuencia de Codificación']);
+    expect(tabs.map(t => t.textContent?.trim())).toEqual(['Anotaciones y Medios', 'Secuencia de Codificación']);
     // Medios: pausas arriba y dibujos.
     expect([...root.querySelectorAll('.group-heading')].map(el => el.textContent?.trim())).toEqual(['Pausas', 'Dibujos']);
     expect([...root.querySelectorAll('.bar-label')].map(el => el.textContent?.trim())).toEqual(['Pausa', 'Flecha']);
     tabs[1].click();
     fixture.detectChanges();
     expect([...root.querySelectorAll('.bar-label')].map(el => el.textContent?.trim())).toEqual(['Pase']);
+  });
+
+  it('integra Live y Exportar como accesos a espacios únicos con estado', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('workspaceTabs', [
+      { id: 'live', label: 'Línea de Tiempo de Live', badge: '● Grabando' },
+      { id: 'export', label: 'Cola de Exportación', badge: '2 activas' },
+    ]);
+    fixture.componentRef.setInput('activeTab', 'live');
+    const opened: string[] = [];
+    fixture.componentInstance.workspaceTab.subscribe((id) => opened.push(id));
+    fixture.detectChanges();
+    const tabs = [...(fixture.nativeElement as HTMLElement).querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+      'Anotaciones y Medios', 'Secuencia de Codificación', 'Línea de Tiempo de Live · ● Grabando', 'Cola de Exportación · 2 activas',
+    ]);
+    expect(tabs[2].getAttribute('aria-selected')).toBe('true');
+    tabs[3].click();
+    expect(opened).toEqual(['export']);
+  });
+
+  it('representa transiciones y estados compactos sin ocultar el nombre', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('showTrackTabs', false);
+    fixture.componentRef.setInput('end', 10_000);
+    fixture.componentRef.setInput('items', [{
+      id: 'draw', kind: 'drawing', label: 'Lupa', start: 1000, end: 5000, color: '#639',
+      transitionIn: 1000, transitionOut: 500, states: [
+        { id: 'locked', label: 'Bloqueado', text: 'L' },
+        { id: 'chroma', label: 'Chroma', text: 'C' },
+      ],
+    }]);
+    fixture.detectChanges();
+    const bar = (fixture.nativeElement as HTMLElement).querySelector('.bar') as HTMLElement;
+    const transitions = [...bar.querySelectorAll('[aria-hidden="true"]')] as HTMLElement[];
+    expect(transitions.map((node) => node.style.width)).toEqual(['25%', '12.5%']);
+    expect([...bar.querySelectorAll('[aria-label]')].map((node) => node.getAttribute('aria-label'))).toContain('Chroma');
+    expect(bar.querySelector('.bar-label')?.textContent?.trim()).toBe('Lupa');
   });
 
   it('la regla dice mm:ss y los minutos siguen después de la hora', async () => {
@@ -276,24 +315,40 @@ describe('línea de tiempo: rueda, zoom y tramo (como Metrica)', () => {
     expect(c.zoom()).toBe(24);
   });
 
-  it('Ajustar muestra todo el video y los atajos sólo actúan con el ratón encima', () => {
+  it('Zoom 100% muestra todo el video y los atajos (como Metrica) sólo actúan con el ratón encima', () => {
     const { fixture, c, root } = setup(5_400_000); // 90 minutos
     (root.querySelector('.menu-button') as HTMLButtonElement).click();
     fixture.detectChanges();
-    ([...root.querySelectorAll('.view-menu button')] as HTMLButtonElement[]).find(b => b.textContent?.includes('Ver todo'))!.click();
-    expect(c.zoom()).toBeLessThan(1);
+    ([...root.querySelectorAll('.view-menu button')] as HTMLButtonElement[]).find(b => b.textContent?.includes('Zoom 100%'))!.click();
+    const whole = c.zoom();
+    expect(whole).toBeLessThan(1);
     fixture.detectChanges();
     expect(root.querySelectorAll('.tick').length).toBeLessThan(30);
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: '0', ctrlKey: true }));
-    expect(c.zoom()).toBeLessThan(1);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '+' }));
+    expect(c.zoom()).toBe(whole);
     root.querySelector('.timeline')!.dispatchEvent(new Event('pointerenter'));
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: '0', ctrlKey: true }));
-    expect(c.zoom()).toBe(24);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '+', cancelable: true }));
+    expect(c.zoom()).toBeGreaterThan(whole);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '=', code: 'Digit0', shiftKey: true, cancelable: true }));
+    expect(c.zoom()).toBe(whole);
+  });
+
+  it('Mayús+1 ajusta el zoom al tramo con 1 s de margen', () => {
+    const { fixture, c, root, viewport } = setup(600_000);
+    Object.defineProperty(viewport, 'clientWidth', { value: 600 });
+    fixture.componentRef.setInput('focusStart', 10_000);
+    fixture.componentRef.setInput('focusEnd', 20_000);
+    fixture.detectChanges();
+    root.querySelector('.timeline')!.dispatchEvent(new Event('pointerenter'));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '!', code: 'Digit1', shiftKey: true, cancelable: true }));
+    expect(c.zoom()).toBeCloseTo(50); // 600 px / 12 s
+    expect(viewport.scrollLeft).toBeCloseTo(450); // 9 s
   });
 
   it('al reproducir, la vista pasa de página cuando la aguja sale', () => {
     const { fixture, viewport } = setup(600_000);
     Object.defineProperty(viewport, 'clientWidth', { value: 480 });
+    viewport.dispatchEvent(new Event('scroll')); // en la app avisa el ResizeObserver
     fixture.componentRef.setInput('playing', true);
     fixture.componentRef.setInput('time', 30_000); // 720 px, fuera de una vista de 480 px
     fixture.detectChanges();
@@ -371,13 +426,15 @@ describe('línea de tiempo: clic derecho y atajos (como Metrica)', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }));
     expect(commands).toEqual([]);
     root.querySelector('.timeline')!.dispatchEvent(new Event('pointerenter'));
-    for (const init of [{ key: 'Delete' }, { key: 'c', ctrlKey: true }, { key: 'G', ctrlKey: true, shiftKey: true }, { key: 'i' }, { key: 'F2' }])
+    // Atajos por defecto de Metrica: Mayús+I ajusta, Ctrl+Mayús+O alinea, Ctrl+R renombra, Ctrl+Alt+T oculta vacíos, C código nuevo.
+    for (const init of [{ key: 'Delete' }, { key: 'c', ctrlKey: true }, { key: 'G', ctrlKey: true, shiftKey: true }, { key: 'I', shiftKey: true },
+      { key: 'O', ctrlKey: true, shiftKey: true }, { key: 'F2' }, { key: 'r', ctrlKey: true }, { key: 't', ctrlKey: true, altKey: true }, { key: 'c' }, { key: 'i' }])
       document.dispatchEvent(new KeyboardEvent('keydown', { ...init, cancelable: true }));
     const input = document.createElement('input');
     document.body.appendChild(input);
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
     input.remove();
-    expect(commands).toEqual(['delete', 'copy', 'ungroup', 'snapIn', 'rename']);
+    expect(commands).toEqual(['delete', 'copy', 'ungroup', 'snapIn', 'alignOut', 'rename', 'rename', 'toggleEmptyCodes', 'addCode']);
   });
 
   it('clic derecho elige la barra y pide el menú con el tiempo del clic', () => {
@@ -423,6 +480,7 @@ describe('línea de tiempo vinculada al video', () => {
     fixture.detectChanges();
     const viewport = (fixture.nativeElement as HTMLElement).querySelector('.viewport') as HTMLElement;
     Object.defineProperty(viewport, 'clientWidth', { value: 480 });
+    viewport.dispatchEvent(new Event('scroll')); // en la app avisa el ResizeObserver
     fixture.componentRef.setInput('time', 60_000); // 1440 px
     fixture.detectChanges();
     expect(viewport.scrollLeft).toBe(1440 - 48);
@@ -455,5 +513,208 @@ describe('línea de tiempo: barra de zoom inferior', () => {
     const knob = root.querySelector('.zoom-knob.end') as HTMLElement;
     ev('pointerdown', 200, knob); ev('pointermove', 150, thumb); ev('pointerup', 150, thumb);
     expect(fixture.componentInstance.zoom()).toBeGreaterThan(zoom);
+  });
+});
+
+describe('línea de tiempo: una fila por código (como Metrica)', () => {
+  @Component({
+    imports: [TimelineComponent],
+    template: `<app-timeline [items]="items()" [lanes]="lanes()" [showTrackTabs]="false" [start]="0" [end]="10000" (laneChoose)="chosen.push($event.lane.id + ':' + $event.additive + ':' + !!$event.events)" (laneMenu)="menus.push($event.lane.id)" />`,
+  })
+  class LanesHost {
+    readonly items = signal<readonly TimelineItem[]>([
+      { id: 'e1', kind: 'event', label: 'Tiro', start: 1000, end: 2000, color: '#08788a', laneId: 'c-tiro' },
+      { id: 'e2', kind: 'event', label: 'Tiro', start: 1500, end: 2500, color: '#08788a', laneId: 'c-tiro' },
+      { id: 'e3', kind: 'event', label: 'Pase', start: 3000, end: 4000, color: '#08788a', laneId: 'c-pase' },
+    ]);
+    readonly lanes = signal([
+      { id: 'c-pase', label: 'Pase', color: '#2e4580' },
+      { id: 'c-vacio', label: 'Sin eventos', color: '#aa0000' },
+      { id: 'c-tiro', label: 'Tiro', color: '#00aa00', selected: true },
+    ]);
+    chosen: string[] = [];
+    menus: string[] = [];
+  }
+
+  it('cada código es una fila, en el orden dado, también los vacíos; los eventos solapados se pisan en su fila', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const labels = [...root.querySelectorAll('.lane-label .lane-name')].map((el) => el.textContent?.trim());
+    expect(labels).toEqual(['Pase', 'Sin eventos', 'Tiro']);
+    // Como Metrica: una fila por código, aunque sus eventos se solapen.
+    expect(root.querySelectorAll('.lane').length).toBe(3);
+    expect(root.querySelectorAll('.bar').length).toBe(3);
+    expect(root.querySelector('.group-heading')).toBeNull();
+    expect(root.querySelector('.lane-label.selected .lane-name')?.textContent?.trim()).toBe('Tiro');
+  });
+
+  it('la columna de códigos corre el tiempo a su derecha', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const bar = root.querySelector('.bar') as HTMLElement; // Pase, 3 s a 24 px/s
+    expect(parseFloat(bar.style.left)).toBe(LaneColumnWidth + 72);
+    expect(root.querySelector('.lane-column')).not.toBeNull();
+  });
+
+  it('clic en el nombre elige el código (Mayús suma, Ctrl pide sus eventos) y el clic derecho pide su menú', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.detectChanges();
+    const host = fixture.componentInstance;
+    const label = (fixture.nativeElement as HTMLElement).querySelectorAll('.lane-label')[0] as HTMLElement;
+    label.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    label.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    label.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+    label.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(host.chosen).toEqual(['c-pase:false:false', 'c-pase:true:false', 'c-pase:false:true', 'c-pase:false:false']);
+    expect(host.menus).toEqual(['c-pase']);
+  });
+
+  it('arrastrar un evento a la fila de otro código lo lleva a ese código (y la barra cambia de fila mientras tanto)', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const timeline = fixture.debugElement.query(By.directive(TimelineComponent)).componentInstance as TimelineComponent;
+    const edits: TimelineIntervalEdit[] = [];
+    timeline.edit.subscribe((v) => edits.push(v));
+    const content = root.querySelector('.content') as HTMLElement;
+    vi.spyOn(content, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0 } as DOMRect);
+    const bar = root.querySelector('.bar') as HTMLElement; // «Pase» (fila 0)
+    bar.setPointerCapture = vi.fn();
+    const ev = (type: string, x: number, y: number) => { const e = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }); Object.defineProperty(e, 'pointerId', { value: 7 }); return e; };
+    // Filas: 32 px de regla; fila 0 = Pase (32–64), fila 1 = Sin eventos (64–96).
+    bar.dispatchEvent(ev('pointerdown', 300, 45));
+    document.dispatchEvent(ev('pointermove', 300, 80));
+    fixture.detectChanges();
+    const rows = [...root.querySelectorAll('.lane')];
+    expect(rows[1].querySelectorAll('.bar')).toHaveLength(1);
+    document.dispatchEvent(ev('pointerup', 300, 80));
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({ start: 3000, end: 4000, laneId: 'c-vacio' });
+  });
+
+  it('arrastrar el nombre de un código lo cambia de lugar; sin moverse es un clic', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const timeline = fixture.debugElement.query(By.directive(TimelineComponent)).componentInstance as TimelineComponent;
+    const moves: string[] = [];
+    timeline.laneMove.subscribe((v) => moves.push(`${v.lane.id}>${v.beforeId}`));
+    const content = root.querySelector('.content') as HTMLElement;
+    vi.spyOn(content, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0 } as DOMRect);
+    const label = root.querySelectorAll('.lane-label')[2] as HTMLElement; // «Tiro»
+    label.setPointerCapture = vi.fn();
+    const ev = (type: string, y: number) => { const e = new MouseEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: y }); Object.defineProperty(e, 'pointerId', { value: 3 }); return e; };
+    label.dispatchEvent(ev('pointerdown', 110));
+    label.dispatchEvent(ev('pointermove', 40)); // arriba de todo
+    fixture.detectChanges();
+    expect(root.querySelector('.lane-drop')).not.toBeNull();
+    label.dispatchEvent(ev('pointerup', 40));
+    label.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(moves).toEqual(['c-tiro>c-pase']);
+    expect(fixture.componentInstance.chosen).toEqual([]);
+  });
+
+  it('los eventos fuera del filtro se ven apagados y los botones de la columna avisan', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.componentInstance.items.update((items) => items.map((item, i) => (i === 0 ? { ...item, dimmed: true } : item)));
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelectorAll('.bar.dimmed')).toHaveLength(1);
+    expect(root.querySelector('.lane-tools .tool')).toBeNull(); // sin estado no hay botones
+  });
+
+  it('con una secuencia abierta: botones de la columna, código nuevo si no hay ninguno y enlazar video', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('showTrackTabs', false);
+    fixture.componentRef.setInput('codingActive', true);
+    fixture.componentRef.setInput('laneTools', { recording: true, pad: true, filter: false, hideEmpty: false });
+    fixture.detectChanges();
+    const tools: string[] = [];
+    fixture.componentInstance.laneTool.subscribe((v) => tools.push(v.id));
+    const root = fixture.nativeElement as HTMLElement;
+    const buttons = [...root.querySelectorAll('.lane-tools .tool')] as HTMLButtonElement[];
+    // Grabar / Editar (como Metrica), pad, filtro, códigos vacíos y «+».
+    expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'true', 'false', 'false', null]);
+    buttons.forEach((b) => b.click());
+    (root.querySelector('.lane-empty button') as HTMLButtonElement).click();
+    (root.querySelector('.media-missing') as HTMLButtonElement).click();
+    expect(tools).toEqual(['record', 'edit', 'pad', 'filter', 'empty', 'add', 'add', 'link-video']);
+  });
+
+  it('grabando, cada código muestra su atajo', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.componentInstance.lanes.update((lanes) => lanes.map((lane, i) => (i === 0 ? ({ ...lane, shortcut: 'q' } as unknown as typeof lane) : lane)));
+    fixture.detectChanges();
+    const shortcuts = [...(fixture.nativeElement as HTMLElement).querySelectorAll('.lane-shortcut')].map((el) => el.textContent?.trim());
+    expect(shortcuts).toEqual(['q']);
+  });
+
+  it('clic derecho en el hueco de una fila dice de qué código es', () => {
+    const fixture = TestBed.createComponent(LanesHost);
+    fixture.detectChanges();
+    const menus: (string | undefined)[] = [];
+    fixture.debugElement.query(By.directive(TimelineComponent)).componentInstance.menu.subscribe((v: TimelineMenuEvent) => menus.push(v.laneId));
+    const lane = (fixture.nativeElement as HTMLElement).querySelectorAll('.lane')[1] as HTMLElement;
+    lane.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 400 }));
+    expect(menus).toEqual(['c-vacio']);
+  });
+});
+
+describe('línea de tiempo: LT-6 y LT-7', () => {
+  it('Escape cancela un arrastre sin confirmar ni persistir', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('showTrackTabs', false);
+    fixture.componentRef.setInput('end', 60_000);
+    fixture.componentRef.setInput('items', [{ id: 'a', kind: 'event', label: 'Pase', start: 1000, end: 5000, color: '#08788a' }]);
+    const edits: TimelineIntervalEdit[] = [];
+    fixture.componentInstance.edit.subscribe((edit) => edits.push(edit));
+    fixture.detectChanges();
+    const bar = (fixture.nativeElement as HTMLElement).querySelector('.bar') as HTMLElement;
+    bar.setPointerCapture = vi.fn();
+    const pointer = (type: string, x: number) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: 50 });
+      Object.defineProperty(event, 'pointerId', { value: 11 });
+      return event;
+    };
+    bar.dispatchEvent(pointer('pointerdown', 100));
+    document.dispatchEvent(pointer('pointermove', 150));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    document.dispatchEvent(pointer('pointerup', 150));
+    expect(edits).toEqual([]);
+  });
+
+  it('pestañas, aguja y barras se operan por teclado', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('time', 1000);
+    fixture.componentRef.setInput('items', [{ id: 'a', kind: 'event', label: 'Pase', start: 1000, end: 5000, color: '#08788a' }]);
+    const seeks: number[] = [];
+    const edits: TimelineIntervalEdit[] = [];
+    fixture.componentInstance.seek.subscribe((value) => seeks.push(value));
+    fixture.componentInstance.edit.subscribe((value) => edits.push(value));
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const tabs = [...root.querySelectorAll<HTMLElement>('[role="tab"]')];
+    tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(fixture.componentInstance.track()).toBe('event');
+    fixture.detectChanges();
+    root.querySelector<HTMLElement>('.playhead')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(seeks.at(-1)).toBeGreaterThan(1000);
+    root.querySelector<HTMLElement>('.bar')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(edits.at(-1)?.start).toBeGreaterThan(1000);
+  });
+
+  it('virtualiza horizontalmente miles de eventos fuera de pantalla', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('showTrackTabs', false);
+    fixture.componentRef.setInput('end', 3_600_000);
+    fixture.componentRef.setInput('lanes', [{ id: 'code', label: 'Pase', color: '#246', selected: false }]);
+    fixture.componentRef.setInput('items', Array.from({ length: 5000 }, (_, index) => ({
+      id: `e${index}`, kind: 'event' as const, label: String(index), laneId: 'code',
+      start: index * 700, end: index * 700 + 500, color: '#08788a',
+    })));
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelectorAll('.bar').length).toBeLessThan(250);
   });
 });

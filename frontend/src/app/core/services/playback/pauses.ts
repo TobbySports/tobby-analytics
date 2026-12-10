@@ -44,6 +44,19 @@ export function mediaTimeAt(time: number, pauses: readonly SequencePause[]): num
   return time - shift;
 }
 
+/**
+ * Lo inverso de `mediaTimeAt`: primer momento de la secuencia (ms) en que se ve ese tiempo
+ * del video (ms, sin `fromTime`). Las pausas que empiezan antes lo corren hacia adelante.
+ */
+export function timelineTimeAt(mediaTime: number, pauses: readonly SequencePause[]): number {
+  let time = mediaTime;
+  for (const pause of pauses) {
+    if (pause.start < time) time += pause.end - pause.start;
+    else break;
+  }
+  return time;
+}
+
 /** Un tramo del archivo para exportar, con cuadros congelados antes o después (ms). */
 export interface MediaChunk {
   mediaStart: number;

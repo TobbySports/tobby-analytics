@@ -116,6 +116,7 @@ export class CircleRenderer extends BaseObjectRenderer<CircleOptions> {
       this._fillMaterial.update({ time: timeCode.timeCount / 1000 });
       this.markRenderAsDirty();
     }
+    this._updateScale();
   }
 
   protected override on3dPerspective(): void {
@@ -130,9 +131,12 @@ export class CircleRenderer extends BaseObjectRenderer<CircleOptions> {
   }
 
   private _updateScale(): void {
-    const rx = Math.max(Math.abs(this.options.radius.x.value), 1e-6);
-    const ry = Math.max(Math.abs(this.options.radius.y.value), 1e-6);
-    this._transform.scale.set(rx, ry, 1);
+    const { base, factor } = this.getTrackWidthData();
+    const rx = Math.max(base + factor * Math.abs(this.options.radius.x.value), 1e-6);
+    const ry = Math.max(base + factor * Math.abs(this.options.radius.y.value), 1e-6);
+    this._transform.scale.set(rx / factor, ry / factor, 1);
+    this.groupObject.scale.set(factor, factor, 1);
+    this.groupObject.position.set(2 * rx * this.options.anchorPointVisualization.x.value, 2 * ry * this.options.anchorPointVisualization.y.value, this.groupObject.position.z);
     // El brillo usa el tamano del relleno (al cuadrado, como la referencia).
     const size = new THREE.Vector2(rx * (1 - this.borderFraction), ry);
     this._fillMaterial.update({ sweepScale: size.multiply(size) });
@@ -253,7 +257,7 @@ export class ShapePlanarRenderer extends BaseObjectRenderer<ShapePlanarOptions> 
     super(context, rendererId, options, type, renderingType);
     this._strokeMaterial = new LineMaterial({
       color: 0xffffff,
-      linewidth: StrokeUnitPixels * options.strokeWidth.value,
+      linewidth: StrokeUnitPixels * options.strokeWidth.value * context.renderEngine.getDisplayScale(),
       transparent: true,
       depthWrite: false,
       depthTest: false,
@@ -290,10 +294,7 @@ export class ShapePlanarRenderer extends BaseObjectRenderer<ShapePlanarOptions> 
       this.strokeMesh.computeLineDistances();
     }
     // La forma unitaria se estira al tamano (negativo = espejada).
-    this.fillMesh.scale.set(o.size.x.value || 1e-6, o.size.y.value || 1e-6, 1);
-    // Centrada: la forma (0..1) se corre medio tamaño para quedar alrededor del origen.
-    const centered = !!o.centeredShape?.checked;
-    this.fillMesh.position.set(centered ? -o.size.x.value / 2 : 0, centered ? -o.size.y.value / 2 : 0, 0);
+    this._updateTrackedSize();
     this.markRenderAsDirty();
   }
 
@@ -349,14 +350,29 @@ export class ShapePlanarRenderer extends BaseObjectRenderer<ShapePlanarOptions> 
   /** Grosor del borde: el de las opciones más la transición 'stroke' (contorno de forma), como la referencia. */
   private _applyStroke(): void {
     const width = Math.max(0, this.options.strokeWidth.value + this.animatedValue('stroke'));
-    this._strokeMaterial.linewidth = StrokeUnitPixels * width;
+    this._strokeMaterial.linewidth = StrokeUnitPixels * width * this.renderEngine.getDisplayScale();
     this.strokeMesh.visible = width > 0;
   }
 
   protected override onUpdate(timeCode: ReadonlyTimeCode | null): void {
     super.onUpdate(timeCode);
     this._applyStroke();
+    this._updateTrackedSize();
     this.markRenderAsDirty();
+  }
+
+  /** Aplica `offsetWidth` y el factor de perspectiva del jugador. */
+  private _updateTrackedSize(): void {
+    const o = this.options;
+    const { base, factor } = this.getTrackWidthData();
+    const xSize = base * o.offsetWidth.value + factor * o.size.x.value;
+    const ySize = base * o.offsetWidth.value + factor * o.size.y.value;
+    this.fillMesh.scale.set(xSize / factor || 1e-6, ySize / factor || 1e-6, 1);
+    const centered = !!o.centeredShape?.checked;
+    this.fillMesh.position.set(centered ? -xSize / (2 * factor) : 0, centered ? -ySize / (2 * factor) : 0, 0);
+    this.groupObject.scale.set(factor, factor, 1);
+    const sign = centered ? 1 : -1;
+    this.groupObject.position.set(sign * xSize * o.anchorPointVisualization.x.value, sign * ySize * o.anchorPointVisualization.y.value, this.groupObject.position.z);
   }
 
   /** Carga la imagen de relleno si cambió y ajusta desplazamiento y repetición. */
@@ -407,6 +423,7 @@ export class ShapePlanarRenderer extends BaseObjectRenderer<ShapePlanarOptions> 
 
   protected override onResize(width: number, height: number): void {
     this._strokeMaterial.resolution.set(width, height);
+    this._applyStroke();
   }
 
   protected override onDestroy(): void {

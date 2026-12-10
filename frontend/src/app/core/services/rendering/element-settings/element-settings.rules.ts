@@ -23,6 +23,8 @@ export interface SettingsContext {
   hasBall: boolean;
   /** Ancho / alto del video. */
   aspect: number;
+  /** Superficies del video (para elegir cuál dibuja una «Superficie»). */
+  surfaces?: readonly { id: string; name: string }[];
   /** Ajustes ★ de un dibujo (los de su visualización si los comparte, como la referencia). */
   favorites?: (item: AnnotationDocument) => readonly string[];
 }
@@ -106,7 +108,8 @@ const Predicates: Readonly<Record<string, Predicate>> = {
   isHiddenTextVariables: (ctx) => !/%[^%]+%/.test(String(options(ctx)['text']?.text ?? '')),
   isShowBallDisabled: (ctx) => !ctx.hasBall,
   // Superficies: sólo con más de una (Tobby todavía no las tiene).
-  isSurfaceSelectorHidden: () => true,
+  // Como la referencia: sólo se elige si el video tiene más de una superficie.
+  isSurfaceSelectorHidden: (ctx) => (ctx.surfaces?.length ?? 0) < 2,
 };
 
 export function evaluatePredicate(rule: string | undefined, ctx: SettingsContext): boolean {
@@ -130,7 +133,7 @@ const ValueFillers: Readonly<Record<string, ValueFiller>> = {
   fillValuesComponentGroupBox: (values, ctx) => (values?.backgroundColor ? values : { ...values, backgroundColor: descendants(ctx.items, ctx.item._id).length > 0 ? '#773B94' : '#00AA6C' }),
   onFillValuesFontFamily: (values) => ({ ...values, options: fontFamilyOptions() }),
   onFillValuesFontTypeface: (values, ctx) => ({ ...values, options: fontTypefaceOptions(String(options(ctx)['fontFamily']?.selected ?? 'default')) }),
-  fillSurfaceIndexValues: (values) => ({ ...values, options: [] }),
+  fillSurfaceIndexValues: (values, ctx) => ({ ...values, options: (ctx.surfaces ?? []).map((surface, index) => ({ id: String(index), label: surface.name || `Superficie ${index + 1}` })) }),
 };
 
 export function fillValues(rule: string | undefined, values: any, ctx: SettingsContext): any {
@@ -310,6 +313,12 @@ export function layoutKey(item: Pick<AnnotationDocument, 'innerType' | 'type'>):
   switch (item.innerType) {
     case VideoComponentType.Group:
       return 'Group';
+    // Diapositiva e imagen importada (la referencia oculta las pestañas de la secuencia sin imagen;
+    // Tobby no las pone en este panel, así que queda sólo «Componentes»).
+    case VideoComponentType.Slide:
+      return 'Slide';
+    case VideoComponentType.TacticalBoard:
+      return 'TacticalBoard';
     case VideoComponentType.ShapePlanar:
       return 'ShapePlanar';
     case VideoComponentType.Shape3d:

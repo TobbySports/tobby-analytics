@@ -303,3 +303,123 @@ Lo de Metrica que sigue sin hacerse en el organizador:
 - Exportar como contenedor e importar listas `.pl3container`: son formatos de Metrica.
 - Compartir a Nexus Mobile y reproducir en segunda pantalla: no existen todavía en Tobby.
 - El color se elige con el selector de Windows, sin transparencia (Metrica tiene su propio selector).
+
+## Clips como en Metrica (2026-11-15)
+
+Probado en la app real con el vídeo de «Prueba Beta» (copia del proyecto):
+
+- **R** graba: reproduce, franja y aguja rojas en la línea de tiempo; otra tecla, clic, rueda o pausa lo cierra → «Recording N» (20,0–22,8 s).
+- **S** guarda al instante antes/después del momento actual → «VideoCut N» (50–70 s con 10 s/10 s; 297–304 s con 3 s/4 s).
+- **S** con la aguja sobre un evento de codificación guarda ese evento («Tiro - 2»).
+- **Ctrl+Alt+Mayús+S** abre «Ajustes de guardar clip» y guarda los segundos.
+- **Mayús+C** guarda los eventos elegidos como «<código> - <n>» con etiquetas; **Alt+Mayús+C** va a la última carpeta; **Ctrl+Mayús+C** crea la lista.
+- Los eventos se eligen en la línea de tiempo (Mayús+clic suma) y en la tabla; es la misma selección.
+- Menú ≡ del vídeo con las opciones de la referencia.
+
+Pendiente: «Ajustes de Descripción del Clip…», renderizado directo en GPU y lo que depende del tracking.
+
+## Línea de tiempo de codificación como Metrica (2026-11-15)
+
+Probado en la app real con ratón y teclado reales (secuencia «PSG v BARCELONA»):
+
+- Una **fila por código** (nombre a la izquierda, también los códigos sin eventos); los eventos que se solapan bajan de fila.
+- Clic derecho en el fondo: código nuevo, ordenar, ocultar códigos vacíos. Clic derecho en un código: renombrar, duplicar, eliminar, código nuevo arriba/abajo, mover al principio/final, ordenar (A-Z, Z-A, eventos, color, original).
+- F2 / Ctrl+D / Supr actúan sobre los códigos elegidos; Supr, I y O sobre los eventos elegidos.
+- Eventos: sincronizar con la aguja (todos o a partir de uno), alinear inicios/fines, eliminar (con confirmación desde el menú). Todo se deshace en un paso.
+
+Pendiente de la línea de codificación: plantillas de códigos, exportar CSV/XML, exportar eventos como vídeo/contenedor, Nexus Mobile, mover un código antes/después de otro y «reasignar orden».
+
+## Alinear, plantillas y exportar (2026-11-15)
+
+- **Alinear / ajustar bordes como la referencia:** si el inicio llega al fin, el fin pasa un cuadro después; si el fin llega al inicio, el inicio pasa un cuadro antes (sin bajar de 0). El momento del evento solo se mueve si queda fuera del intervalo (punto medio). Antes se rechazaba el cambio.
+- **Exportar XML** (ALL_INSTANCES + ROWS con color R/G/B 0–65535): cuando dos eventos del mismo código se pisan, el segundo empieza 0,1 s después del fin del anterior; sin duración, 0,5 s. Se volvió a leer con el importador de Rust: coincide.
+- **Exportar CSV:** resumen como el de la referencia (por código: total y cuántos llevan cada etiqueta y grupo, más una fila de totales). No es una lista de eventos, así que no se puede importar de vuelta (igual que en Metrica).
+- **Plantilla de códigos (`.coding`):** códigos, grupos, etiquetas, paneles y vínculos, sin eventos. Al cargarla no repite lo que ya existe con el mismo nombre; todo en un paso de deshacer. No lleva imágenes del panel ni importa los `.codepad` de Play 2.
+- Comandos nuevos de Rust: `write_text_file` (escribe y renombra, sin dejar archivos a medias) y `read_text_file` (quita BOM, tope 64 MB).
+- Los diálogos de guardar/abrir son los nativos de Windows y no se pueden manejar desde las pruebas automáticas: la exportación y la plantilla se probaron llamando al servicio con Rust real; los menús que abren los diálogos se comprobaron a ojo.
+
+## Secuencia de codificación más cerca de Metrica (2026-11-15)
+
+Comparada con `features/playback/coding-timeline` reconstruido:
+
+- **Columna fija de códigos** (200 px) con número original, nombre y cantidad de eventos; el tiempo empieza a su derecha y ya no la tapan los eventos. Clic en su vacío deselecciona los códigos.
+- **Una fila por código**: los eventos que se solapan se pisan en la misma fila (antes bajaban). Cada evento muestra su número dentro del código, con texto claro u oscuro según su color.
+- **Barra de estado** al pasar el ratón: «#n Código» sobre un código y «#n Código: orden › etiquetas» sobre un evento.
+- **Ctrl+clic** en un código elige sus eventos (Ctrl+Mayús+clic los suma o quita).
+- **Menús**: en el código, «Mover antes de / después de», «Reasignar orden», «Seleccionar» (todo, a la izquierda o a la derecha de la aguja, por código). En el hueco de una fila, «Añadir evento en la aguja», que dura al menos un cuadro. En el evento: exportar XML/CSV y «Seleccionar». Ajustar a la aguja actúa sobre todos los elegidos. Alinear toma como referencia el evento clicado.
+- **Atajos por defecto de Metrica**: Mayús+I/O ajustan, Ctrl+Mayús+I/O alinean, Ctrl+R renombra (F2 sigue valiendo), C crea un código («Código nuevo N»), Ctrl+Alt+T oculta los vacíos (se recuerda), ↑/↓ cambian el orden de los dibujos. En la pestaña de codificación los atajos actúan solo sobre eventos y códigos; Ctrl+A elige todos los eventos.
+- **Zoom**: + / − en pasos del 10 %, anclados al ratón o, si no, a la aguja. Mayús+0 muestra todo el video; Mayús+1 ajusta al tramo con 1 s de margen. Se puede acercar hasta 10 cuadros. Ctrl+ sigue valiendo.
+- **Números de código**: crear o duplicar un código le da el siguiente número libre. Antes una copia repetía el #1.
+
+Comprobado en la app con una copia de «Prueba Beta»: columna, reasignar (#1/#1 → #1/#2), Ctrl+clic, barra de estado, añadir evento, Mayús+O, Ctrl+Mayús+I/O, Mayús+I y deshacer de cada uno, Ctrl+Alt+T, zoom y «Código nuevo 3». Pruebas: 43 archivos y 637 pruebas de Angular aprobadas; build aprobado con el aviso de tamaño inicial ya conocido (533,5 kB; antes 533,1 kB).
+
+### Segunda tanda (2026-11-15)
+
+- **Barra de botones** sobre la columna de códigos: pad de codificación (muestra u oculta el panel «coding»), filtro (enciende o apaga), códigos vacíos y «+» (código nuevo o cargar plantilla).
+- **Filtrar** (en los menús de código, fila y evento): por código, por etiqueta (agrupadas) y por importación. Marcar algo enciende el filtro, como en Metrica. Los eventos que no pasan se ven apagados; con un filtro por código solo se ven esas filas, y «Ocultar vacíos» oculta también las filas sin eventos que pasen. Ctrl+A y «Seleccionar» solo eligen los que pasan. El filtro se guarda por secuencia mientras la app está abierta.
+- **Fusionar**: eventos superpuestos (dentro de cada código, en un paso de deshacer). También «Crear a partir de códigos / eventos elegidos», con los cuatro modos y las condiciones de parada (evento ajeno y brecha máxima, que se recuerdan). El código nuevo queda debajo del último de origen, con los grupos de etiquetas de todos y el siguiente número libre.
+- **Arrastrar**: un evento (o varios del mismo código) a la fila de otro código cambia su código, en un paso de deshacer. Durante el arrastre la barra ya se ve en la fila nueva. Arrastrar el nombre de un código lo cambia de lugar, con una línea que marca dónde quedará; si estaba elegido, se mueven todos los elegidos.
+- **Estados vacíos**: «No hay una secuencia de codificación abierta» con «Nueva secuencia de codificación…»; «La secuencia no tiene códigos» con «+ Código nuevo»; y «+ Añadir video a la secuencia» en la fila del video cuando falta.
+- **La vista se desplaza** hasta el código nuevo o el evento añadido.
+- La aguja ya no se dibuja encima de la columna al desplazarse.
+
+Comprobado en la app con la copia de «Prueba Beta»: filtro por código (fila oculta y botón encendido), botón de filtro, Ctrl+A con «Fusionar → Crear a partir de eventos elegidos», arrastrar el evento de «Gol» a «Gol copia» (y deshacer), arrastrar «Gol» arriba y el botón del pad. Pruebas: 43 archivos y 645 pruebas aprobadas; build aprobado (paquete inicial 535,7 kB, antes 533,5 kB).
+
+### Tercera tanda (2026-11-15)
+
+- **Evento en reproducción**: doble clic o Ctrl+clic en un evento lo marca con borde celeste (el elegido pasa a borde blanco, como en Metrica) y lleva la aguja a su inicio. Si deja de estar elegido, pierde la marca.
+- **Anterior / siguiente elemento** (atajos del reproductor, que antes no hacían nada): en codificación recorren los eventos con las reglas de la referencia. Si el evento en reproducción está entre varios elegidos, se recorren los elegidos dando la vuelta; si no, se toma el siguiente o anterior evento por su inicio desde la aguja. Se respeta el filtro, el evento queda elegido y en reproducción, y la vista lo muestra.
+- **Pausar al final del evento**: si la preferencia `autoPauseAtEventEnd` está guardada, la reproducción se detiene al final del evento. En Metrica escritorio no tiene un botón (solo en la app móvil), así que aquí tampoco.
+- **Exportar como vídeo** (menú del evento): los eventos elegidos van al panel Exportar como tramos de la secuencia, sin crear clips en el organizador. Se pueden quitar uno por uno o todos. El nombre del archivo único se propone con el código, y los dibujos son los de la secuencia de origen (`ExportItem.sourceTimelineId`).
+
+Comprobado en la app: doble clic (aguja a 0:06 y borde celeste), siguiente → 0:20 → 0:26, anterior → 0:20, clic en otro evento quita la marca, y «Exportar como vídeo» con los dos eventos de «Gol copia» (2 secuencias · 0:05 · 1 archivo). No se llegó a escribir un archivo de video. Pruebas: 43 archivos y 648 pruebas aprobadas; build aprobado (paquete inicial 537,1 kB).
+
+### Cuarta tanda (2026-11-16): grabar/editar, contenedor y celular
+
+- **Nombre al fusionar**: si un nombre es todo palabras en común («Gol» con «Gol copia»), ya no se abrevia y queda «Gol copia + Gol». Antes salía «Gol: C + ». Metrica tiene el mismo defecto; aquí se corrigió.
+- **Grabar / Editar**: dos botones al principio de la columna de códigos, como `app-record-edit-buttons` de Metrica. El modo es el mismo del pad (`CodingPadService.editing`, antes era local del pad), así que cambiarlo en un lado lo cambia en el otro. Grabando, cada código muestra su atajo junto al nombre, y «C» no crea un código si «C» es el atajo de alguno. El valor por defecto sigue siendo «grabar», como el pad de Tobby; en Metrica era «editar».
+- **Exportar como contenedor** (menú del evento): arma un `.pl3container` igual al de Metrica.
+  - Es un TAR sin comprimir con un `container.json` y un video recortado por evento, en la raíz.
+  - `container.json` lleva `version`, `elements`, `videos`, `datas`, `images` y `xmls`. `userId` y `userEmail` van vacíos (Metrica guarda ahí el usuario).
+  - Cada elemento es la secuencia del tramo (`start`/`end` exactos, sin márgenes) con el dibujo del video base. `fromTime`/`fromFrame` siguen la convención de Metrica (tiempo del archivo = tiempo de la secuencia − `fromTime`), al revés que el recorte interno de Tobby.
+  - El TAR lo escribe Rust (`services/container.rs`, `write_container_file`) a un temporal que luego se renombra, y borra los recortes. Se probó con `tar` de Windows.
+  - Tracking y calibración no viajan (Tobby todavía no los recorta).
+- **Compartir al móvil** (menú del evento), para las apps propias de iOS y Android.
+  - Exporta cada evento a MP4 como Metrica (video y dibujos, H.264, sin audio) y, cuando termina, se lo ofrece a los celulares emparejados de la sala local.
+  - Solo se habilita con al menos un celular emparejado. El panel de la sala muestra cuántos hay.
+  - Protocolo en `services/communication.rs`: `shared-clips` con la lista de clips (la sala completa `size`). El celular pide `get-file` con `fileId` y `offset` y recibe `file-start`, los bytes en mensajes binarios de 256 kB y `file-end`, o `file-error`.
+  - Se puede retomar desde cualquier byte, como recomienda el estudio de Nexus Mobile.
+
+Pruebas: 46 archivos y 659 pruebas de Angular, y 48 de Rust, aprobadas (incluye un celular de prueba que baja un archivo de 600 kB desde el byte 100 000). El build pasa, pero los estilos de la línea de tiempo quedaron en 7,99 kB, justo debajo del límite de error de 8 kB.
+
+Probado en la app (Tobby recompilado, copia de «Prueba Beta», 2026-11-16):
+- **Contenedor**: los dos eventos de «Gol copia» se exportaron en 14 s. `tar` lo lee; `container.json` trae las dos secuencias (20–22 s y 26–29 s, `fromTime` 20000 y 26000), y según ffprobe los videos duran 2,0 s y 3,0 s. Esa secuencia no tiene dibujo de video base, así que `annotations` va vacío.
+- **Compartir**: un celular simulado (cliente WebSocket en Node) se emparejó con el código, y «Compartir al móvil» pasó a estar habilitado. Tardó 61 s en preparar los dos clips (con dibujos, 1280 × 720). El celular recibió la lista con los tamaños, bajó los dos MP4 completos (H.264, sin audio, 2,0 s y 3,0 s) y retomó el primero desde la mitad con los mismos bytes.
+- No se probó con un celular real (todavía no existe la app).
+
+Sigue pendiente: la app de celular que use este protocolo; importar `.pl3container` en Tobby; «Ajustes de compartir clips» (hoy son fijos); y que el contenedor lleve también tracking y calibración cuando Tobby los tenga.
+
+### Quinta tanda (2026-11-16): carpeta a elegir, importar XML, ajustes de compartir y atajos
+
+- **Guardar clip en carpeta ▸** y **Crear lista de reproducción en carpeta ▸** (menú del evento y de la tabla de eventos): árbol de carpetas del proyecto como el de la referencia (raíz primero; una carpeta con subcarpetas se despliega y su primera opción es «Usar esta carpeta»).
+- **Importar XML…** en el menú del código y del fondo de la secuencia; si hay eventos repetidos pregunta antes de importarlos.
+- **Mostrar ajustes de compartir clips…**: qué se comparte (vídeo con dibujos o solo vídeo), calidad y audio. Se guardan y los usa «Compartir al móvil». La referencia ofrece todos los ajustes de exportación; aquí solo esos tres.
+- **Atajos**: Ctrl+M exporta como vídeo, Ctrl+Alt+M como contenedor, y eliminar pasa a mostrarse como Ctrl+Supr (Supr y Retroceso siguen valiendo).
+
+Probado en la app con clics y teclas reales sobre una copia de «Prueba Beta»: guardar «Gol - 1» en la carpeta «Messi», crear la lista «Gol» en la raíz, cambiar la calidad de compartir a baja, Ctrl+Supr (3 → 2 eventos, y deshacer) y Ctrl+M (el evento aparece en el panel Exportar). «Importar XML…» no se pulsó en la app (abre el diálogo nativo). Pruebas: 47 archivos y 663 pruebas aprobadas; build aprobado.
+
+### Sexta tanda (2026-11-16): ≡ de pestañas, grupo parental y actualizar preset
+
+- **≡ de la pestaña de codificación y de medios**: Grabar Clip (R), Guardar Clip (S), sus variantes en carpeta y Ajustes de Guardar Clip. En medios, además Añadir Pausa (P). Todas con «Cerrar» (contrae la línea de tiempo).
+- **Agrupar ▸ Parental ('nombre')**: el dibujo clicado es el padre; los demás elegidos pasan a ser sus hijos y toman su intervalo. Si el padre estaba bajo uno de los elegidos, sale de esa cadena (sin ciclos). Un solo paso de deshacer. «Estándar (sin padre)» es el agrupar de siempre.
+- **Actualizar preset**: solo con un dibujo elegido, sin padre, que vino de un preset guardado. Reemplaza su contenido (con sus hijos) y conserva id, nombre, grupo y fecha. Los presets de fábrica no se actualizan. «Actualizar preset por defecto» de Metrica es solo para desarrollo (no aparece en la versión de producción), así que no se hizo.
+
+Pruebas: 47 archivos y 665 pruebas de Angular aprobadas (incluye el grupo parental y actualizar preset). Build aprobado tras recortar el CSS del componente de línea de tiempo al límite de 8 kB.
+Probado en la app: los dos ≡ muestran las opciones nuevas. El grupo parental y actualizar preset no se probaron con clics en la app.
+
+### Séptima tanda (2026-11-16): modo por defecto, línea de Live
+
+- **Modo por defecto del pad y de la línea de codificación: Editar** (como Metrica). Antes arrancaba en Grabar. Las pruebas del pad que dependen de grabar lo fijan explícitamente.
+- **Línea de captura (Live)**: en el ≡ de la línea de captura, «Seguir Borde en Vivo (zoom al grabar)» (con casilla) y «Ajustes de Live…», que lleva el foco al selector de cámara. Seguir borde apaga el seguimiento automático de la aguja. La preferencia no se guarda entre sesiones.
+- **Sin hacer**: el popup de Ajustes de Live de Metrica (fuentes URL, servidor de captura, conexión a servidor). Tobby solo tiene selección de cámara local.
+- **App de celular (Nexus Mobile)**: no existe en Tobby. El código de Android extraído en `extraction/nexus-mobile-android` es de Metrica; hacer una app de celular para Tobby es un proyecto aparte.

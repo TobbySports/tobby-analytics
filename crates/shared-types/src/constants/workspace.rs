@@ -6,7 +6,7 @@
 pub const WORKSPACE_EXTENSION: &str = "tobbyworkspace";
 pub const CONTAINER_EXTENSION: &str = "tobbycontainer";
 pub const VIDEO_EXTENSION: &str = "mp4";
-pub const PRESET_EXTENSION: &str = "tobbypreset";
+pub const PRESET_EXTENSION: &str = "tbbpreset";
 pub const CODING_EXTENSION: &str = "tobbycoding";
 pub const PLAYLIST_EXTENSION: &str = "tobbyplaylist";
 pub const CODE_PAD_EXTENSION: &str = "json";
@@ -22,8 +22,7 @@ pub const IMAGE_PATH: &str = "images";
 pub const CAPTURES_PATH: &str = "recordings";
 pub const XML_PATH: &str = "xmls";
 
-pub const WORKSPACE_PATHS: [&str; 5] =
-    [DATA_PATH, VIDEO_PATH, IMAGE_PATH, CAPTURES_PATH, XML_PATH];
+pub const WORKSPACE_PATHS: [&str; 5] = [DATA_PATH, VIDEO_PATH, IMAGE_PATH, CAPTURES_PATH, XML_PATH];
 
 // Listas de extensiones validas para cada tipo de archivo importable.
 // Fuente de verdad: si Angular necesita las mismas listas para filtrar el

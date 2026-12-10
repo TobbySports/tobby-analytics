@@ -207,6 +207,75 @@ describe('grupos, puntos y otros dibujos', () => {
     expect(editor.items(target).some((d) => d._id === groupId)).toBe(true);
   });
 
+  it('agrupar bajo un dibujo (parental): los elegidos toman su intervalo y no forman ciclos; un solo deshacer', async () => {
+    const history = TestBed.inject(UndoRedoService);
+    const parent = editor.create(target, 'circle', 1000, 1);
+    const a = editor.create(target, 'arrow', 4000, 1);
+    const b = editor.create(target, 'arrow', 6000, 1);
+    editor.groupParental(target, parent._id, [parent._id, a._id, b._id]);
+    const items = editor.items(target);
+    expect(items.filter((d) => d.parentId === parent._id).map((d) => d._id).sort()).toEqual([a._id, b._id].sort());
+    // Los hijos toman el intervalo del padre, que no se mueve.
+    const child = items.find((d) => d._id === a._id)!;
+    expect([child.startTime, child.endTime]).toEqual([parent.startTime, parent.endTime]);
+    expect(items.find((d) => d._id === parent._id)!.startTime).toBe(1000);
+    // Un padre que estaba bajo uno de los elegidos sale de esa cadena (sin ciclo).
+    const top = editor.create(target, 'circle', 0, 1);
+    editor.groupParental(target, top._id, [top._id, parent._id]);
+    editor.groupParental(target, parent._id, [parent._id, top._id]);
+    const after = editor.items(target);
+    expect(after.find((d) => d._id === parent._id)!.parentId).toBeFalsy();
+    expect(after.find((d) => d._id === top._id)!.parentId).toBe(parent._id);
+    // Sin padre elegido o con menos de dos, no hace nada y lanza un error claro.
+    expect(() => editor.groupParental(target, 'no-existe', [a._id, b._id])).toThrow('Elige el dibujo padre');
+    await history.undo();
+    expect(editor.items(target).find((d) => d._id === top._id)!.parentId).toBeFalsy();
+  });
+
+  it('agrupar bajo un nieto de un elegido no guarda un ciclo de padres (C > M > P, C bajo P)', () => {
+    const c = editor.create(target, 'circle', 0, 1);
+    const m = editor.create(target, 'circle', 0, 1);
+    const p = editor.create(target, 'circle', 0, 1);
+    editor.groupParental(target, c._id, [c._id, m._id]);
+    editor.groupParental(target, m._id, [m._id, p._id]);
+    editor.groupParental(target, p._id, [p._id, c._id]);
+    const items = editor.items(target);
+    const parentOf = (id: string) => items.find((d) => d._id === id)!.parentId ?? null;
+    expect(parentOf(c._id)).toBe(p._id);
+    // Ningún dibujo es su propio antepasado.
+    for (const start of [c._id, m._id, p._id]) {
+      const seen = new Set<string>();
+      let cursor: string | null = start;
+      while (cursor) {
+        expect(seen.has(cursor)).toBe(false);
+        seen.add(cursor);
+        cursor = parentOf(cursor);
+      }
+    }
+    // Los tres se siguen viendo: el árbol bajo la raíz los contiene a todos.
+    const root = [c._id, m._id, p._id].find((id) => !parentOf(id))!;
+    expect(drawingComponents(items, root).map((x) => x.item._id).sort()).toEqual([c._id, m._id, p._id].filter((id) => id !== root).sort());
+  });
+
+  it('un ciclo ya guardado no cuelga el recorrido de componentes', () => {
+    const doc = (id: string, parentId: string) => ({ ...editor.create(target, 'circle', 0, 1), _id: id, parentId });
+    const items = [doc('x', 'y'), doc('y', 'x')];
+    expect(drawingComponents(items, 'x').map((v) => v.item._id)).toEqual(['y']);
+  });
+
+  it('actualizar un preset guardado conserva su id, nombre y grupo y cambia su contenido', () => {
+    const visualizations = TestBed.inject(VisualizationService);
+    const a = editor.create(target, 'circle', 0, 1);
+    const id = visualizations.savePreset('Ataque', [a], null);
+    const before = visualizations.presets().find((p) => p.id === id)!;
+    const b = editor.create(target, 'arrow', 3000, 1);
+    visualizations.updatePreset(id, [a, b]);
+    const after = visualizations.presets().find((p) => p.id === id)!;
+    expect(after).toMatchObject({ id, name: before.name, groupId: before.groupId, createdAt: before.createdAt });
+    expect(after.items).toHaveLength(2);
+    expect(() => visualizations.updatePreset('preset|no-existe', [a])).toThrow('Solo se pueden actualizar');
+  });
+
   it('un grupo se edita como transformación y lista sus componentes en orden y profundidad', async () => {
     const ring = editor.create(target, 'ring', 0, 1);
     const circle = editor.create(target, 'circle', 0, 1);

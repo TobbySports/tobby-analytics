@@ -59,12 +59,21 @@ impl Db {
 
     pub fn get_container(&self, id: &str) -> rusqlite::Result<Option<Container>> {
         self.conn()
-            .query_row("SELECT * FROM containers WHERE id = ?1", params![id], row_to_container)
+            .query_row(
+                "SELECT * FROM containers WHERE id = ?1",
+                params![id],
+                row_to_container,
+            )
             .optional()
     }
 
-    pub fn list_containers_by_workspace(&self, workspace_id: &str) -> rusqlite::Result<Vec<Container>> {
-        let mut stmt = self.conn().prepare("SELECT * FROM containers WHERE workspace_id = ?1 ORDER BY order_index")?;
+    pub fn list_containers_by_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> rusqlite::Result<Vec<Container>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT * FROM containers WHERE workspace_id = ?1 ORDER BY order_index")?;
         let rows = stmt.query_map(params![workspace_id], row_to_container)?;
         rows.collect()
     }
@@ -81,7 +90,8 @@ impl Db {
     }
 
     pub fn delete_container(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM containers WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM containers WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

@@ -31,6 +31,96 @@
     "workspacePathNotInspectable": {
       "title": "No se pudo revisar la carpeta",
       "description": "No se pudo leer {{path}}."
+    },
+    "workspaceRequired": {
+      "title": "Hace falta un proyecto",
+      "description": "Abre o crea un proyecto para hacer esto."
+    },
+    "fileNoLongerExists": {
+      "title": "El archivo ya no existe",
+      "description": "Puede que se haya movido o borrado: {{path}}"
+    },
+    "containerExport": {
+      "title": "Exportación de contenedor",
+      "description": "El contenedor «{{value}}» se exportó correctamente.",
+      "error": "No se pudo exportar el contenedor."
+    },
+    "videoExport": {
+      "title": "Exportación de vídeo",
+      "description": "El vídeo «{{value}}» se exportó correctamente.",
+      "error": "No se pudo exportar el vídeo.",
+      "invalidLocation": "La carpeta de exportación no está disponible. Elige una carpeta válida."
+    },
+    "videoShare": {
+      "title": "Compartir con el celular",
+      "description": "El clip «{{value}}» se compartió con el celular.",
+      "error": "No se pudieron compartir los clips con el celular."
+    },
+    "videoConversion": {
+      "title": "Conversión de vídeo",
+      "description": "La conversión del vídeo terminó bien.",
+      "error": "No se pudo convertir el vídeo. Revisa que no esté abierto en otro programa.",
+      "regionOutsideVideo": "La zona elegida está fuera del vídeo: no hay nada que recortar."
+    },
+    "captureVideoFileReferenced": {
+      "title": "Archivo de vídeo en uso por el proyecto",
+      "description": "Una secuencia del organizador usa ese archivo de vídeo. Elige otra ruta."
+    },
+    "captureVideoFileInUse": {
+      "title": "Archivo de vídeo en uso",
+      "description": "No se puede escribir el archivo de vídeo. Revisa que no esté abierto en otro programa."
+    },
+    "captureConnectionError": {
+      "title": "Error de conexión",
+      "description": "No se pudo conectar con la fuente o el servidor. Revisa que esté en funcionamiento."
+    },
+    "captureError": {
+      "title": "No se pudo iniciar la captura",
+      "description": "{{value}}"
+    },
+    "captureInactivity": {
+      "title": "Captura detenida por inactividad",
+      "description": "La captura se detuvo porque no llegó señal de la fuente durante un tiempo."
+    },
+    "captureFinished": {
+      "title": "Captura terminada",
+      "description": "La captura terminó correctamente."
+    },
+    "cameraAccessDenied": {
+      "title": "Acceso a la cámara denegado",
+      "description": "Para grabar hace falta la cámara. Permite el acceso en la configuración del sistema."
+    },
+    "microphoneAccessDenied": {
+      "title": "Acceso al micrófono denegado",
+      "description": "Para grabar hace falta el micrófono. Permite el acceso en la configuración del sistema."
+    },
+    "importXmlError": {
+      "title": "Error al importar",
+      "description": "No se pudo leer el contenido de {{value}}."
+    },
+    "exportXmlError": {
+      "title": "Error al exportar XML",
+      "description": "No se pudo exportar el XML a {{value}}."
+    },
+    "exportCsvError": {
+      "title": "Error al exportar CSV",
+      "description": "No se pudo exportar el CSV a {{value}}."
+    },
+    "importCodingTemplateError": {
+      "title": "Error al importar la plantilla de codificación",
+      "description": "No se pudo leer la plantilla {{value}}."
+    },
+    "exportCodingTemplateError": {
+      "title": "Error al exportar la plantilla de codificación",
+      "description": "No se pudo guardar la plantilla en {{value}}."
+    },
+    "userConnected": {
+      "title": "Dispositivo conectado",
+      "description": "Se conectó «{{value}}» a la sala."
+    },
+    "userDisconnected": {
+      "title": "Dispositivo desconectado",
+      "description": "Se desconectó «{{value}}» de la sala."
     }
   },
   "organizer": {
@@ -81,6 +171,11 @@
       "linkVideo": {
         "title": "El video no coincide",
         "description": "El video elegido no corresponde al original: tiene otros cuadros por segundo o una duración distinta. No se cambió el enlace."
+      },
+      "stopCapture": {
+        "title": "Detener grabación",
+        "description": "¿Estás seguro de que deseas detener la grabación?",
+        "action": "Sí, detener"
       }
     }
   },

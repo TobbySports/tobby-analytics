@@ -1,9 +1,9 @@
-//! Motor de tracking/vision por computadora.
-//! Placeholder: aca va la integracion con onnxruntime/opencv/ffmpeg
-//! para deteccion y seguimiento de jugadores sobre el video.
+//! Motor de vision por computadora de Tobby.
+//!
+//! La calibracion mantiene separados los espacios de video, entrada del modelo
+//! y cancha en metros. Las etapas de inferencia y OpenCV se conectaran a este
+//! contrato, evitando que cada consumidor aplique su propia normalizacion.
 
+pub mod calibration;
 pub mod constants;
-
-pub fn placeholder() {
-    tracing::info!("tracking-engine todavia no implementado");
-}
+pub mod player_tracking;

@@ -55,8 +55,11 @@ describe('exportar: tramos y tamaños', () => {
     const items = [item(timeline('a', {}, { width: 1280, height: 720 })), item(timeline('b', { fps: 30 }, { width: 1920, height: 1080 })), item(timeline('c', { fps: 30 }, { width: 1920, height: 1081 }))];
     expect(outputSize(settings(), items.slice(0, 2))).toEqual({ width: 1280, height: 720 });
     expect(outputSize(settings({ videoSizeType: { selected: 'custom' }, videoResolution: { x: { value: 1279 }, y: { value: 719 } } }), items)).toEqual({ width: 1280, height: 720 });
+    expect(outputSize(settings({ videoSizeType: { selected: 'custom' }, videoResolution: { x: { value: 99_999 }, y: { value: 99_999 } } }), items)).toEqual({ width: 7680, height: 4320 });
     expect(outputFps(settings(), items)).toBe(30);
     expect(outputFps(settings({ videoFrameRateType: { selected: '50' } }), items)).toBe(50);
+    expect(outputFps(settings({ videoFrameRateType: { selected: 'custom' }, customFrameRate: { value: 59.94 } }), items)).toBe(59.94);
+    expect(outputFps(settings({ videoFrameRateType: { selected: 'custom' }, customFrameRate: { value: 500 } }), items)).toBe(240);
     expect(mostRepeated([1, 2, 2, 3])).toBe(2);
     expect(mostRepeated([])).toBeNull();
   });

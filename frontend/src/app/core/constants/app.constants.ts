@@ -33,6 +33,8 @@ export const CSV_EXTENSIONS = ['csv'] as const;
 // -- Workspace, carpetas y fuentes (inspirado en Metrica) ---------------------
 // Misma extension que crates/core-db/src/workspace.rs.
 export const WorkspaceExtension = 'tobbyworkspace';
+// Contenedor de Tobby: secuencias con sus vídeos para llevarlas a otro proyecto o equipo.
+export const ContainerExtension = 'tobbycontainer';
 // Workspace paths.
 export const DatasPath = 'files';
 export const VideosPath = 'videos';

@@ -1,5 +1,5 @@
 import { NotificationType } from '../components/notifications-center/notification-center.model';
-import type { NotificationButton, NotificationsCenterService } from './notifications-center.service';
+import { classifyDiskError, type NotificationButton, type NotificationsCenterService } from './notifications-center.service';
 
 /** No repetir la misma notificacion de error dentro de esta ventana de tiempo (ms). */
 const RepeatedErrorWindow = 5000;
@@ -27,10 +27,10 @@ export function displayNotificationFromError(notificationsCenterService: Notific
   }
   history.set(errorMessage, now);
 
-  let key = 'unknownError';
+  let key = classifyDiskError(errorMessage) ?? 'unknownError';
   if (NoDiskSpaceErrors.some((v) => errorMessage.includes(v))) {
     key = 'noDiskSpace';
-  } else if (IoErrors.some((v) => errorMessage.includes(v))) {
+  } else if (key === 'unknownError' && IoErrors.some((v) => errorMessage.includes(v))) {
     key = 'ioError';
   }
   notificationsCenterService.addNotification({

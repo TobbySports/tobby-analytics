@@ -11,9 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # FFmpeg no se sube al repo (.gitignore). tauri-build exige que los
-      # externalBin existan; para compilar basta con archivos vacios.
-      - name: Marcadores de FFmpeg para tauri-build
+      # FFmpeg, ONNX Runtime y los modelos no se suben al repo (.gitignore).
+      # tauri-build exige que los externalBin y los resources existan; para
+      # compilar basta con archivos vacios. Los resources se leen de
+      # tauri.conf.json para que un recurso nuevo no vuelva a romper la CI.
+      - name: Marcadores de binarios y recursos para tauri-build
         shell: bash
         run: |
           target="$(rustc -vV | sed -n 's/^host: //p')"
@@ -21,6 +23,8 @@ jobs:
           for tool in ffmpeg ffprobe; do
             touch "desktop/src-tauri/binaries/$tool-$target.exe"
           done
+          python -c "import json, pathlib; base = pathlib.Path('desktop/src-tauri'); [ (base / src).touch() for src in json.load(open(base / 'tauri.conf.json', encoding='utf-8'))['bundle'].get('resources', {}) ]"
+          ls desktop/src-tauri/binaries
       - run: cargo build --workspace --verbose
 
   frontend:

@@ -61,7 +61,7 @@ const control = (g: BuiltGroup, id: string) => g.controls.find((c) => c.def.id =
 
 describe('definiciones del panel (importadas de la referencia)', () => {
   it('cada tipo tiene las pestañas de la referencia y todas sus reglas están implementadas', () => {
-    expect(Object.keys(ElementSettingsData).sort()).toEqual(['Circle', 'Dragger', 'FieldRadar', 'Freehand', 'FutureTrail', 'Group', 'Halo', 'Line', 'Magnifier', 'Offside', 'Polygon', 'Radar', 'Ring', 'Shape3d', 'ShapePlanar', 'StandardGroup', 'Surface', 'TeamSize', 'Text', 'Trace']);
+    expect(Object.keys(ElementSettingsData).sort()).toEqual(['Circle', 'Dragger', 'FieldRadar', 'Freehand', 'FutureTrail', 'Group', 'Halo', 'Line', 'Magnifier', 'Offside', 'Polygon', 'Radar', 'Ring', 'Shape3d', 'ShapePlanar', 'Slide', 'StandardGroup', 'Surface', 'TacticalBoard', 'TeamSize', 'Text', 'Trace']);
     const rules = new Set<string>();
     JSON.stringify([ElementSettingsData, TransitionEditorData, SpriteLayout], (_k, v) => (v && typeof v === 'object' && typeof v.rule === 'string' && rules.add(v.rule), v));
     expect(rules.size).toBeGreaterThan(40);
@@ -69,6 +69,9 @@ describe('definiciones del panel (importadas de la referencia)', () => {
     for (const [type, tabs] of Object.entries(ElementSettingsData)) {
       const kinds = tabs.map((t) => t.type);
       if (type === 'StandardGroup') expect(kinds).toEqual(['Edit', 'Components', 'Tracking']);
+      // Fondos de secuencia: sin pestaña Editar (como la referencia).
+      else if (type === 'Slide') expect(kinds).toEqual(['Components']);
+      else if (type === 'TacticalBoard') expect(kinds).toEqual(['Components', 'Effects']);
       else expect(kinds.slice(0, 2), type).toEqual(['Edit', 'Components']);
     }
     // Ninguna imagen ni ícono de la referencia.
@@ -113,6 +116,19 @@ describe('panel de un dibujo', () => {
     expect(control(transform, 'rotation').path).toBe('rotation2d');
     // Todo junta las secciones de las demás pestañas.
     expect(tabs[1].groups.length).toBe(tabs.slice(2).reduce((n, t) => n + t.groups.length, 0));
+  });
+
+  it('con el tracking fijo en «activado» (Rastro) sólo se bloquea la casilla y se puede elegir el jugador', () => {
+    const line = editor.create(target, 'arrow', 0, 1);
+    const trace = { ...line, innerType: VideoComponentType.Trace, options: { ...line.options, isTracking: { checked: true }, isTrackingLocked: { checked: true } } };
+    const withTracking = { ...env, hasTracking: true };
+    let tracking = group(buildSettingsTabs(trace, [trace], withTracking), 'Tracking', 'isTracking');
+    expect(tracking.disabled).toBe(true);
+    expect(tracking.controls.filter((c) => !c.hidden).every((c) => !c.disabled)).toBe(true);
+    expect(tracking.controls.some((c) => !c.hidden)).toBe(true);
+    // Sin datos de tracking, la lista sigue bloqueada.
+    tracking = group(buildSettingsTabs(trace, [trace], env), 'Tracking', 'isTracking');
+    expect(tracking.controls.every((c) => c.disabled)).toBe(true);
   });
 
   it('reglas: deshabilitar y ocultar como la referencia', () => {

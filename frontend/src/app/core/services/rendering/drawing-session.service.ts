@@ -200,6 +200,17 @@ export class DrawingSessionService {
     if (target && group) this.select(this._editor.ungroup(target, group._id));
   }
 
+  /** Hay un dibujo elegido que puede ser padre de los otros elegidos (como la referencia). */
+  canGroupParental(parentId: string): boolean {
+    const selected = this.selection();
+    return !!parentId && selected.includes(parentId) && selected.length >= 2;
+  }
+
+  groupParental(parentId: string): void {
+    const target = this.target();
+    if (target) this._editor.groupParental(target, parentId, this.selection());
+  }
+
   canGroup(): boolean {
     return this.selectedItems().filter((item) => !item.parentId).length >= 2;
   }

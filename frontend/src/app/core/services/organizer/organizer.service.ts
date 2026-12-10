@@ -1,7 +1,8 @@
 import { Injectable, inject } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { BehaviorSubject, Observable, Subscription } from 'rxjs';
-import { ImageStaticExtensions, VideoExtensions, WorkspaceExtension } from '../../constants/app.constants';
+import { DatasPath, ImagesPath, ImageStaticExtensions, VideoExtensions, VideosPath, WorkspaceExtension, XmlsPath } from '../../constants/app.constants';
+import { buildContainerImport, ContainerImportExtension } from './container-import.utils';
 import { NotificationType } from '../../components/notifications-center/notification-center.model';
 import { createMediaFromParams } from '../../factories/media.factory';
 import { createTimeline, createTimelineForClip, createTimelineForImage, createTimelineForSlide, createTimelineForTacticalBoard } from '../../factories/timeline.factory';
@@ -10,6 +11,7 @@ import { parsePath } from '../../libs/path-parser';
 import { ClipboardAction } from '../../models/clipboard.model';
 import { ComponentType } from '../../models/flexible-layout/component-type.model';
 import { MediaType } from '../../models/database/media.model';
+import { DatabaseType } from '../../models/database/database-type.model';
 import { TimelineType } from '../../models/database/timeline.model';
 import { HintCollectionType } from '../../models/hint.model';
 import { NavigationDirection } from '../../models/navigation-direction.model';
@@ -255,16 +257,18 @@ export class OrganizerService {
     const rendered = observables.getRenderedElements();
     const index = workspaceTimeline ? rendered.findIndex((v) => v._id === workspaceTimeline.timeline._id) : -1;
     const excludeCodingTimelines = !isShowcase;
+    // Se abre en el mismo reproductor que mostraba la secuencia actual (no en otro que no se ve).
+    const sameKind = kind === PlaybackKind.Coding ? { timelineType: TimelineType.Coding } : {};
     if (index < 0) {
       const first = rendered.find((v) => isTimelineElement(v) && (!excludeCodingTimelines || v.timelineType !== TimelineType.Coding) && !hasError(v));
       if (first && isTimelineElement(first)) {
-        await this.setTimeline(first, workspace);
+        await this.setTimeline(first, workspace, sameKind);
       }
       return;
     }
     const adjacent = findAdjacentTimelineElement(rendered, index, direction, excludeCodingTimelines);
     if (adjacent && isTimelineElement(adjacent)) {
-      await this.setTimeline(adjacent, workspace);
+      await this.setTimeline(adjacent, workspace, sameKind);
     }
   }
 
@@ -555,6 +559,61 @@ export class OrganizerService {
     return added[0] ?? null;
   }
 
+  /**
+   * «Importar contenedor» de la referencia: trae un `.tobbycontainer` como una carpeta nueva con
+   * sus secuencias y dibujos, y copia los vídeos al proyecto. Devuelve cuántas secuencias entraron.
+   * La codificación viaja con ids nuevos. Tracking/calibración siguen aplazados.
+   */
+  async importContainer(workspaceId: string, parentId: string | null = null, containerPath = '', notify = true): Promise<number> {
+    const databases = this._dbs(workspaceId);
+    if (!containerPath) {
+      containerPath = (await this._fileDialogService.showOpenDialog('Importar contenedor', [{ name: 'Contenedores de Tobby', extensions: [ContainerImportExtension] }])) ?? '';
+    }
+    if (!containerPath) {
+      return 0;
+    }
+    try {
+      const imported = await invoke<{ json: string; renamedDatas: Record<string, string> }>('import_container_file', {
+        input: containerPath,
+        workspaceFolder: databases.workspace.folderPath,
+        dirs: { videos: VideosPath, datas: DatasPath, images: ImagesPath, xmls: XmlsPath },
+      });
+      const undoRedoId = getUndoRedoId('import-container');
+      const parentContainerId = `imported-container${OrganizerServiceConstants.separator}${generateObjectId()}`;
+      const [parent] = this.addContainers(workspaceId, [{ _id: parentContainerId, parentId, name: parsePath(containerPath).name, expanded: true, color: '#395292' }], undoRedoId);
+      if (!parent) {
+        return 0;
+      }
+      const data = buildContainerImport(JSON.parse(imported.json), { workspaceId, parentContainerId, renamedDatas: imported.renamedDatas ?? {}, newId: generateObjectId });
+      if (data.containers.length > 0) {
+        this.addContainers(workspaceId, data.containers, undoRedoId);
+      }
+      const timelines = data.timelines.length > 0 ? this._organizerElementsService.addTimelines(workspaceId, data.timelines, undoRedoId) : [];
+      if (this._annotations) {
+        // Una secuencia sin dibujos en el contenedor recibe el dibujo base de su medio.
+        const missing = new Set(data.timelinesWithoutAnnotations);
+        const base = timelines
+          .filter((timeline) => missing.has(timeline._id) && timeline.medias[0])
+          .map((timeline) => {
+            const type = timeline.medias[0].type;
+            const kind: TimelineAnnotationKind = type === MediaType.Slide ? 'slide' : type === MediaType.TacticalBoard ? 'tactical-board' : 'video';
+            return this._annotations!.createTimelineAnnotation(timeline, timeline.medias[0], kind);
+          });
+        const annotations = [...data.annotations, ...base];
+        if (annotations.length > 0) {
+          this._annotations.addItems(annotations, undoRedoId);
+        }
+      }
+      const codingChanges = Object.entries(data.codingItemsByType).flatMap(([type, documents]) => (documents ?? []).map((document) => ({ dbType: type as DatabaseType, id: document['_id'], document: document as any })));
+      if (codingChanges.length) databases.applyChanges(codingChanges);
+      if (notify) this._notificationsCenterService.addNotification({ type: NotificationType.Info, title: 'Contenedor importado', description: [`${timelines.length} secuencia(s) en «${parent.name}»`] });
+      return timelines.length;
+    } catch (error) {
+      this._notificationsCenterService.addNotification({ type: NotificationType.Error, title: 'No se pudo importar el contenedor', description: [error instanceof Error ? error.message : String(error)] });
+      return 0;
+    }
+  }
+
   updateElements(previousElements: readonly OrganizerElement[], payloads: readonly Partial<OrganizerElement>[], saveInDatabase = true, undoRedoId: string | null = getUndoRedoIdByOrganizer('update-elements', previousElements[0])): OrganizerElement[] {
     return this._organizerElementsService.updateElements(previousElements, payloads, saveInDatabase, undoRedoId);
   }
@@ -752,11 +811,16 @@ export class OrganizerService {
     if (timeline.timelineType === TimelineType.Coding) {
       reference.timelineType = TimelineType.Video;
     }
-    if (reference.medias[0]) {
+    // Live: el archivo todavía se escribe; el recorte apunta a él sin copiarlo y sigue «capturando».
+    const capturing = !!timeline.medias[0]?.video?.isCapturing;
+    if (reference.medias[0] && !capturing) {
       reference.medias[0].video.isCapturing = false;
     }
     if (!timeline.sourceId) {
       reference.sourceId = timeline._id;
+    }
+    if (capturing) {
+      return this._createCutoutTimelines(reference, cutouts, false, containerId, toWorkspaceId, undoRedoId);
     }
     const isCapture = !!timeline.medias[0]?.capture;
     return isCapture

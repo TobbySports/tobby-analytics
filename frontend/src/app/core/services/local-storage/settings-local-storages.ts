@@ -79,8 +79,8 @@ export interface CodingFilterSettings {
 
 export interface CodingMergeStopConditions {
   interruptOnForeignEvent: boolean;
-  /** Distancia maxima (ms) entre eventos para unirlos en una secuencia. */
-  maxGap: number;
+  /** Distancia maxima (ms) entre eventos para unirlos en una secuencia (`null`: sin limite). */
+  maxGap: number | null;
 }
 
 export interface CodingSettings {
@@ -212,7 +212,7 @@ export interface VideoEncodingSettings {
   videoSizeType: { selected: string };
   videoResolution: { x: { value: number }; y: { value: number } };
   videoFrameRateType: { selected: string };
-  videoQualityType: { selected: VideoQualityType };
+  videoQualityType: { selected: VideoQualityType | 'custom' };
   videoBitrate: { value: number };
   hasAudio: { checked: boolean };
   audioCodec: { selected: AudioCodecType };
@@ -256,6 +256,8 @@ export interface ExportVideoSettings extends VideoEncodingSettings {
   /** Tamaños y cuadros por segundo marcados como favoritos (van primero en la lista). */
   favoriteSizes: string[];
   favoriteRates: string[];
+  /** Valor usado cuando `videoFrameRateType` es `custom`. */
+  customFrameRate: { value: number };
 }
 
 export class ExportVideoLocalStorage extends ReactiveLocalStorage<ExportVideoSettings> {
@@ -274,6 +276,7 @@ export class ExportVideoLocalStorage extends ReactiveLocalStorage<ExportVideoSet
       singleFile: { checked: true },
       favoriteSizes: [],
       favoriteRates: [],
+      customFrameRate: { value: 30 },
     };
   }
 
@@ -288,12 +291,14 @@ export class ExportVideoLocalStorage extends ReactiveLocalStorage<ExportVideoSet
 
 export interface ExportHistorySettings {
   processes: any[];
+  /** Historial independiente de los paquetes `.tobbycontainer`. */
+  containerProcesses: unknown[];
 }
 
 /** Historial de exportaciones (los procesos los arma el servicio de export). */
 export class ExportHistoryLocalStorage extends ReactiveLocalStorage<ExportHistorySettings> {
   static GetDefaultData(): ExportHistorySettings {
-    return { processes: [] };
+    return { processes: [], containerProcesses: [] };
   }
 
   constructor(storage: LocalStorageBackend, channel: LocalStorageWindowChannel | null = null) {
@@ -306,6 +311,10 @@ export class ExportHistoryLocalStorage extends ReactiveLocalStorage<ExportHistor
 
   updateProcesses(processes: any[]): void {
     this.update({ processes });
+  }
+
+  updateContainerProcesses(containerProcesses: unknown[]): void {
+    this.update({ containerProcesses });
   }
 }
 
@@ -381,6 +390,8 @@ export interface ShowcaseSettings {
   layoutPosition: LayoutPosition;
   touchMode: boolean;
   autoPlayMedias: boolean;
+  /** Al terminar un elemento que estaba reproduciéndose, abre el siguiente de la lista visible. */
+  autoAdvance: boolean;
   autoPlayPauses: boolean;
   autoClearAnnotations: boolean;
   showPlayerTracks: boolean;
@@ -388,7 +399,7 @@ export interface ShowcaseSettings {
 
 export class ShowcaseLocalStorage extends ReactiveLocalStorage<ShowcaseSettings> {
   static GetDefaultData(): ShowcaseSettings {
-    return { layoutPosition: LayoutPosition.Left, touchMode: true, autoPlayMedias: false, autoPlayPauses: true, autoClearAnnotations: true, showPlayerTracks: false };
+    return { layoutPosition: LayoutPosition.Left, touchMode: true, autoPlayMedias: false, autoAdvance: false, autoPlayPauses: true, autoClearAnnotations: true, showPlayerTracks: false };
   }
 
   constructor(storage: LocalStorageBackend, channel: LocalStorageWindowChannel | null = null) {
@@ -407,6 +418,9 @@ export class ShowcaseLocalStorage extends ReactiveLocalStorage<ShowcaseSettings>
   }
   setAutoPlayMedias(autoPlayMedias: boolean): void {
     this.update({ autoPlayMedias });
+  }
+  setAutoAdvance(autoAdvance: boolean): void {
+    this.update({ autoAdvance });
   }
   setAutoPlayPauses(autoPlayPauses: boolean): void {
     this.update({ autoPlayPauses });

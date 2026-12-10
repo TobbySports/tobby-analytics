@@ -12,6 +12,12 @@ import type { EngineRenderer, RenderEngine } from './render-engine';
 import { InputOrder, RendererUserData, RenderingCanvasType, RenderingType } from './rendering.model';
 
 /** Lo que un renderer necesita del lienzo donde dibuja. */
+/** Lo que el video usa de la fuente de cuadros WebCodecs. */
+export interface VideoFrameSourceLike {
+  frameAt(seconds: number): Promise<VideoFrame>;
+  close(): void;
+}
+
 export interface RenderingContext {
   readonly renderEngine: RenderEngine;
   readonly canvasType: RenderingCanvasType;
@@ -39,11 +45,46 @@ export interface RenderingContext {
    * animado). Sin esto, esas transiciones no muestran nada.
    */
   createAnimationSprite?(owner: BaseObjectRenderer<any>, spriteId: string, options: Record<string, unknown>): AnimationSprite | null;
+  /**
+   * Pies de un jugador del tracking en el cuadro que se muestra, en coordenadas del lienzo
+   * (`x`, `y` = centro abajo de su caja; `w`, `h` = tamaño de la caja). `null` si en ese
+   * cuadro no se lo ve. Con esto los dibujos con «Tracking de Jugadores» lo siguen.
+   */
+  playerPosition?(trackId: string): PlayerFoot | null;
+  /** Tiempo del video (ms, sin `fromTime`) en ese momento de la secuencia: descuenta las pausas. */
+  mediaTimeMs?(timelineMs: number): number;
+  /**
+   * Abre un decodificador WebCodecs para el video de esa URL (`null` si no se puede o si
+   * este lienzo no lo usa). Con él, el lienzo muestra el cuadro exacto de cada tiempo.
+   */
+  openVideoFrameSource?(url: string): Promise<VideoFrameSourceLike | null>;
+  /** Nombre o dorsal de un jugador del tracking (para %name%); `null` si no existe. */
+  playerName?(trackId: string): string | null;
+  /** Velocidad instantánea calibrada del jugador, en m/s. */
+  playerSpeed?(mediaId: string | null, trackId: string, timeMs: number): number | null;
+  /** Distancia calibrada entre dos jugadores, en metros. */
+  playerDistance?(mediaId: string | null, fromTrackId: string, toTrackId: string, timeMs: number): number | null;
+  /** Distancia recorrida en el intervalo, en metros. */
+  playerDistanceCovered?(mediaId: string | null, trackId: string, startMs: number, endMs: number): number | null;
   /** Posiciones de jugadores y equipos (estelas, fuera de juego...); llega con el tracking. */
   readonly trackingSource?: import('./effects/tracking-overlays.renderers').TrackingOverlaySource;
+  /** Jugadores y balón proyectados sobre la cancha para los radares 2D/3D. */
+  readonly radarTrackSource?: import('./fields/field-radar.renderer').RadarTrackSource;
+  /** Superficies importadas de los medias (mapas de valores sobre la cancha). */
+  readonly surfaceSource?: import('./effects/surface.renderer').SurfaceSource;
+  /** Dimensiones activas cuando el lienzo usa la cámara calibrada de cancha. */
+  getFieldCalibration?(): { lengthM: number; widthM: number } | null;
   /** Objeto que se puede elegir con el raton (lo usa la entrada, fase 5d). */
   addSelectableObject?(object: THREE.Object3D): void;
   removeSelectableObjects?(rendererId: string): void;
+}
+
+/** Pies de un jugador en el lienzo (ver `RenderingContext.playerPosition`). */
+export interface PlayerFoot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export enum RendererState {
@@ -89,6 +130,8 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   private _animationBase: { position: THREE.Vector3; rotation: THREE.Euler; scale: THREE.Vector3 } | null = null;
   private _shown = false;
   private _suppressed = false;
+  /** Sigue a un jugador que en este cuadro no se ve. */
+  private _trackingHidden = false;
   private _parentId: string | null = null;
   private _parentType: VideoComponentType | null = null;
   private _localOpacity = 1.0;
@@ -247,6 +290,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     }
     this._updateIsDirty = false;
     this.onUpdate(timeCode);
+    this._applyTracking();
     this._applyAnimationTransforms();
     if (this._opacityIsDirty) {
       this._opacityIsDirty = false;
@@ -504,7 +548,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
       object.visible = visible;
     } else {
       this._shown = visible;
-      this._rootGroupObject.visible = visible && !this._suppressed;
+      this._rootGroupObject.visible = visible && !this._suppressed && !this._trackingHidden;
     }
     this.markRenderAsDirty();
   }
@@ -522,7 +566,129 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   setSuppressed(suppressed: boolean): void {
     if (suppressed === this._suppressed) return;
     this._suppressed = suppressed;
-    this._rootGroupObject.visible = this._shown && !suppressed;
+    this._rootGroupObject.visible = this._shown && !suppressed && !this._trackingHidden;
+    this.markRenderAsDirty();
+  }
+
+  /** Jugadores del grupo al que pertenece (las piezas de un grupo anclado se mueven con él). */
+  get inheritedTrackIds(): readonly string[] {
+    return ((this.options as unknown as { inheritedTrackIds?: string[] }).inheritedTrackIds) ?? [];
+  }
+
+  /** Jugadores a los que sigue (vacío si no tiene «Tracking de Jugadores»). */
+  get trackIds(): readonly string[] {
+    const options = this.options as Partial<BaseRendererOptions>;
+    return options.isTracking?.checked ? (options.trackIds?.values ?? []) : [];
+  }
+
+  /**
+   * Tamaño relativo al ancho del jugador, con la misma regla de Metrica:
+   * se usa un cuarto de la caja y se suaviza el crecimiento respecto del
+   * ancho de referencia (2 % del lienzo). En 3D se convierte a unidades de
+   * cancha en el punto de los pies para conservar la perspectiva.
+   */
+  protected getTrackWidthData(index = 0): { base: number; factor: number } {
+    const ids = this.trackIds.length ? this.trackIds : this.inheritedTrackIds;
+    const foot = ids[index] ? this.context.playerPosition?.(ids[index]) ?? null : null;
+    let base = foot?.w ?? 0;
+    let factor = 1;
+    if (foot && this.is3d && foot.w > 1e-9) {
+      const left = this.renderEngine.groundPointAtCanvas(foot.x - foot.w / 2, foot.y);
+      const right = this.renderEngine.groundPointAtCanvas(foot.x + foot.w / 2, foot.y);
+      if (left && right) {
+        const fieldWidth = Math.hypot(left.x - right.x, left.y - right.y);
+        if (Number.isFinite(fieldWidth) && fieldWidth > 0) {
+          factor = fieldWidth / foot.w;
+          base = fieldWidth;
+        }
+      } else {
+        base = 0;
+      }
+    }
+    const trackOffset = 0.25;
+    const defaultWidth = 0.02 * factor * trackOffset;
+    base *= trackOffset;
+    factor = defaultWidth > 0 ? 1 + (Math.max(base, defaultWidth) / defaultWidth - 1) * trackOffset : 1;
+    return { base, factor };
+  }
+
+  /**
+   * Como la referencia (object-tracking): el dibujo va a los pies del jugador más su
+   * posición (que pasa a ser un desplazamiento) y el anclaje de tracking (X en anchos de
+   * la caja, Y en altos). Si en el cuadro no se ve al jugador, el dibujo se esconde.
+   */
+  private _applyTracking(): void {
+    const ids = this.trackIds;
+    const source = this.context.playerPosition;
+    if (!ids.length || !source) {
+      this._setTrackingHidden(false);
+      return;
+    }
+    const feet = ids.map((id) => source.call(this.context, id));
+    if (this.applyTrackPositions(feet)) return;
+    const foot = feet[0];
+    const world = foot ? this.trackedWorldPoint(foot) : null;
+    this._setTrackingHidden(!world);
+    if (!world) return;
+    const root = this._rootGroupObject;
+    const parent = root.parent;
+    if (parent) {
+      parent.updateWorldMatrix(true, false);
+      parent.worldToLocal(world);
+    }
+    const position = this.options.position;
+    const base = this._animationBase?.position ?? root.position;
+    // En 2D la Z sólo ordena el dibujo; en 3D es altura sobre el césped (anclaje Y).
+    base.set(world.x + position.x.value, world.y + position.y.value, (this.is3d ? world.z : 0) + position.z.value);
+    if (this._animationBase) root.position.copy(base);
+  }
+
+  /**
+   * Punto del mundo donde va un dibujo que sigue a ese jugador (con el anclaje de tracking:
+   * X en anchos de la caja, Y en altos). En 2D es el punto del lienzo. En 3D, como la
+   * referencia (getFieldNormalizedArray + transform2dTo3dHeight), es el punto del césped
+   * bajo los pies y el anclaje Y pasa a ser altura; antes se usaban las coordenadas del
+   * lienzo como si fueran de la cancha y el dibujo caía fuera de ella. `null` si en 3D
+   * el punto no llega al césped.
+   */
+  protected trackedWorldPoint(foot: PlayerFoot): THREE.Vector3 | null {
+    const anchor = this.options.anchorPointTracking;
+    const ax = anchor?.x.value ?? 0;
+    const ay = anchor?.y.value ?? 0;
+    // Como la referencia: en el lienzo (Y hacia abajo) se suma el anclaje por el alto de la
+    // caja; los presets usan valores negativos para ir sobre la cabeza (ID -1,05, Velocidad
+    // -1,1, lupa -0,5). Antes se restaba y quedaban debajo de los pies.
+    if (!this.is3d) return new THREE.Vector3(foot.x + ax * foot.w, foot.y + ay * foot.h, 0);
+    const ground = this.renderEngine.groundPointAtCanvas(foot.x + ax * foot.w, foot.y);
+    if (!ground || !Number.isFinite(ground.x) || !Number.isFinite(ground.y)) return null;
+    let height = 0;
+    if (ay && foot.w > 1e-9) {
+      // Unidades de cancha por unidad de lienzo a la altura de los pies.
+      const left = this.renderEngine.groundPointAtCanvas(foot.x - foot.w / 2, foot.y);
+      const right = this.renderEngine.groundPointAtCanvas(foot.x + foot.w / 2, foot.y);
+      const scale = left && right ? Math.hypot(left.x - right.x, left.y - right.y) / foot.w : 0;
+      // La referencia mide la altura como distancia (transform2dTo3dHeight): siempre hacia arriba.
+      if (Number.isFinite(scale)) height = Math.abs(ay) * foot.h * scale;
+    }
+    return new THREE.Vector3(ground.x, ground.y, height);
+  }
+
+  /**
+   * Dibujos que unen a varios jugadores (líneas y polígonos) ponen aquí sus puntos;
+   * devuelven `true` si se encargaron. El resto sigue al primero.
+   */
+  protected applyTrackPositions(_feet: readonly (PlayerFoot | null)[]): boolean {
+    return false;
+  }
+
+  protected setTrackingHidden(hidden: boolean): void {
+    this._setTrackingHidden(hidden);
+  }
+
+  private _setTrackingHidden(hidden: boolean): void {
+    if (hidden === this._trackingHidden) return;
+    this._trackingHidden = hidden;
+    this._rootGroupObject.visible = this._shown && !this._suppressed && !hidden;
     this.markRenderAsDirty();
   }
 

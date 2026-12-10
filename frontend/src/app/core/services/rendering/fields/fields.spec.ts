@@ -317,6 +317,16 @@ describe('FieldRadarRenderer', () => {
     radar.setTrackSource(null);
   });
 
+  it('toma automáticamente la fuente del contexto de reproducción/exportación', () => {
+    const engine = createEngine();
+    const context = { ...createContext(engine, 2), radarTrackSource: source };
+    const radar = ready(new FieldRadarRenderer(context, 'r-context', createFieldRadarOptions({}, null, defaultFieldSettings('football'), 'r-context', 'db')));
+    expect([...radar.playerMeshes.keys()]).toEqual(['a7', 'b9']);
+    expect(radar.playerMeshes.get('a7')!.position.x).toBeCloseTo(0.2);
+    expect(radar.ballMesh!.visible).toBe(true);
+    radar.destroy();
+  });
+
   it('las anotaciones 3D hermanas se pueden ver solo en el radar', () => {
     const { engine, radar, context } = createRadar(1, { is3d: { checked: true } });
     class Box3d extends BaseObjectRenderer {
@@ -338,7 +348,9 @@ describe('FieldRadarRenderer', () => {
     radar.setUseCamera3d(true);
     expect((radar.scene.userData as SceneUserData).camera).toBe(radar.camera3d);
     radar.setUseCamera3d(false);
-    expect((radar.scene.userData as SceneUserData).camera).toBe(engine.getCamera3d());
+    // Sin cámara propia la escena no fija ninguna: el motor usa la activa (la calibrada si hay).
+    expect((radar.scene.userData as SceneUserData).camera).toBeUndefined();
+    expect(engine.getActiveCamera3d()).toBe(engine.getCamera3d());
     const positions: number[] = [];
     radar.camera3dUpdated$.subscribe(() => positions.push(radar.camera3d.position.z));
     radar.setCamera3d({ ...createFieldRadarOptions().camera3d, position: { x: { value: 0.5 }, y: { value: 1 }, z: { value: 2 } } });

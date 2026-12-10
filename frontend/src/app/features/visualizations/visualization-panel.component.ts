@@ -25,7 +25,9 @@ type Filter = 'all' | 'favorites' | 'showcase' | 'mine' | VisualizationGroupType
     <section class="catalog" aria-label="Visualizaciones">
       <div class="catalog-header">
         <label class="search-label" for="visualization-search">Buscar visualización</label>
-        <input id="visualization-search" class="search" type="search" placeholder="Buscar visualización" [ngModel]="query()" (ngModelChange)="query.set($event)">
+        <!-- Escape y la «x» del campo lo vacían sin pasar por ngModel: se sigue al valor real. -->
+        <input id="visualization-search" class="search" type="search" placeholder="Buscar visualización" [ngModel]="query()" (ngModelChange)="query.set($event)"
+          (search)="query.set($any($event.target).value ?? '')" (keyup.escape)="query.set($any($event.target).value ?? '')">
       </div>
       <nav class="sidebar" aria-label="Categorías">
         <button [attr.aria-pressed]="filter() === 'all'" (click)="filter.set('all')">Todo</button>
@@ -89,7 +91,8 @@ type Filter = 'all' | 'favorites' | 'showcase' | 'mine' | VisualizationGroupType
           </div>
         }
         <details class="save">
-          <summary>Guardar la selección como preset</summary>
+          <summary>Presets propios y archivos .tbbpreset</summary>
+          <p class="file-help">Guarda una selección para reutilizarla o transporta ajustes, grupos e imágenes entre proyectos y equipos con Tobby.</p>
           <form class="row" (ngSubmit)="save()">
             <label>Nombre <input name="presetName" [(ngModel)]="presetName" placeholder="Ej. Presión alta"></label>
             <label>Grupo
@@ -110,7 +113,13 @@ type Filter = 'all' | 'favorites' | 'showcase' | 'mine' | VisualizationGroupType
                 <button (click)="renaming.set(group.id)">Renombrar grupo</button>
               }
               <button (click)="removeGroup(group.id)">Quitar grupo</button>
+              <button (click)="exportPresets(group.id)">Exportar grupo (.tbbpreset)…</button>
             }
+          </div>
+          <div class="row">
+            <button (click)="importPresets()">Importar .tbbpreset…</button>
+            <button (click)="exportPresets(null)" [disabled]="!visualizations.presets().length">Exportar todos (.tbbpreset)…</button>
+            @if (notice()) { <span role="status">{{ notice() }}</span> }
           </div>
         </details>
         @if (error()) { <p role="alert">{{ error() }}</p> }
@@ -131,6 +140,7 @@ type Filter = 'all' | 'favorites' | 'showcase' | 'mine' | VisualizationGroupType
     .sidebar hr { border: none; border-top: 1px solid #334155; margin: .3rem 0; width: 100%; }
     .main { min-width: 0; display: flex; flex-direction: column; gap: .5rem; padding: .6rem; }
     .result-count { margin: 0; color: #a9bbcd; font-size: .78rem; }
+    .file-help { margin: .35rem 0; color: #a9bbcd; font-size: .82rem; }
     .grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); grid-auto-rows: max-content; align-content: start; gap: .5rem; max-height: 25rem; overflow: auto; }
     .card { min-width: 0; padding: .2rem; border: 1px solid transparent; border-radius: .3rem; color: #f8fafc; cursor: grab; }
     .card.selected { background: #163448; border-color: #22b4c0; }
@@ -238,7 +248,7 @@ export class VisualizationPanelComponent {
 
   /** Por qué no se puede usar (calibración o seguimiento que falta), o null. */
   protected unavailable(preset: VisualizationPreset): string | null {
-    return this.visualizations.unavailableReason(preset.id, this.session.target());
+    return this.visualizations.unavailableReason(preset.id, this.session.target(), this.session.currentTime());
   }
 
   protected isTracking(preset: VisualizationPreset): boolean {
@@ -260,7 +270,6 @@ export class VisualizationPanelComponent {
     }
     if (target) {
       void this.visualizations.insertPresetInteractive(preset.id, target, this.session.currentTime(), this.session.aspect()).then((ids) => {
-        ids.forEach((id) => this.showcase.track(id));
         if (ids.length) this.session.select(ids);
       }).catch((error: unknown) => this.run(() => { throw error; }));
     }
@@ -310,6 +319,31 @@ export class VisualizationPanelComponent {
       this.groupName = '';
       this.filter.set(`group:${id}`);
     });
+  }
+
+  protected readonly notice = signal('');
+
+  protected async exportPresets(groupId: string | null): Promise<void> {
+    this.notice.set('');
+    try {
+      const count = await this.visualizations.exportPresets(groupId);
+      if (count) this.notice.set(`${count} preset(s) exportados a .tbbpreset`);
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  protected async importPresets(): Promise<void> {
+    this.notice.set('');
+    try {
+      const count = await this.visualizations.importPresets();
+      if (count) {
+        this.notice.set(`${count} preset(s) importados desde .tbbpreset`);
+        this.filter.set('mine');
+      }
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : String(error));
+    }
   }
 
   protected removeGroup(id: string): void {

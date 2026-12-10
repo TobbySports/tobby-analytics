@@ -31,7 +31,10 @@ pub fn get_workspace_folder_availability(path: String) -> WorkspaceFolderAvailab
 /// Metrica: `WorkspaceUtils.repairWorkspace(folderPath, onProgress, onComplete)`.
 /// El progreso (0..1) llega por el canal; el comando termina al completar.
 #[tauri::command]
-pub fn repair_workspace(folder_path: String, on_progress: Channel<f64>) -> Result<Option<String>, String> {
+pub fn repair_workspace(
+    folder_path: String,
+    on_progress: Channel<f64>,
+) -> Result<Option<String>, String> {
     core_db::documents::repair_workspace(&PathBuf::from(folder_path), &mut |p| {
         let _ = on_progress.send(p);
     })
@@ -40,10 +43,18 @@ pub fn repair_workspace(folder_path: String, on_progress: Channel<f64>) -> Resul
 
 /// Metrica: `WorkspaceUtils.restoreWorkspaceBackup(folderPath, backupSuffix, ...)`.
 #[tauri::command]
-pub fn restore_workspace_repair_backup(folder_path: String, backup_suffix: String, on_progress: Channel<f64>) -> Result<bool, String> {
-    core_db::documents::restore_repair_backup(&PathBuf::from(folder_path), &backup_suffix, &mut |p| {
-        let _ = on_progress.send(p);
-    })
+pub fn restore_workspace_repair_backup(
+    folder_path: String,
+    backup_suffix: String,
+    on_progress: Channel<f64>,
+) -> Result<bool, String> {
+    core_db::documents::restore_repair_backup(
+        &PathBuf::from(folder_path),
+        &backup_suffix,
+        &mut |p| {
+            let _ = on_progress.send(p);
+        },
+    )
     .map_err(err)
 }
 
@@ -82,7 +93,10 @@ mod tests {
         write_workspace_file(path.clone(), json!({"id": "ws9", "version": "1"})).unwrap();
         assert_eq!(read_workspace_file(path.clone()).unwrap()["version"], "1");
         assert_eq!(get_workspace_id(path).as_deref(), Some("ws9"));
-        assert_eq!(get_workspace_folder_availability(dir.to_string_lossy().into()), WorkspaceFolderAvailability::ContainsWorkspace);
+        assert_eq!(
+            get_workspace_folder_availability(dir.to_string_lossy().into()),
+            WorkspaceFolderAvailability::ContainsWorkspace
+        );
     }
 
     #[test]
@@ -90,7 +104,12 @@ mod tests {
         let folder = test_support::temp_dir();
         {
             let mut store = DocumentStore::open_workspace(&folder).unwrap();
-            store.put_many(DatabaseType::Container, &[json!({"_id": "c", "parentId": "x"})]).unwrap();
+            store
+                .put_many(
+                    DatabaseType::Container,
+                    &[json!({"_id": "c", "parentId": "x"})],
+                )
+                .unwrap();
         }
         let (channel, values) = progress_channel();
         let suffix = repair_workspace(folder.to_string_lossy().into(), channel).unwrap();
@@ -98,12 +117,19 @@ mod tests {
         assert_eq!(values.lock().unwrap().last().copied(), Some(1.0));
 
         let (channel, _) = progress_channel();
-        assert!(restore_workspace_repair_backup(folder.to_string_lossy().into(), "".into(), channel).unwrap());
+        assert!(restore_workspace_repair_backup(
+            folder.to_string_lossy().into(),
+            "".into(),
+            channel
+        )
+        .unwrap());
         let store = DocumentStore::open_workspace(&folder).unwrap();
         // Restaurar trae el documento tal como estaba (sin reparar el padre).
-        assert_eq!(store.get(DatabaseType::Container, "c").unwrap().unwrap()["parentId"], "x");
+        assert_eq!(
+            store.get(DatabaseType::Container, "c").unwrap().unwrap()["parentId"],
+            "x"
+        );
     }
-
 
     #[test]
     fn remove_workspace_folder_solo_si_esta_vacia() {

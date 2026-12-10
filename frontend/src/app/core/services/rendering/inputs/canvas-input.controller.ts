@@ -174,13 +174,15 @@ export class CanvasInputController {
       }
       if (!visible || !scene) continue;
       const sceneData = scene.userData as SceneUserData;
+      // Oculto por estar en un cuadro sin calibración: tampoco se puede elegir.
+      if (sceneData.is3d && !sceneData.camera && this.engine.calibrationGap) continue;
       const camera =
         sceneData.camera ??
-        (sceneData.is3d ? this.engine.getCamera3d() : this.engine.getCamera2d());
+        (sceneData.is3d ? this.engine.getActiveCamera3d() : this.engine.getCamera2d());
       if (!camera.visible) continue;
       camera.updateMatrixWorld();
       object.updateWorldMatrix(true, false);
-      raycaster.setFromCamera(ndc, camera);
+      setRayFromCamera(raycaster, ndc, camera);
       const intersection = raycaster.intersectObject(object, false)[0];
       if (intersection)
         hits.push({
@@ -281,7 +283,9 @@ export class CanvasInputController {
     if (!gesture || event.pointerId !== gesture.id) return;
     if (!gesture.pan || (gesture.leftPan && !gesture.dragging)) {
       if (gesture.dragging) this.emit('dragend', event, gesture.hit);
-      else {
+      else if (this.clickInterceptor?.(event.clientX, event.clientY)) {
+        // Lo atendió otro (ej. elegir un jugador): sin cambiar la selección.
+      } else {
         const hit = this.pick(event.clientX, event.clientY);
         if (hit?.rendererId === gesture.hit?.rendererId) {
           this.select(hit, event);
@@ -385,6 +389,9 @@ export class CanvasInputController {
    */
   selectionTarget: ((rendererId: string, inner: boolean) => string | null) | null = null;
 
+  /** Si devuelve `true`, el clic ya se atendió y no cambia la selección ni se emite. */
+  clickInterceptor: ((clientX: number, clientY: number) => boolean) | null = null;
+
   /**
    * Como la referencia: Mayús agrega o quita de la selección; Ctrl/Cmd (o tocar
    * una pieza que ya está seleccionada) elige la pieza misma en vez de su grupo.
@@ -434,4 +441,23 @@ export class CanvasInputController {
       originalEvent: event,
     });
   }
+}
+
+/**
+ * Rayo del ratón para cualquier cámara. `Raycaster.setFromCamera` sólo conoce las
+ * cámaras de perspectiva y ortográficas: con la cámara de la cancha calibrada (una
+ * proyección propia) escribía un error y dejaba el rayo anterior, así que nada 3D
+ * (cubos, Tercios...) se podía elegir ni mover sobre el video calibrado. Para las
+ * demás se arma desplegando el punto en los planos cercano y lejano.
+ */
+export function setRayFromCamera(raycaster: THREE.Raycaster, ndc: { x: number; y: number }, camera: THREE.Camera): void {
+  if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera || (camera as THREE.OrthographicCamera).isOrthographicCamera) {
+    raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
+    return;
+  }
+  const near = new THREE.Vector3(ndc.x, ndc.y, -1).unproject(camera);
+  const far = new THREE.Vector3(ndc.x, ndc.y, 1).unproject(camera);
+  raycaster.ray.origin.copy(near);
+  raycaster.ray.direction.copy(far.sub(near).normalize());
+  raycaster.camera = camera;
 }

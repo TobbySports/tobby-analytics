@@ -1,9 +1,10 @@
-import { InjectionToken } from '@angular/core';
+import { inject, InjectionToken } from '@angular/core';
 import type { Observable } from 'rxjs';
 import type { ComponentType } from '../../models/flexible-layout/component-type.model';
 import type { TimelineMedia } from '../../models/database/media.model';
 import type { TimelineDocument } from '../database/timeline-database';
 import type { WorkspaceInfo } from '../../utils/workspace.utils';
+import { OrganizerAnnotationBridgeService } from './organizer-annotation-bridge.service';
 
 // El organizer coordina datos que pertenecen a otras partes de la app
 // (anotaciones, codificacion, reproduccion, paneles). Esas partes se
@@ -68,7 +69,8 @@ export interface OrganizerLayoutBridge {
   focusOrganizerSearch(): void;
 }
 
-export const ORGANIZER_ANNOTATION_BRIDGE = new InjectionToken<OrganizerAnnotationBridge | null>('ORGANIZER_ANNOTATION_BRIDGE', { providedIn: 'root', factory: () => null });
+/** Como la referencia, el organizador crea, copia y quita los dibujos de sus secuencias (organizer-annotation-bridge.service). */
+export const ORGANIZER_ANNOTATION_BRIDGE = new InjectionToken<OrganizerAnnotationBridge | null>('ORGANIZER_ANNOTATION_BRIDGE', { providedIn: 'root', factory: () => inject(OrganizerAnnotationBridgeService) });
 export const ORGANIZER_CODING_BRIDGE = new InjectionToken<OrganizerCodingBridge | null>('ORGANIZER_CODING_BRIDGE', { providedIn: 'root', factory: () => null });
 export const ORGANIZER_PLAYBACK_BRIDGE = new InjectionToken<OrganizerPlaybackBridge | null>('ORGANIZER_PLAYBACK_BRIDGE', { providedIn: 'root', factory: () => null });
 export const ORGANIZER_LAYOUT_BRIDGE = new InjectionToken<OrganizerLayoutBridge | null>('ORGANIZER_LAYOUT_BRIDGE', { providedIn: 'root', factory: () => null });

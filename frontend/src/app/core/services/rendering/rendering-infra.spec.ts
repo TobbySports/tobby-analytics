@@ -21,6 +21,7 @@ import { buildArrowHead, buildRibbon, mergeRibbons, toBufferGeometry } from './g
 import { connectPlaybackToEngine } from './playback-canvas.controller';
 import { GpuRenderer, RenderEngine } from './render-engine';
 import { RenderingCanvasType } from './rendering.model';
+import { fieldCalibrationCamera } from './tracking/field-calibration.camera';
 
 function createEngine() {
   let target: THREE.WebGLRenderTarget | null = null;
@@ -311,6 +312,55 @@ describe('transiciones', () => {
     expect([root.position.x, root.scale.x, root.rotation.z]).toEqual([1, 2, 0]);
   });
 
+  it('combina transiciones distintas y las del grupo se heredan en sus hijos', () => {
+    const engine = createEngine();
+    const animations = new RendererAnimationEngine();
+    const context = createContext(engine, animations);
+    const transitions = {
+      hasTransitionIn: { checked: true },
+      transitionsIn: { values: [
+        fade(AnimationType.In),
+        { id: 'scale-in', type: AnimationType.In, duration: 1000, targetParams: [{ container: 'scale', from: 0, to: 1 }] },
+      ] },
+    };
+    const parent = new Box(context, 'parent', transitions);
+    const child = new Box(context, 'child', { hasTransitionIn: { checked: true }, transitionsIn: { values: [fade(AnimationType.In)] } });
+    parent.create();
+    child.create();
+    parent.markAsReady();
+    child.setParentId('parent', VideoComponentType.ShapePlanar);
+    child.markAsReady();
+    animations.seek(1500, 0);
+    parent.update(null);
+    child.update(null);
+    expect(parent.opacity).toBeCloseTo(0.5);
+    // La opacidad propia del hijo (0,5) se multiplica por la del grupo (0,5).
+    expect(child.opacity).toBeCloseTo(0.25);
+    expect(parent.rootGroupObject.scale.x).toBeCloseTo(0.5);
+    child.rootGroupObject.updateWorldMatrix(true, false);
+    expect(new THREE.Vector3().setFromMatrixScale(child.rootGroupObject.matrixWorld).x).toBeCloseTo(0.5);
+  });
+
+  it('respeta el retraso de entrada y conserva el bucle hasta que la entrada termina', () => {
+    const animations = new RendererAnimationEngine();
+    const box = new Box(createContext(createEngine(), animations), 'delayed', {
+      hasTransitionIn: { checked: true },
+      transitionsIn: { values: [fade(AnimationType.In, 1000, { delay: 300 })] },
+      hasTransitionLoop: { checked: true },
+      transitionsLoop: { values: [fade(AnimationType.Loop, 1000)] },
+    });
+    box.create();
+    box.markAsReady();
+    animations.seek(1200, 0);
+    expect(box.opacity).toBe(0);
+    animations.seek(1800, 0);
+    // 500 ms después del retraso: la entrada tiene prioridad sobre el bucle.
+    expect(box.opacity).toBeCloseTo(0.5);
+    animations.seek(2500, 0);
+    // Terminada la entrada vuelve a mandar el bucle.
+    expect(box.opacity).toBeCloseTo(0.5);
+  });
+
   it('las animaciones de movimiento quedan como datos y piden actualizar', () => {
     const animations = new RendererAnimationEngine();
     const box = new Box(createContext(createEngine(), animations), 'b', {
@@ -481,7 +531,7 @@ describe('controladores', () => {
     expect(field).toBeInstanceOf(Field3dRenderer);
     rendering.updateRenderer('f', VideoComponentType.Field3d, options, { ...options, ...defaultFieldSettings('padel'), lineColor: { color: '#00ff00' } } as any);
     expect(field.fieldModel.fieldType).toBe('padel');
-    expect(rendering.addRenderer('x', VideoComponentType.Surface, options)).toEqual([]);
+    expect(rendering.addRenderer('x', VideoComponentType.ColorPicker, options)).toEqual([]);
     rendering.removeRenderer('f', VideoComponentType.Field3d);
     expect(rendering.getRenderer('f', VideoComponentType.Field3d)).toBeNull();
     rendering.tearDown();
@@ -540,5 +590,60 @@ describe('RenderEngine.requestRender', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('RenderEngine.groundPointAtCanvas', () => {
+  it('lleva un punto del lienzo al césped con la cámara calibrada (ida y vuelta)', () => {
+    const engine = createEngine();
+    const canvas = engine.getCamera2d();
+    // Matriz 3×4 en metros (cámara en perspectiva mirando la cancha de 105 m).
+    const projection = [10, 0, 2, 100, 0, 3, 8, 50, 0, 0.01, -0.02, 1];
+    const rect = { x: 0, y: 0, width: 16 / 9, height: 1 };
+    engine.setCalibratedCamera3d(fieldCalibrationCamera(projection, { width: 1280, height: 720 }, 105, rect, canvas));
+    for (const ground of [{ x: 0.4, y: 0.3 }, { x: 0.1, y: 0.05 }, { x: 0.8, y: 0.6 }]) {
+      const ndc = new THREE.Vector3(ground.x, ground.y, 0).project(engine.getActiveCamera3d());
+      const onCanvas = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(canvas);
+      const back = engine.groundPointAtCanvas(onCanvas.x, onCanvas.y)!;
+      expect(back.x).toBeCloseTo(ground.x, 6);
+      expect(back.y).toBeCloseTo(ground.y, 6);
+    }
+    // Y al revés: del césped al lienzo, igual que proyectar con la cámara.
+    for (const ground of [{ x: 0.4, y: 0.3 }, { x: 0.8, y: 0.6 }]) {
+      const onCanvas = engine.canvasPointOfGround(ground.x, ground.y)!;
+      const back = engine.groundPointAtCanvas(onCanvas.x, onCanvas.y)!;
+      expect(back.x).toBeCloseTo(ground.x, 6);
+      expect(back.y).toBeCloseTo(ground.y, 6);
+    }
+  });
+});
+
+describe('RenderEngine.setCalibrationGap', () => {
+  it('en un cuadro sin calibración no dibuja lo 3D de la cancha, y vuelve a dibujarlo después', () => {
+    const drawn: THREE.Scene[] = [];
+    const gpu: GpuRenderer = {
+      autoClear: true, outputColorSpace: '', setPixelRatio: () => {}, setSize: () => {}, setViewport: () => {},
+      getRenderTarget: () => null, setRenderTarget: () => {}, setClearAlpha: () => {}, clear: () => {}, clearDepth: () => {},
+      render: (scene) => { drawn.push(scene as THREE.Scene); }, dispose: () => {},
+    };
+    const engine = new RenderEngine({ gpuRendererFactory: () => gpu });
+    engine.setup({ width: 1600, height: 900 } as unknown as HTMLCanvasElement);
+    const scene2d = engine.createScene(false, false, null, true);
+    const scene3d = engine.createScene(true, false, null, true);
+    scene2d.add(new THREE.Mesh());
+    scene3d.add(new THREE.Mesh());
+    engine.addExternalScene(scene2d);
+    engine.addExternalScene(scene3d);
+
+    engine.setCalibrationGap(true);
+    engine.markRenderAsDirty();
+    engine.render();
+    expect(drawn).toContain(scene2d);
+    expect(drawn).not.toContain(scene3d);
+
+    drawn.length = 0;
+    engine.setCalibrationGap(false);
+    engine.render();
+    expect(drawn).toContain(scene3d);
   });
 });

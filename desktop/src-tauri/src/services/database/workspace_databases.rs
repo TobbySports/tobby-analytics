@@ -21,7 +21,11 @@ pub struct DocumentChange {
 }
 
 #[tauri::command]
-pub fn workspace_db_apply(state: State<AppState>, workspace_id: String, changes: Vec<DocumentChange>) -> Result<(), String> {
+pub fn workspace_db_apply(
+    state: State<AppState>,
+    workspace_id: String,
+    changes: Vec<DocumentChange>,
+) -> Result<(), String> {
     let mut batch = Vec::with_capacity(changes.len());
     for change in changes {
         let kind = parse_type(&change.db_type)?;
@@ -32,19 +36,32 @@ pub fn workspace_db_apply(state: State<AppState>, workspace_id: String, changes:
         }
         batch.push((kind, change.id, change.document));
     }
-    with_store(&state, &workspace_id, |store| store.apply_changes(&batch).map_err(err))
+    with_store(&state, &workspace_id, |store| {
+        store.apply_changes(&batch).map_err(err)
+    })
 }
 
 /// Ejecuta `f` sobre la base de un workspace abierto.
-fn with_store<T>(state: &AppState, workspace_id: &str, f: impl FnOnce(&mut DocumentStore) -> Result<T, String>) -> Result<T, String> {
+fn with_store<T>(
+    state: &AppState,
+    workspace_id: &str,
+    f: impl FnOnce(&mut DocumentStore) -> Result<T, String>,
+) -> Result<T, String> {
     let mut workspaces = state.workspaces()?;
-    let store = workspaces.get_mut(workspace_id).ok_or_else(|| format!("workspace '{workspace_id}' no esta abierto"))?;
+    let store = workspaces
+        .get_mut(workspace_id)
+        .ok_or_else(|| format!("workspace '{workspace_id}' no esta abierto"))?;
     f(store)
 }
 
 /// Metrica: `WorkspaceDatabases.open`. Abrir un workspace ya abierto no hace nada.
-#[tauri::command]
-pub fn open_workspace_databases(state: State<AppState>, workspace_id: String, folder_path: String) -> Result<(), String> {
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
+pub fn open_workspace_databases(
+    state: State<AppState>,
+    workspace_id: String,
+    folder_path: String,
+) -> Result<(), String> {
     let mut workspaces = state.workspaces()?;
     if !workspaces.contains_key(&workspace_id) {
         let store = DocumentStore::open_workspace(&PathBuf::from(folder_path)).map_err(err)?;
@@ -55,37 +72,67 @@ pub fn open_workspace_databases(state: State<AppState>, workspace_id: String, fo
 
 /// Metrica: `WorkspaceDatabases.close`.
 #[tauri::command]
-pub fn close_workspace_databases(state: State<AppState>, workspace_id: String) -> Result<(), String> {
+pub fn close_workspace_databases(
+    state: State<AppState>,
+    workspace_id: String,
+) -> Result<(), String> {
     state.workspaces()?.remove(&workspace_id);
     Ok(())
 }
 
 /// Carga inicial del cache (Metrica: `allDocs({ include_docs: true })` en `open`).
-#[tauri::command]
-pub fn workspace_db_get_all(state: State<AppState>, workspace_id: String, db_type: String) -> Result<Vec<Value>, String> {
+// Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
+#[tauri::command(async)]
+pub fn workspace_db_get_all(
+    state: State<AppState>,
+    workspace_id: String,
+    db_type: String,
+) -> Result<Vec<Value>, String> {
     let db_type = parse_type(&db_type)?;
-    with_store(&state, &workspace_id, |store| store.get_all(db_type).map_err(err))
+    with_store(&state, &workspace_id, |store| {
+        store.get_all(db_type).map_err(err)
+    })
 }
 
 /// Metrica: `_db.put` / `_db.bulkDocs` desde `updateById` / `updateMany`.
 #[tauri::command]
-pub fn workspace_db_put(state: State<AppState>, workspace_id: String, db_type: String, documents: Vec<Value>) -> Result<(), String> {
+pub fn workspace_db_put(
+    state: State<AppState>,
+    workspace_id: String,
+    db_type: String,
+    documents: Vec<Value>,
+) -> Result<(), String> {
     let db_type = parse_type(&db_type)?;
-    with_store(&state, &workspace_id, |store| store.put_many(db_type, &documents).map_err(err))
+    with_store(&state, &workspace_id, |store| {
+        store.put_many(db_type, &documents).map_err(err)
+    })
 }
 
 /// Metrica: `removeById` / `removeMany` (documentos marcados `_deleted`).
 #[tauri::command]
-pub fn workspace_db_remove(state: State<AppState>, workspace_id: String, db_type: String, ids: Vec<String>) -> Result<(), String> {
+pub fn workspace_db_remove(
+    state: State<AppState>,
+    workspace_id: String,
+    db_type: String,
+    ids: Vec<String>,
+) -> Result<(), String> {
     let db_type = parse_type(&db_type)?;
-    with_store(&state, &workspace_id, |store| store.remove_many(db_type, &ids).map_err(err))
+    with_store(&state, &workspace_id, |store| {
+        store.remove_many(db_type, &ids).map_err(err)
+    })
 }
 
 /// Metrica: `removeAll`.
 #[tauri::command]
-pub fn workspace_db_remove_all(state: State<AppState>, workspace_id: String, db_type: String) -> Result<(), String> {
+pub fn workspace_db_remove_all(
+    state: State<AppState>,
+    workspace_id: String,
+    db_type: String,
+) -> Result<(), String> {
     let db_type = parse_type(&db_type)?;
-    with_store(&state, &workspace_id, |store| store.remove_all(db_type).map_err(err))
+    with_store(&state, &workspace_id, |store| {
+        store.remove_all(db_type).map_err(err)
+    })
 }
 
 /// Metrica: `WorkspaceDatabases.purge`.
@@ -103,39 +150,91 @@ mod tests {
     fn app_con_workspace() -> (tauri::App<tauri::test::MockRuntime>, PathBuf) {
         let app = test_support::app();
         let folder = test_support::temp_dir();
-        open_workspace_databases(app.state(), "ws1".into(), folder.to_string_lossy().into()).unwrap();
+        open_workspace_databases(app.state(), "ws1".into(), folder.to_string_lossy().into())
+            .unwrap();
         (app, folder)
     }
 
     #[test]
     fn put_get_all_remove_y_purge() {
         let (app, _) = app_con_workspace();
-        workspace_db_put(app.state(), "ws1".into(), "container".into(), vec![json!({"_id": "c1"}), json!({"_id": "c2"})]).unwrap();
-        workspace_db_put(app.state(), "ws1".into(), "timeline".into(), vec![json!({"_id": "t1"})]).unwrap();
+        workspace_db_put(
+            app.state(),
+            "ws1".into(),
+            "container".into(),
+            vec![json!({"_id": "c1"}), json!({"_id": "c2"})],
+        )
+        .unwrap();
+        workspace_db_put(
+            app.state(),
+            "ws1".into(),
+            "timeline".into(),
+            vec![json!({"_id": "t1"})],
+        )
+        .unwrap();
 
-        assert_eq!(workspace_db_get_all(app.state(), "ws1".into(), "container".into()).unwrap().len(), 2);
-        workspace_db_remove(app.state(), "ws1".into(), "container".into(), vec!["c1".into()]).unwrap();
-        assert_eq!(workspace_db_get_all(app.state(), "ws1".into(), "container".into()).unwrap(), vec![json!({"_id": "c2"})]);
+        assert_eq!(
+            workspace_db_get_all(app.state(), "ws1".into(), "container".into())
+                .unwrap()
+                .len(),
+            2
+        );
+        workspace_db_remove(
+            app.state(),
+            "ws1".into(),
+            "container".into(),
+            vec!["c1".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            workspace_db_get_all(app.state(), "ws1".into(), "container".into()).unwrap(),
+            vec![json!({"_id": "c2"})]
+        );
         workspace_db_remove_all(app.state(), "ws1".into(), "container".into()).unwrap();
-        assert!(workspace_db_get_all(app.state(), "ws1".into(), "container".into()).unwrap().is_empty());
+        assert!(
+            workspace_db_get_all(app.state(), "ws1".into(), "container".into())
+                .unwrap()
+                .is_empty()
+        );
         workspace_db_purge(app.state(), "ws1".into()).unwrap();
-        assert!(workspace_db_get_all(app.state(), "ws1".into(), "timeline".into()).unwrap().is_empty());
+        assert!(
+            workspace_db_get_all(app.state(), "ws1".into(), "timeline".into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn los_datos_sobreviven_a_cerrar_y_abrir() {
         let (app, folder) = app_con_workspace();
-        workspace_db_put(app.state(), "ws1".into(), "annotation".into(), vec![json!({"_id": "a"})]).unwrap();
+        workspace_db_put(
+            app.state(),
+            "ws1".into(),
+            "annotation".into(),
+            vec![json!({"_id": "a"})],
+        )
+        .unwrap();
         close_workspace_databases(app.state(), "ws1".into()).unwrap();
-        assert!(workspace_db_get_all(app.state(), "ws1".into(), "annotation".into()).unwrap_err().contains("no esta abierto"));
+        assert!(
+            workspace_db_get_all(app.state(), "ws1".into(), "annotation".into())
+                .unwrap_err()
+                .contains("no esta abierto")
+        );
 
-        open_workspace_databases(app.state(), "ws1".into(), folder.to_string_lossy().into()).unwrap();
-        assert_eq!(workspace_db_get_all(app.state(), "ws1".into(), "annotation".into()).unwrap(), vec![json!({"_id": "a"})]);
+        open_workspace_databases(app.state(), "ws1".into(), folder.to_string_lossy().into())
+            .unwrap();
+        assert_eq!(
+            workspace_db_get_all(app.state(), "ws1".into(), "annotation".into()).unwrap(),
+            vec![json!({"_id": "a"})]
+        );
     }
 
     #[test]
     fn tipo_desconocido_falla() {
         let (app, _) = app_con_workspace();
-        assert_eq!(workspace_db_get_all(app.state(), "ws1".into(), "otra".into()).unwrap_err(), "tipo de base desconocido: 'otra'");
+        assert_eq!(
+            workspace_db_get_all(app.state(), "ws1".into(), "otra".into()).unwrap_err(),
+            "tipo de base desconocido: 'otra'"
+        );
     }
 }

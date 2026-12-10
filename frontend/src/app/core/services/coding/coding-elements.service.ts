@@ -1,4 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
+import { Subject } from 'rxjs';
 import { DatabaseType } from '../../models/database/database-type.model';
 import { DatabaseIndexName } from '../../models/database/database-index.model';
 import { generateObjectId } from '../../utils/object-id.utils';
@@ -40,22 +41,40 @@ export class CodingElementsService implements OrganizerCodingBridge {
     return db.getAll(kind).filter(item => timelinesOf(item).includes(timelineId));
   }
 
-  save(workspaceId: string, items: readonly CodingItem[], removed: readonly CodingItem[] = [], undoId: string | null = getUndoRedoId('coding')): void {
+  /**
+   * Guarda y quita elementos. `origin` dice de dónde vino el cambio (`null`: de este equipo;
+   * el id de un celular si llegó de la sala local, para no devolverle su propio eco). Deshacer y
+   * rehacer siempre cuentan como cambios de este equipo.
+   */
+  save(workspaceId: string, items: readonly CodingItem[], removed: readonly CodingItem[] = [], undoId: string | null = getUndoRedoId('coding'), origin: string | null = null): void {
     const db = this.workspace(workspaceId);
+    // Un cambio hecho en este equipo lleva la fecha de ahora: así «gana el más nuevo» frente a
+    // lo que llega de un celular por la sala local. Lo que llega de afuera trae su propia fecha.
+    const now = Date.now();
     const changes: DocumentChange[] = [
-      ...items.map(document => ({ dbType: document.type, id: document._id, document })),
+      ...items.map(document => ({ dbType: document.type, id: document._id, document: origin === null ? { ...document, dateUpdate: now } : document })),
       ...removed.map(item => ({ dbType: item.type, id: item._id, document: null })),
     ];
     if (!changes.length) return;
     const before = changes.map(change => ({ ...change, document: db.getById(change.dbType, change.id) }));
-    const apply = (batch: DocumentChange[]) => {
+    const apply = (batch: DocumentChange[], from: string | null) => {
+      // Deshacer y rehacer también son cambios de ahora: si volvieran a poner la fecha vieja, un
+      // cambio que llega de un celular con una fecha intermedia ganaría y anularía lo deshecho.
+      if (from === null) {
+        const stamp = Date.now();
+        batch = batch.map(change => (change.document ? { ...change, document: { ...change.document, dateUpdate: stamp } as typeof change.document } : change));
+      }
       this.workspace(workspaceId).applyChanges(batch);
       this.revision.update(value => value + 1);
+      this.changes$.next({ workspaceId, origin: from });
     };
     const after = structuredClone(changes);
-    apply(after);
-    if (undoId) this.history.add({ groupId: undoId, undo: () => apply(before), redo: () => apply(after) });
+    apply(after, origin);
+    if (undoId) this.history.add({ groupId: undoId, undo: () => apply(before, null), redo: () => apply(after, null) });
   }
+
+  /** Cada vez que cambian los datos de codificación de un proyecto (para la sala local). */
+  readonly changes$ = new Subject<{ workspaceId: string; origin: string | null }>();
 
   private related(workspaceId: string, timelines: Set<string>): CodingItem[] {
     const db = this.workspace(workspaceId);

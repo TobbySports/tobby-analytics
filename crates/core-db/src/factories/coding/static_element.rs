@@ -4,7 +4,12 @@ use serde_json::Value;
 use shared_types::models::database::coding_static::CodingStatic;
 use uuid::Uuid;
 
-pub fn create_static_element(workspace_id: &str, timeline_id: &str, name: &str, style: Value) -> CodingStatic {
+pub fn create_static_element(
+    workspace_id: &str,
+    timeline_id: &str,
+    name: &str,
+    style: Value,
+) -> CodingStatic {
     CodingStatic {
         id: format!("coding-static|{}", Uuid::new_v4()),
         workspace_id: workspace_id.to_string(),

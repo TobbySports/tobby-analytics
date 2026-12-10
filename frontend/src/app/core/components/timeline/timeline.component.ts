@@ -15,17 +15,77 @@ export interface TimelineItem {
   /** Grupo con hijos: se pliega o despliega con ▸/▾. */
   hasChildren?: boolean;
   expanded?: boolean;
+  /** Fila de código a la que pertenece (eventos de codificación). */
+  laneId?: string;
+  /** Texto para la barra de estado al pasar el ratón (y para el título). */
+  hint?: string;
+  /** Color del texto sobre la barra (por defecto, blanco). */
+  textColor?: string;
+  /** Fuera del filtro activo: se ve apagado (como Metrica). */
+  dimmed?: boolean;
+  /** Evento en reproducción: borde celeste (el elegido, blanco), como Metrica. */
+  playing?: boolean;
+  /** Milisegundos ocupados por las transiciones visibles al inicio y al final. */
+  transitionIn?: number;
+  transitionOut?: number;
+  /** Estados compactos que explican el dibujo sin abrir el inspector. */
+  states?: readonly TimelineItemState[];
+}
+
+export interface TimelineItemState {
+  id: 'locked' | 'group' | 'chroma' | '3d';
+  label: string;
+  text: string;
+}
+
+export interface TimelineWorkspaceTab {
+  id: string;
+  label: string;
+  badge?: string;
+  error?: boolean;
+}
+
+/** Botones de la columna de códigos (como los de Metrica) y acciones de sus estados vacíos. */
+export type TimelineLaneToolId = 'record' | 'edit' | 'pad' | 'filter' | 'empty' | 'add' | 'new-sequence' | 'link-video';
+/** `recording`: el pad graba eventos (si no, se edita), como «Grabar / Editar» de Metrica. */
+export interface TimelineLaneTools { recording: boolean; pad: boolean; filter: boolean; hideEmpty: boolean }
+export interface TimelineLaneToolEvent { id: TimelineLaneToolId; x: number; y: number }
+/** Código arrastrado a otra posición: queda antes de `beforeId` (`null`: al final). */
+export interface TimelineLaneMoveEvent { lane: TimelineLane; beforeId: string | null }
+
+/** Una fila de código de la secuencia de codificación (columna fija a la izquierda, sus eventos en la fila). */
+export interface TimelineLane {
+  id: string; label: string; color: string; selected?: boolean;
+  /** Número original del código (como «#n» de Metrica). */
+  number?: number;
+  /** Cuántos eventos tiene. */
+  count?: number;
+  textColor?: string;
+  hint?: string;
+  /** Atajo del código: se muestra mientras se graba (como Metrica). */
+  shortcut?: string;
 }
 
 /** Acciones de teclado de la línea de tiempo (las ejecuta el panel que la usa). */
 export type TimelineCommand = 'addPause' | 'delete' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'selectAll' | 'deselect' | 'rename'
-  | 'group' | 'ungroup' | 'snapIn' | 'snapOut' | 'bringFront' | 'sendBack';
-/** Clic derecho: sobre una barra (`item`) o en un espacio vacío (`time`). */
-export interface TimelineMenuEvent { item: TimelineItem | null; time: number; x: number; y: number }
+  | 'group' | 'ungroup' | 'snapIn' | 'snapOut' | 'alignIn' | 'alignOut' | 'bringFront' | 'sendBack' | 'addCode' | 'toggleEmptyCodes' | 'exportVideo' | 'exportContainer';
+/** Clic derecho: sobre una barra (`item`) o en un espacio vacío (`time`); `laneId` si fue en la fila de un código. */
+/** Opción extra del ≡ de una pestaña (`id: 'sep'` es una línea). */
+export interface TabMenuItem { id: string; label: string; shortcut?: string; disabled?: boolean; checked?: boolean }
 
-/** Teclas → acción, como en Metrica. `ctrl` vale también para Cmd. */
-export const TimelineShortcuts: readonly { key: string; ctrl?: boolean; shift?: boolean; command: TimelineCommand; label: string }[] = [
+export interface TimelineMenuEvent { item: TimelineItem | null; time: number; x: number; y: number; track?: TimelineTrack; laneId?: string }
+/** Clic en un código: `additive` (Mayús) suma o quita; `events` (Ctrl) elige sus eventos en vez del código. */
+export interface TimelineLaneEvent { lane: TimelineLane; additive: boolean; events?: boolean }
+export interface TimelineLaneMenuEvent { lane: TimelineLane; x: number; y: number }
+
+/** Ancho de la columna de códigos (fija a la izquierda, como Metrica). */
+export const LaneColumnWidth = 200;
+
+/** Teclas → acción, como los atajos por defecto de Metrica. `ctrl` vale también para Cmd. El primero de cada acción es el que se muestra. */
+export const TimelineShortcuts: readonly { key: string; ctrl?: boolean; shift?: boolean; alt?: boolean; command: TimelineCommand; label: string }[] = [
   { key: 'p', command: 'addPause', label: 'P' },
+  // Como Metrica, eliminar es Ctrl+Supr (Supr y Retroceso siguen valiendo).
+  { key: 'delete', ctrl: true, command: 'delete', label: 'Ctrl+Supr' },
   { key: 'delete', command: 'delete', label: 'Supr' },
   { key: 'backspace', command: 'delete', label: 'Retroceso' },
   { key: 'x', ctrl: true, command: 'cut', label: 'Ctrl+X' },
@@ -33,14 +93,24 @@ export const TimelineShortcuts: readonly { key: string; ctrl?: boolean; shift?: 
   { key: 'v', ctrl: true, command: 'paste', label: 'Ctrl+V' },
   { key: 'd', ctrl: true, command: 'duplicate', label: 'Ctrl+D' },
   { key: 'a', ctrl: true, command: 'selectAll', label: 'Ctrl+A' },
+  { key: 'a', ctrl: true, shift: true, command: 'deselect', label: 'Ctrl+Mayús+A' },
   { key: 'escape', command: 'deselect', label: 'Esc' },
+  { key: 'r', ctrl: true, command: 'rename', label: 'Ctrl+R' },
   { key: 'f2', command: 'rename', label: 'F2' },
   { key: 'g', ctrl: true, command: 'group', label: 'Ctrl+G' },
-  { key: 'g', ctrl: true, shift: true, command: 'ungroup', label: 'Ctrl+Shift+G' },
-  { key: 'i', command: 'snapIn', label: 'I' },
-  { key: 'o', command: 'snapOut', label: 'O' },
+  { key: 'g', ctrl: true, shift: true, command: 'ungroup', label: 'Ctrl+Mayús+G' },
+  { key: 'i', shift: true, command: 'snapIn', label: 'Mayús+I' },
+  { key: 'o', shift: true, command: 'snapOut', label: 'Mayús+O' },
+  { key: 'i', ctrl: true, shift: true, command: 'alignIn', label: 'Ctrl+Mayús+I' },
+  { key: 'o', ctrl: true, shift: true, command: 'alignOut', label: 'Ctrl+Mayús+O' },
+  { key: 'arrowup', command: 'bringFront', label: '↑' },
+  { key: 'arrowdown', command: 'sendBack', label: '↓' },
   { key: ']', ctrl: true, command: 'bringFront', label: 'Ctrl+]' },
   { key: '[', ctrl: true, command: 'sendBack', label: 'Ctrl+[' },
+  { key: 'c', command: 'addCode', label: 'C' },
+  { key: 'm', ctrl: true, command: 'exportVideo', label: 'Ctrl+M' },
+  { key: 'm', ctrl: true, alt: true, command: 'exportContainer', label: 'Ctrl+Alt+M' },
+  { key: 't', ctrl: true, alt: true, command: 'toggleEmptyCodes', label: 'Ctrl+Alt+T' },
 ];
 export function timelineShortcutLabel(command: TimelineCommand): string {
   return TimelineShortcuts.find(s => s.command === command)?.label ?? '';
@@ -56,10 +126,12 @@ export interface TimelineStrip {
   /** Visible pero todavía sin funcionar. */
   disabled?: boolean;
   hint?: string;
+  /** Proceso en curso (0..1): la barra se llena hasta ahí y el botón muestra el porcentaje. */
+  progress?: number | null;
 }
 
 /** Una fila: un encabezado o varias barras que no se superponen. */
-interface TimelineRow { key: string; heading?: 'event' | 'drawing' | 'pause'; items: TimelineItem[]; depth: number }
+interface TimelineRow { key: string; heading?: 'event' | 'drawing' | 'pause'; items: TimelineItem[]; depth: number; lane?: TimelineLane }
 
 /**
  * Filas como en Metrica: los hermanos que no se superponen comparten fila
@@ -103,6 +175,8 @@ export interface TimelineIntervalEdit {
   item: TimelineItem;
   start: number;
   end: number;
+  /** Fila (código) a la que se arrastró el evento, si cambió. */
+  laneId?: string;
 }
 export interface TimelineView { start: number; end: number; zoom: number }
 export type TimelineTrack = 'all' | 'event' | 'drawing';
@@ -114,6 +188,7 @@ interface DragState {
   item: TimelineItem;
   mode: DragMode;
   x: number;
+  y: number;
   start: number;
   end: number;
   pointerId: number;
@@ -131,6 +206,11 @@ export function formatRulerTime(ms: number, stepMs = 1000): string {
   const totalSeconds = Math.floor(value / 1000);
   const label = `${String(Math.floor(totalSeconds / 60)).padStart(2, '0')}:${String(totalSeconds % 60).padStart(2, '0')}`;
   return stepMs < 1000 ? `${label},${String(Math.floor((value % 1000) / 10)).padStart(2, '0')}` : label;
+}
+
+/** Captura el puntero si se puede (un puntero que ya no está activo no corta el arrastre: lo siguen los listeners). */
+function capturePointer(element: Element | null, pointerId: number): void {
+  try { element?.setPointerCapture?.(pointerId); } catch { /* puntero no activo */ }
 }
 
 /** Píxeles que hay que mover antes de que un clic se vuelva arrastre. */
@@ -151,20 +231,28 @@ const WheelZoomStep = 0.1;
       <!-- Como Metrica: una pestaña por línea de tiempo, cada una con su menú ≡. -->
       <div class="tabs" role="tablist" aria-label="Líneas de tiempo">
         @if (showTrackTabs()) {
-          <button type="button" role="tab" class="tab" [attr.aria-selected]="track() === 'drawing'" (click)="setTrack('drawing')">Línea de Tiempo de Medios{{ mediaTitle() ? ': ' + mediaTitle() : '' }}</button>
-          <button type="button" class="menu-button" (pointerdown)="$event.stopPropagation()" aria-label="Menú de la línea de tiempo de medios" (click)="toggleMenu('drawing')">≡</button>
-          <button type="button" role="tab" class="tab" [attr.aria-selected]="track() === 'event'" (click)="setTrack('event')">Secuencia de Codificación{{ codingTitle() ? ': ' + codingTitle() : '' }}</button>
+          <button type="button" role="tab" class="tab" [attr.aria-selected]="activeTab() === 'media'" (keydown)="onTabKey($event)" (click)="setTrack('drawing')">Anotaciones y Medios{{ mediaTitle() ? ': ' + mediaTitle() : '' }}</button>
+          <button type="button" class="menu-button" (pointerdown)="$event.stopPropagation()" aria-label="Menú de anotaciones y medios" (click)="toggleMenu('drawing')">≡</button>
+          <button type="button" role="tab" class="tab" [attr.aria-selected]="activeTab() === 'coding'" (keydown)="onTabKey($event)" (click)="setTrack('event')">Secuencia de Codificación{{ codingTitle() ? ': ' + codingTitle() : '' }}</button>
           <button type="button" class="menu-button" (pointerdown)="$event.stopPropagation()" aria-label="Menú de la secuencia de codificación" (click)="toggleMenu('event')">≡</button>
+          @for (tab of workspaceTabs(); track tab.id) {
+            <button type="button" role="tab" class="tab" [attr.aria-selected]="activeTab() === tab.id" [style.color]="tab.error ? '#ff7b72' : null" (keydown)="onTabKey($event)"
+              (click)="workspaceTab.emit(tab.id)">{{ tab.label }}@if (tab.badge) { · {{ tab.badge }}}</button>
+          }
         } @else {
           <span class="tab" aria-selected="true">{{ eventLabel() }}</span>
           <button type="button" class="menu-button" (pointerdown)="$event.stopPropagation()" aria-label="Menú de la línea de tiempo" (click)="toggleMenu('all')">≡</button>
         }
         @if (menuOpen()) {
           <div class="view-menu" role="menu" (pointerdown)="$event.stopPropagation()">
-            <button type="button" role="menuitem" (click)="zoomIn(); menuOpen.set(null)">Acercar <kbd>Ctrl++</kbd></button>
-            <button type="button" role="menuitem" (click)="zoomOut(); menuOpen.set(null)">Alejar <kbd>Ctrl+−</kbd></button>
-            <button type="button" role="menuitem" (click)="zoomToFit(); menuOpen.set(null)">Ver todo el video</button>
-            <button type="button" role="menuitem" (click)="zoomReset(); menuOpen.set(null)">Zoom normal <kbd>Ctrl+0</kbd></button>
+            <button type="button" role="menuitem" (click)="zoomIn(); menuOpen.set(null)">Acercar <kbd>+</kbd></button>
+            <button type="button" role="menuitem" (click)="zoomOut(); menuOpen.set(null)">Alejar <kbd>−</kbd></button>
+            <button type="button" role="menuitem" (click)="zoomReset(); menuOpen.set(null)">Zoom 100% (todo el video) <kbd>Mayús+0</kbd></button>
+            <button type="button" role="menuitem" (click)="zoomToFit(); menuOpen.set(null)">Ajustar zoom al tramo <kbd>Mayús+1</kbd></button>
+            @for (item of tabMenus()[menuOpen()!] ?? []; track item.id) {
+              @if (item.id === 'sep') { <hr> }
+              @else { <button type="button" role="menuitem" [disabled]="item.disabled" (click)="tabMenuAction.emit(item.id); menuOpen.set(null)">{{ item.checked ? '✓ ' : '' }}{{ item.label }}@if (item.shortcut) { <kbd>{{ item.shortcut }}</kbd> }</button> }
+            }
             <p class="menu-hint">Ctrl+rueda: zoom · Shift+rueda: desplazar · Shift+clic: sumar a la selección · clic derecho: acciones</p>
           </div>
         }
@@ -174,12 +262,12 @@ const WheelZoomStep = 0.1;
           @for (strip of strips(); track strip.id) {
             <button type="button" class="strip-button" [class.off]="strip.disabled" [attr.title]="strip.hint ?? strip.label"
               [attr.aria-label]="'Menú de ' + strip.label" (click)="openStrip($event, strip)">
-              <span class="dot" [style.background]="strip.color"></span>{{ strip.label }} <span class="lines" aria-hidden="true">≡</span></button>
+              <span class="dot" [style.background]="strip.color"></span>{{ strip.label }}@if (strip.progress != null) { <span style="color: #ffd84d; font-variant-numeric: tabular-nums">{{ (strip.progress * 100).toFixed(0) }} %</span>} <span class="lines" aria-hidden="true">≡</span></button>
           }
         </div>
       }
       <div class="frame">
-      <div #viewport class="viewport" (scroll)="onScroll()" (wheel)="onWheel($event)">
+      <div #viewport class="viewport" (scroll)="onScroll()" (wheel)="onWheel($event)" (pointermove)="trackPointer($event)" (pointerleave)="pointerX = null">
         <div #content class="content" [style.width.px]="contentWidth()" [style.height.px]="contentHeight()"
           (pointerdown)="onBackgroundPointer($event)" (pointermove)="moveRulerPointer($event)"
           (pointerup)="endRulerPointer($event)" (pointercancel)="endRulerPointer($event)">
@@ -212,32 +300,86 @@ const WheelZoomStep = 0.1;
                 (pointercancel)="cancelFocusDrag($event)" (keydown.arrowleft)="nudgeFocus($event, 'end', -1)"
                 (keydown.arrowright)="nudgeFocus($event, 'end', 1)"></span>
             }
+            @if (gutter()) {
+              <!-- Botones de la columna de códigos, como los de Metrica: pad, filtro, códigos vacíos y elemento nuevo. -->
+              <div class="lane-tools" [style.left.px]="scrollLeftPx()" [style.width.px]="gutter()" (pointerdown)="$event.stopPropagation()">
+                @if (laneTools(); as tools) {
+                  <span class="mode" role="group" aria-label="Modo del pad">
+                    <button type="button" class="tool record" [class.on]="tools.recording" [attr.aria-pressed]="tools.recording"
+                      title="Grabar: los botones y atajos del pad crean eventos" (click)="tool($event, 'record')">●</button>
+                    <button type="button" class="tool" [class.on]="!tools.recording" [attr.aria-pressed]="!tools.recording"
+                      title="Editar: mover y configurar los botones del pad" (click)="tool($event, 'edit')">✎</button>
+                  </span>
+                  <button type="button" class="tool" [class.on]="tools.pad" [attr.aria-pressed]="tools.pad"
+                    [attr.title]="tools.pad ? 'Ocultar pad de codificación' : 'Mostrar pad de codificación'" (click)="tool($event, 'pad')">▦</button>
+                  <button type="button" class="tool" [class.on]="tools.filter" [attr.aria-pressed]="tools.filter"
+                    [attr.title]="tools.filter ? 'Desactivar filtro' : 'Activar filtro'" (click)="tool($event, 'filter')">⏷</button>
+                  <button type="button" class="tool" [class.on]="tools.hideEmpty" [attr.aria-pressed]="tools.hideEmpty"
+                    [attr.title]="(tools.hideEmpty ? 'Mostrar códigos vacíos' : 'Ocultar códigos vacíos') + ' (' + emptyShortcut + ')'" (click)="tool($event, 'empty')">{{ tools.hideEmpty ? '◌' : '◉' }}</button>
+                  <button type="button" class="tool" title="Nuevo elemento" (click)="tool($event, 'add')">＋</button>
+                }
+              </div>
+            }
           </div>
           @for (strip of activeStrips(); track strip.id; let i = $index) {
-            <div class="strip-bar" [style.top.px]="32 + i * 4" [style.left.px]="x(start())" [style.width.px]="x(end()) - x(start())"
-              [style.background]="strip.color" [attr.title]="strip.label" aria-hidden="true"></div>
+            <div class="strip-bar" [style.top.px]="32 + i * 4" [style.left.px]="x(start())" [style.width.px]="(x(end()) - x(start())) * (strip.progress ?? 1)"
+              [style.background]="strip.color" [style.opacity]="strip.progress != null ? 0.6 : null" [attr.title]="strip.label" aria-hidden="true"></div>
           }
-          <div class="playhead" [style.left.px]="x(time())" role="slider" aria-label="Aguja de reproducción"
-            [attr.aria-valuenow]="time()" (pointerdown)="beginNeedle($event)" (pointermove)="moveRulerPointer($event)"
+          @if (recordingStart() !== null) {
+            <!-- Como Metrica: el tramo que se está grabando, en rojo, desde donde se pulsó R hasta la aguja. -->
+            <div class="recording-overlay" aria-hidden="true" [style.left.px]="x(recordingLeft())" [style.width.px]="recordingWidth()"></div>
+          }
+          <div class="playhead" [class.recording]="recordingStart() !== null" [style.left.px]="x(time())" role="slider" tabindex="0"
+            [style.visibility]="gutter() && x(time()) < scrollLeftPx() + gutter() - 1 ? 'hidden' : null" aria-label="Aguja de reproducción"
+            [attr.aria-valuemin]="start()" [attr.aria-valuemax]="end()" [attr.aria-valuenow]="time()" (keydown.arrowleft)="nudgePlayhead($event, -1)" (keydown.arrowright)="nudgePlayhead($event, 1)" (pointerdown)="beginNeedle($event)" (pointermove)="moveRulerPointer($event)"
             (pointerup)="endRulerPointer($event)" (pointercancel)="endRulerPointer($event)"><span class="needle-cap" aria-hidden="true"></span></div>
+          @if (!showMedia() && gutter() && codingActive()) {
+            <!-- Como Metrica: la secuencia de codificación sin video ofrece enlazarlo. -->
+            <div class="media-lane" [style.top.px]="32 + activeStrips().length * 4">
+              <button type="button" class="media-missing" [style.left.px]="scrollLeftPx() + gutter()" (pointerdown)="$event.stopPropagation()"
+                (click)="tool($event, 'link-video')">＋ Añadir video a la secuencia</button>
+            </div>
+          }
           @if (showMedia()) {
-            <!-- Como Metrica: sólo la barra azul con el nombre del video (sin miniaturas ni onda). -->
+            <!-- El carril identifica el video asociado sin generar previsualizaciones pesadas. -->
             <div class="media-lane" [style.top.px]="32 + activeStrips().length * 4">
               <div class="media-bar" [style.left.px]="x(start())" [style.width.px]="x(end()) - x(start())">
                 <span class="media-label" [style.left.px]="scrollLeftPx()">{{ mediaLabel() || 'Video' }}</span>
               </div>
             </div>
           }
+          @if (gutter()) {
+            <!-- Columna fija de códigos (como Metrica): clic en el vacío deselecciona los códigos. -->
+            <div class="lane-column" [style.left.px]="scrollLeftPx()" [style.width.px]="gutter()" [style.height.px]="contentHeight()"
+              (pointerdown)="$event.stopPropagation(); clearSelection.emit()"></div>
+          }
           @for (row of visibleRows(); track row.key) {
             @if (!row.heading) {
-            <div class="lane" [style.top.px]="32 + mediaHeight() + row.index * 32" [class.drawing]="row.items[0].kind === 'drawing'" [class.pause]="row.items[0].kind === 'pause'"
-              [style.--depth]="row.depth" [class.nested]="row.depth > 0">
+            <div class="lane" [style.top.px]="32 + mediaHeight() + row.index * 32" [class.drawing]="row.items[0]?.kind === 'drawing'" [class.pause]="row.items[0]?.kind === 'pause'"
+              [style.--depth]="row.depth" [class.nested]="row.depth > 0" (contextmenu)="onContextMenu($event, null, row.lane?.id)">
+              @if (row.lane; as lane) {
+                <button type="button" class="lane-label" [class.selected]="lane.selected" [style.left.px]="scrollLeftPx()" [style.width.px]="gutter()"
+                  [style.--lane-color]="lane.color" [style.color]="lane.textColor ?? '#fff'"
+                  [class.dragging]="laneDrag()?.lane?.id === lane.id && laneDrag()?.started"
+                  [attr.title]="lane.hint ?? ('Código ' + lane.label)" (pointerdown)="beginLaneDrag($event, lane)"
+                  (pointermove)="moveLaneDrag($event)" (pointerup)="endLaneDrag($event)" (pointercancel)="laneDrag.set(null)"
+                  (pointerenter)="hint.emit(lane.hint ?? null)" (pointerleave)="hint.emit(null)"
+                  (click)="onLaneClick($event, lane)"
+                  (contextmenu)="onLaneMenu($event, lane)"><span class="lane-number">{{ lane.number ?? '' }}</span><span class="lane-name">{{ lane.label }}</span>@if (lane.shortcut) {<span class="lane-shortcut" [attr.title]="'Atajo: ' + lane.shortcut">{{ lane.shortcut }}</span>}<span class="lane-count">{{ lane.count ?? 0 }}</span></button>
+              }
               @for (item of row.items; track item.id) {
-              <div class="bar" [class.selected]="item.selected" [class.locked]="item.locked"
+              <div class="bar" [class.selected]="item.selected" [class.locked]="item.locked" [class.dimmed]="item.dimmed" tabindex="0" role="button"
+                [class.event]="item.kind === 'event'" [class.playing]="item.playing"
                 [style.left.px]="x(displayInterval(item).start)" [style.width.px]="barWidth(item)"
-                [style.--bar-color]="item.color" [attr.title]="item.label + ' · ' + format(item.start) + '–' + format(item.end)"
+                [style.--bar-color]="item.color"
+                [style.color]="item.textColor ?? null" [attr.aria-label]="item.label + ', ' + format(item.start) + ' a ' + format(item.end)" [attr.aria-pressed]="!!item.selected" [attr.title]="item.hint ?? (item.label + ' · ' + format(item.start) + '–' + format(item.end))"
+                (pointerenter)="hint.emit(item.hint ?? item.label)" (pointerleave)="hint.emit(null)"
+                (keydown.enter)="activateItem(item)" (keydown.space)="$event.preventDefault(); choose.emit(item)"
+                (keydown.arrowleft)="nudgeItem($event, item, -1)" (keydown.arrowright)="nudgeItem($event, item, 1)"
                 (pointerdown)="beginDrag($event, item, 'move')" (pointermove)="drag($event)" (pointerup)="endDrag($event)" (pointercancel)="cancelDrag($event)"
                 (dblclick)="seekItem($event, item)" (contextmenu)="onContextMenu($event, item)">
+                <span aria-hidden="true" style="position:absolute;inset:0 auto 0 0;background:#ffffff45;pointer-events:none" [style.width.%]="transitionPercent(item, 'in')"></span>
+                <span aria-hidden="true" style="position:absolute;inset:0 0 0 auto;background:#00000045;pointer-events:none" [style.width.%]="transitionPercent(item, 'out')"></span>
                 <span class="handle" role="button" tabindex="0" [attr.aria-label]="'Editar inicio de ' + item.label"
                   (pointerdown)="beginDrag($event, item, 'start')" (keydown.arrowleft)="nudge($event, item, 'start', -1)" (keydown.arrowright)="nudge($event, item, 'start', 1)"></span>
                 @if (item.hasChildren) {
@@ -245,8 +387,11 @@ const WheelZoomStep = 0.1;
                     [attr.aria-expanded]="!!item.expanded" (pointerdown)="$event.stopPropagation()" (dblclick)="$event.stopPropagation()"
                     (click)="toggleExpand.emit(item)">{{ item.expanded ? '▾' : '▸' }}</button>
                 }
+                @for (state of item.states ?? []; track state.id) {
+                  <span [attr.title]="state.label" [attr.aria-label]="state.label" style="flex:none;padding:0 2px;font-size:10px;font-weight:700;line-height:16px">{{ state.text }}</span>
+                }
                 <span class="bar-label">{{ item.label }}</span>
-                <span class="handle" role="button" tabindex="0" [attr.aria-label]="'Editar fin de ' + item.label"
+                <span class="handle end" role="button" tabindex="0" [attr.aria-label]="'Editar fin de ' + item.label"
                   (pointerdown)="beginDrag($event, item, 'end')" (keydown.arrowleft)="nudge($event, item, 'end', -1)" (keydown.arrowright)="nudge($event, item, 'end', 1)"></span>
               </div>
               }
@@ -254,6 +399,16 @@ const WheelZoomStep = 0.1;
             } @else {
               <div class="group-heading" [style.top.px]="32 + mediaHeight() + row.index * 32">{{ row.heading === 'event' ? eventLabel() : row.heading === 'pause' ? 'Pausas' : 'Dibujos' }}</div>
             }
+          }
+          @if (laneDrop(); as drop) {
+            <!-- Dónde quedará el código que se arrastra. -->
+            <div class="lane-drop" [style.left.px]="scrollLeftPx()" [style.width.px]="gutter()" [style.top.px]="32 + mediaHeight() + drop.index * 32 - 1"></div>
+          }
+          @if (gutter() && codingActive() && !lanes().length) {
+            <div class="lane-empty" [style.left.px]="scrollLeftPx()" [style.width.px]="gutter()" [style.top.px]="32 + mediaHeight()">
+              <span>La secuencia no tiene códigos</span>
+              <button type="button" (pointerdown)="$event.stopPropagation()" (click)="tool($event, 'add')">＋ Código nuevo</button>
+            </div>
           }
         </div>
       </div>
@@ -266,7 +421,13 @@ const WheelZoomStep = 0.1;
         </div>
       </div>
       </div>
-      @if (!filteredItems().length) { <p class="empty">No hay elementos en estos carriles.</p> }
+      @if (showTrackTabs() && track() === 'event' && !codingActive()) {
+        <!-- Como Metrica: sin secuencia de codificación abierta, ofrece crear una. -->
+        <div class="empty no-sequence">
+          <span>No hay una secuencia de codificación abierta.</span>
+          <button type="button" (click)="tool($event, 'new-sequence')">Nueva secuencia de codificación…</button>
+        </div>
+      } @else if (!filteredItems().length && !gutter()) { <p class="empty">No hay elementos en estos carriles.</p> }
     </section>
   `,
   styles: `
@@ -277,13 +438,14 @@ const WheelZoomStep = 0.1;
     .tabs { position: relative; display: flex; align-items: center; gap: .1rem; flex-wrap: wrap; }
     .tab { background: transparent; border: 0; color: var(--tl-muted); font: inherit; font-size: .9rem; padding: .2rem .35rem; cursor: pointer; }
     .tab[aria-selected="true"] { color: var(--tl-accent); text-decoration: underline; }
-    .menu-button { background: transparent; border: 0; color: var(--tl-text); font-size: 1.05rem; padding: 0 .55rem 0 .1rem; cursor: pointer; }
-    .view-menu { position: absolute; top: 100%; left: 0; z-index: 20; display: flex; flex-direction: column; min-width: 15rem; padding: .3rem;
+    .menu-button { background: transparent; border: 0; color: var(--tl-text); font-size: 1.05rem; padding: 0 .5rem; cursor: pointer; }
+    .view-menu { position: absolute; top: 100%; left: 0; z-index: 20; display: grid; min-width: 15rem; padding: .3rem;
       background: #1a2440; border: 1px solid var(--tl-line); border-radius: .3rem; box-shadow: 0 6px 18px #0008; }
-    .view-menu button { display: flex; justify-content: space-between; gap: 1rem; background: transparent; border: 0; color: var(--tl-text); text-align: left; padding: .3rem .45rem; cursor: pointer; font: inherit; }
+    .view-menu button { display: flex; justify-content: space-between; gap: 1rem; background: transparent; border: 0; color: var(--tl-text); padding: .3rem .45rem; cursor: pointer; font: inherit; }
     .view-menu button:hover { background: #26345a; }
+    .view-menu hr { border: 0; border-top:1px solid #26345a}
     .view-menu kbd { color: var(--tl-muted); font: inherit; font-size: .8rem; }
-    .menu-hint { margin: .3rem .45rem .1rem; font-size: .75rem; color: var(--tl-muted); }
+    .menu-hint { margin: .3rem .45rem; font-size: .75rem; color: var(--tl-muted) }
     .strips { display: flex; gap: .9rem; flex-wrap: wrap; padding: .2rem .4rem .3rem; }
     .strip-button { display: inline-flex; align-items: center; gap: .35rem; background: transparent; border: 0; color: var(--tl-text); font: inherit; font-size: .9rem; cursor: pointer; }
     .strip-button.off { color: var(--tl-muted); }
@@ -294,10 +456,13 @@ const WheelZoomStep = 0.1;
     .viewport { position: relative; overflow: auto; max-height: 20rem; scrollbar-width: none; }
     .viewport::-webkit-scrollbar { display: none; }
     .content { position: relative; min-width: 100%; }
-    .ruler { position: sticky; top: 0; height: 2rem; background: var(--tl-bg); border-bottom: 1px solid var(--tl-line); cursor: crosshair; user-select: none; z-index: 4; }
-    .tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid #3a4a66; padding: .45rem 0 0 .25rem; font-size: .8rem; color: var(--tl-muted); white-space: nowrap; }
-    .minor { position: absolute; top: 0; bottom: 0; border-left: 1px solid #253350; }
-    .focus-band { position: absolute; top: 0; bottom: 0; background: #22d3ee14; pointer-events: none; }
+    /* La regla queda encima de la columna de códigos (que se desplaza por debajo al bajar). */
+    .ruler { position: sticky; top: 0; height: 2rem; background: var(--tl-bg); border-bottom: 1px solid var(--tl-line); cursor: crosshair; user-select: none; z-index: 9; }
+    /* Piezas que ocupan todo el alto de su fila (una sola regla: el CSS de la línea de tiempo roza el límite de 8 kB). */
+    .tick, .minor, .focus-band, .recording-overlay, .playhead, .playhead::before, .handle { position: absolute; top: 0; bottom: 0; }
+    .tick { border-left: 1px solid #3a4a66; padding: .45rem 0 0 .25rem; font-size: .8rem; color: var(--tl-muted); white-space: nowrap; }
+    .minor { border-left: 1px solid #253350; }
+    .focus-band { background: #22d3ee14; pointer-events: none; }
     .focus-grip { position: absolute; top: 0; height: 5px; background: #22d3ee88; cursor: grab; touch-action: none; z-index: 5; }
     .focus-grip:active { cursor: grabbing; }
     /* Marcadores del tramo: ▶ al inicio y ◀ al final, celestes. */
@@ -305,9 +470,11 @@ const WheelZoomStep = 0.1;
       clip-path: polygon(0 0, 100% 50%, 0 100%); }
     .focus-handle.end { transform: translateX(-100%); clip-path: polygon(100% 0, 0 50%, 100% 100%); }
     .focus-handle:focus-visible { outline: 2px solid #fff; }
-    .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--tl-needle); z-index: 5; cursor: ew-resize; touch-action: none; }
+    .recording-overlay { background: #ff2d2d33; border-left: 2px solid #ff2d2d; z-index: 4; pointer-events: none; }
+    .playhead.recording { background: #ff2d2d; }
+    .playhead { width: 2px; margin-left: -1px; background: var(--tl-needle); z-index: 10; cursor: ew-resize; touch-action: none; }
     /* Zona más ancha para agarrar la aguja sin tener que apuntar al píxel. */
-    .playhead::before { content: ''; position: absolute; top: 0; bottom: 0; left: -5px; right: -5px; }
+    .playhead::before { content: ''; left: -5px; right: -5px; }
     /* Agarradera arriba (en la regla) y círculo abajo, como la aguja de Metrica. */
     .needle-cap { position: absolute; top: 0; left: -6px; width: 14px; height: 16px; background: #dfe7f5; border: 1px solid #6b7a94;
       clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); }
@@ -317,6 +484,15 @@ const WheelZoomStep = 0.1;
     .media-lane { position: absolute; left: 0; right: 0; height: 22px; overflow: hidden; background: var(--tl-lane); }
     .media-bar { position: absolute; top: 0; height: 20px; background: #2f4f8f; z-index: 1; }
     .media-label { position: absolute; top: 1px; padding: 0 .5rem; font-size: .9rem; color: #fff; white-space: nowrap; pointer-events: none; }
+    /* Columna de códigos: tapa la parte del tiempo que pasa por detrás al desplazar. */
+    .lane-column { position: absolute; top: 0; z-index: 7; background: var(--tl-panel); border-right: 1px solid var(--tl-line); }
+    .lane-label { position: absolute; top: 2px; z-index: 8; height: calc(2rem - 5px); padding: 0; display: flex; align-items: stretch; box-sizing: border-box;
+      font: inherit; font-size: .8rem; background: var(--lane-color, #2e4580); border: 1px solid #0d1424; border-radius: 2px; cursor: pointer; text-align: left; }
+    .lane-label.selected { border-color: #fff; box-shadow: inset 0 0 0 1px #fff; }
+    .lane-number, .lane-count { flex: 0 0 2.4rem; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .lane-number { border-right: 1px solid #0d142466; }
+    .lane-count { border-left: 1px solid #0d142466; }
+    .lane-name { flex: 1; min-width: 0; padding: 0 .45rem; align-self: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     .lane { position: absolute; left: 0; right: 0; height: 2rem; border-top: 1px solid #172238; }
     .lane.pause { background: #2a1f12; }
     /* Hijos de un grupo: una franja a la izquierda por nivel (no corre las barras en el tiempo). */
@@ -324,12 +500,35 @@ const WheelZoomStep = 0.1;
     .expand { flex: 0 0 auto; border: 0; background: transparent; color: inherit; padding: 0 .2rem; font-size: .8rem; cursor: pointer; }
     .group-heading { position: absolute; left: 0; right: 0; height: 2rem; padding: .35rem .5rem; box-sizing: border-box; background: var(--tl-panel);
       color: var(--tl-muted); font-size: .8rem; font-weight: 700; border-top: 1px solid var(--tl-line); }
-    .bar { position: absolute; top: .25rem; height: 1.5rem; min-width: 4px; border-radius: .25rem; color: #fff;
+    .bar { position: absolute; top: .25rem; height: 1.5rem; min-width: 4px; border-radius: .25rem; color: #fff; box-sizing: border-box; padding: 0 7px;
       background: var(--bar-color); display: flex; align-items: center; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
     .bar.selected { outline: 2px solid var(--tl-accent); }
+    .bar.dimmed { opacity: .35; filter: grayscale(.8); }
+    /* Como Metrica en codificación: el evento elegido con borde blanco y el que se reproduce, celeste. */
+    .bar.event.selected { outline-color: #fff; }
+    .bar.playing { outline: 2px solid var(--tl-accent); box-shadow: 0 0 6px var(--tl-accent); z-index: 1; }
+    .lane-tools { position: absolute; top: 0; bottom: 0; z-index: 7; display: flex; align-items: center; justify-content: flex-end; gap: .25rem; padding: 0 .35rem;
+      box-sizing: border-box; background: var(--tl-panel); border-right: 1px solid var(--tl-line); }
+    .tool { width: 1.6rem; height: 1.3rem; padding: 0; border: 1px solid var(--tl-line); border-radius: 4px; background: #121b2e; color: var(--tl-text); font-size: .8rem; cursor: pointer; }
+    .tool.on { background: #2f6f86; border-color: var(--tl-accent); }
+    .mode { display: inline-flex; margin-right: auto; }
+    .mode .tool { border-radius: 4px 0 0 4px; }
+    .mode .tool + .tool { border-radius: 0 4px 4px 0; border-left: 0; }
+    .tool.record.on { background: #8a1c1c; border-color: #ff4d4d; color: #ffd0d0; }
+    .lane-shortcut { flex: none; align-self: center; padding: 0 .3rem; font-size: .7rem; font-weight: 700; text-transform: uppercase; }
+    .lane-label.dragging { opacity: .6; cursor: grabbing; }
+    .lane-drop { position: absolute; height: 3px; z-index: 9; background: var(--tl-accent); pointer-events: none; }
+    .lane-empty { position: absolute; z-index: 8; display: flex; flex-direction: column; gap: .3rem; padding: .5rem; box-sizing: border-box; font-size: .8rem; color: var(--tl-muted); }
+    .lane-empty button, .no-sequence button, .media-missing { align-self: flex-start; border: 1px solid var(--tl-accent); border-radius: 4px; background: none; color: var(--tl-accent); font: inherit; font-size: .8rem; padding: .15rem .5rem; cursor: pointer; }
+    .media-missing { position: absolute; top: 1px; z-index: 2; padding: 0 .5rem; height: 19px; }
+    .no-sequence { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
     .bar.locked { opacity: .6; cursor: default; }
     .bar-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; }
-    .handle { flex: 0 0 7px; align-self: stretch; cursor: ew-resize; background: #ffffff33; }
+    /* Las asas van pegadas a cada borde y por encima del contenido: en una barra corta
+       (una visualización de 1 s) el botón y las marcas ya no empujan el asa del final
+       fuera de la barra, donde quedaba recortada y no se podía alargar. */
+    .handle { left: 0; width: 7px; z-index: 2; cursor: ew-resize; background: #ffffff33; }
+    .handle.end { left: auto; right: 0; }
     .handle:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
     .zoombar { position: relative; height: 14px; border-top: 1px solid var(--tl-line); background: var(--tl-bg); user-select: none; }
     .zoom-thumb { position: absolute; top: 3px; height: 8px; min-width: 16px; background: #2f4f8f; border-radius: 4px; cursor: grab; touch-action: none; }
@@ -350,12 +549,28 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   readonly mediaTitle = input('');
   readonly codingTitle = input('');
   readonly showTrackTabs = input(true);
+  /** Espacio activo de la cabecera: media, coding, live o export. */
+  readonly activeTab = input('media');
+  readonly workspaceTabs = input<readonly TimelineWorkspaceTab[]>([]);
+  readonly workspaceTab = output<string>();
+  /** Opciones extra del ≡ de cada pestaña (clips, pausa, cerrar…), después del zoom. */
+  readonly tabMenus = input<Partial<Record<TimelineTrack, readonly TabMenuItem[]>>>({});
+  readonly tabMenuAction = output<string>();
+  /** Con la aguja en vivo, la vista la sigue (como «Seguir Borde en Vivo» de la referencia). */
+  readonly followLive = input(true);
+  /** Zoom al grabar: ventana (ms) que se muestra mientras se graba; 0 = sin zoom automático. */
+  readonly zoomWindowMs = input(0);
+  private lastZoomWindow = 0;
   readonly showMedia = input(false);
   readonly focusStart = input<number | null>(null);
   readonly focusEnd = input<number | null>(null);
   readonly focusMax = input<number | null>(null);
   /** Reproduciendo: la vista sigue a la aguja. */
   readonly playing = input(false);
+  /** Inicio (ms) del clip que se está grabando; `null` si no se graba. */
+  readonly recordingStart = input<number | null>(null);
+  protected readonly recordingLeft = computed(() => Math.min(this.recordingStart() ?? 0, this.time()));
+  protected readonly recordingWidth = computed(() => Math.abs(this.time() - (this.recordingStart() ?? this.time())) / 1000 * this.zoom());
   readonly seek = output<number>();
   readonly focusEdit = output<{ start: number; end: number }>();
   readonly edit = output<TimelineIntervalEdit>();
@@ -375,12 +590,37 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   readonly stripMenu = output<{ strip: TimelineStrip; x: number; y: number }>();
   /** ▸/▾ de un grupo. */
   readonly toggleExpand = output<TimelineItem>();
+  /** Códigos de la secuencia, en orden: cada uno es una fila (aunque no tenga eventos). */
+  readonly lanes = input<readonly TimelineLane[]>([]);
+  readonly laneChoose = output<TimelineLaneEvent>();
+  readonly laneMenu = output<TimelineLaneMenuEvent>();
   /** Nombre que se muestra sobre las miniaturas del video. */
   readonly mediaLabel = input('');
+  /** Cambiarlo cancela cualquier vista previa del contexto anterior. */
+  readonly contextKey = input('');
   /** Mientras se arrastra: el tiempo que conviene mostrar en el video (sin guardar nada). */
   readonly scrub = output<number>();
   readonly viewChange = output<TimelineView>();
+  /** Hay una secuencia de codificación abierta (en su pestaña se ve la columna de códigos aunque no tenga ninguno). */
+  readonly codingActive = input(false);
+  /** Estado de los botones de la columna de códigos (`null`: sin botones). */
+  readonly laneTools = input<TimelineLaneTools | null>(null);
+  readonly laneTool = output<TimelineLaneToolEvent>();
+  /** Código arrastrado a otra posición. */
+  readonly laneMove = output<TimelineLaneMoveEvent>();
+  protected readonly emptyShortcut = timelineShortcutLabel('toggleEmptyCodes');
+  /** Doble clic (o Ctrl+clic) en una barra. */
+  readonly activate = output<TimelineItem>();
+  /** Pestaña elegida (medios o codificación). */
+  readonly trackChange = output<TimelineTrack>();
+  /** Texto para la barra de estado (`null`: quitarlo). */
+  readonly hint = output<string | null>();
   readonly zoom = signal(DefaultZoom);
+  protected transitionPercent(item: TimelineItem, edge: 'in' | 'out'): number {
+    const duration = Math.max(1, item.end - item.start);
+    const transition = edge === 'in' ? item.transitionIn ?? 0 : item.transitionOut ?? 0;
+    return Math.max(0, Math.min(100, transition / duration * 100));
+  }
   /** Con el ratón encima, los atajos de zoom son de la línea de tiempo. */
   protected hovered = false;
   readonly track = signal<TimelineTrack>('drawing');
@@ -389,6 +629,17 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   private zoombarDrag: { mode: 'move' | 'start' | 'end'; x: number; left: number; right: number; width: number; pointerId: number } | null = null;
   private readonly viewport = viewChild<ElementRef<HTMLDivElement>>('viewport');
   private readonly dragState = signal<DragState | null>(null);
+  /** Eventos que se arrastran a la fila de otro código (vista previa). */
+  private readonly laneOverride = signal<{ ids: ReadonlySet<string>; laneId: string } | null>(null);
+  /** Código que se arrastra para cambiar su lugar. */
+  protected readonly laneDrag = signal<{ lane: TimelineLane; y: number; pointerId: number; started: boolean; index: number } | null>(null);
+  /** Si al soltar un código hubo arrastre (para no tomarlo como clic). */
+  private laneDragged = false;
+  /** Línea que marca dónde quedará el código arrastrado. */
+  protected readonly laneDrop = computed(() => {
+    const drag = this.laneDrag();
+    return drag?.started ? { index: this.laneRowIndex(drag.index) } : null;
+  });
   private readonly preview = signal<ReadonlyMap<string, { start: number; end: number }> | null>(null);
   private readonly content = viewChild<ElementRef<HTMLDivElement>>('content');
   private lastScrub: number | null = null;
@@ -403,14 +654,20 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   protected readonly format = (ms: number) => formatSequenceTime(ms, 2);
   /** Duración de un cuadro: los tiempos que se arrastran caen siempre en un cuadro. */
   protected readonly frameMs = computed(() => 1000 / Math.max(1, this.fps()));
-  protected readonly contentWidth = computed(() => Math.max(900, Math.ceil((this.end() - this.start()) / 1000 * this.zoom()) + 80));
+  /** Con códigos y en su pestaña: una fila por código y su columna fija. */
+  protected readonly showLanes = computed(() => (this.lanes().length > 0 || this.codingActive()) && (!this.showTrackTabs() || this.track() === 'event'));
+  /** Ancho de la columna de códigos (0 si no se muestra): el tiempo empieza a su derecha. */
+  protected readonly gutter = computed(() => (this.showLanes() ? LaneColumnWidth : 0));
+  protected readonly contentWidth = computed(() => Math.max(900, Math.ceil((this.end() - this.start()) / 1000 * this.zoom()) + 80 + this.gutter()));
   protected readonly zoomLabel = computed(() => { const z = this.zoom(); return z >= 10 ? Math.round(z) : Math.round(z * 10) / 10; });
   /** Zoom que muestra todo el rango en el ancho visible (para videos largos baja de 1 px/s). */
-  private readonly fitZoom = computed(() => Math.max(0.01, (this.viewportWidth() - 80) / Math.max(1, (this.end() - this.start()) / 1000)));
+  private readonly fitZoom = computed(() => Math.max(0.01, (this.viewportWidth() - 80 - this.gutter()) / Math.max(1, (this.end() - this.start()) / 1000)));
   private readonly minZoom = computed(() => Math.min(2, this.fitZoom()));
-  protected readonly activeStrips = computed(() => this.strips().filter((strip) => strip.active && !strip.disabled));
+  /** Como Metrica: se puede acercar hasta ver 10 cuadros a lo ancho. */
+  private readonly maxZoom = computed(() => Math.max(MaxZoom, (this.viewportWidth() - this.gutter()) / (10 * this.frameMs() / 1000)));
+  protected readonly activeStrips = computed(() => this.strips().filter((strip) => (strip.active || strip.progress != null) && !strip.disabled));
   /** Las franjas activas ocupan 4 px cada una debajo de la regla. */
-  protected readonly mediaHeight = computed(() => (this.showMedia() ? 22 : 0) + this.activeStrips().length * 4);
+  protected readonly mediaHeight = computed(() => (this.showMedia() || (this.gutter() && this.codingActive()) ? 22 : 0) + this.activeStrips().length * 4);
   /** Medios: pausas y dibujos; codificación: los eventos. Sin pestañas (cámara), todo. */
   protected readonly filteredItems = computed(() => {
     const track = this.showTrackTabs() ? this.track() : 'all';
@@ -419,8 +676,20 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   protected readonly rows = computed(() => {
     const items = this.filteredItems();
     const rows: TimelineRow[] = [];
+    const lanes = this.lanes();
     for (const kind of ['pause', 'event', 'drawing'] as const) {
       const group = items.filter(item => item.kind === kind);
+      if (kind === 'event' && this.showLanes()) {
+        // Como Metrica: una sola fila por código; los eventos que se solapan se pisan (el último encima).
+        // Mientras se arrastra un evento a otra fila, se ve ya en esa fila.
+        const moved = this.laneOverride();
+        const laneOf = (item: TimelineItem) => (moved && moved.ids.has(item.id) ? moved.laneId : item.laneId);
+        for (const lane of lanes) {
+          const own = group.filter(item => laneOf(item) === lane.id).sort((a, b) => a.start - b.start || a.end - b.end);
+          rows.push({ key: `lane:${lane.id}`, items: own, depth: 0, lane });
+        }
+        continue;
+      }
       if (group.length) rows.push({ key: `group:${kind}`, heading: kind, items: [], depth: 0 }, ...packTimelineRows(group, kind));
     }
     return rows;
@@ -431,7 +700,14 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const offset = 32 + this.mediaHeight();
     const first = Math.max(0, Math.floor((this.scrollTop() - offset) / 32) - 2);
     const last = Math.min(rows.length, Math.ceil((this.scrollTop() + this.viewportHeight() - offset) / 32) + 2);
-    return rows.slice(first, last).map((row, offset) => ({ ...row, index: first + offset }));
+    const from = Math.max(this.start(), this.timeAtX(this.scrollLeft() - 120));
+    const to = Math.min(this.end(), this.timeAtX(this.scrollLeft() + this.viewportWidth() + 120));
+    return rows.slice(first, last).map((row, rowOffset) => ({
+      ...row,
+      index: first + rowOffset,
+      // Con miles de eventos, el DOM solo conserva el tramo horizontal visible y un margen.
+      items: row.items.filter((item) => this.displayInterval(item).end >= from && this.displayInterval(item).start <= to),
+    }));
   });
   protected readonly focusInterval = computed(() => this.focusPreview() ?? {
     start: this.focusStart() ?? this.start(), end: this.focusEnd() ?? this.end(),
@@ -442,9 +718,8 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   /** Marcas chicas entre etiquetas (como Metrica). */
   protected readonly minorTicks = computed(() => {
     const step = this.tickStep() / 2;
-    const px = this.zoom();
-    const visibleStart = this.start() + Math.max(0, this.scrollLeft() - 80) / px * 1000;
-    const visibleEnd = Math.min(this.end(), this.start() + (this.scrollLeft() + this.viewportWidth() + 80) / px * 1000);
+    const visibleStart = Math.max(this.start(), this.timeAtX(this.scrollLeft() - 80));
+    const visibleEnd = Math.min(this.end(), this.timeAtX(this.scrollLeft() + this.viewportWidth() + 80));
     const ticks: number[] = [];
     for (let time = Math.ceil(visibleStart / step) * step; time <= visibleEnd; time += step) if (time % this.tickStep() !== 0) ticks.push(time);
     return ticks;
@@ -454,29 +729,54 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     return formatRulerTime(ms, this.tickStep());
   }
   protected readonly ticks = computed(() => {
-    const px = this.zoom();
     const step = this.tickStep();
-    const visibleStart = this.start() + Math.max(0, this.scrollLeft() - 80) / px * 1000;
-    const visibleEnd = Math.min(this.end(), this.start() + (this.scrollLeft() + this.viewportWidth() + 80) / px * 1000);
+    const visibleStart = Math.max(this.start(), this.timeAtX(this.scrollLeft() - 80));
+    const visibleEnd = Math.min(this.end(), this.timeAtX(this.scrollLeft() + this.viewportWidth() + 80));
     const ticks: { time: number }[] = [];
     for (let time = Math.ceil(visibleStart / step) * step; time <= visibleEnd; time += step) ticks.push({ time });
     return ticks;
   });
 
   constructor() {
+    let previousContext: string | null = null;
+    effect(() => {
+      const context = this.contextKey();
+      if (previousContext !== null && context !== previousContext) untracked(() => this.cancelGestures());
+      previousContext = context;
+    });
     // Video y línea de tiempo van juntos: cada vez que el video llega a otro tiempo (reproduciendo,
     // con los botones o desde otro panel), si la aguja quedó fuera de la vista se pasa de página
     // (como Metrica). Mientras se arrastra en la línea de tiempo no se mueve la vista.
     effect(() => {
       const time = this.time();
-      untracked(() => this.followNeedle(time));
+      untracked(() => { if (this.followLive()) this.followNeedle(time); });
+    });
+    effect(() => {
+      const windowMs = this.zoomWindowMs();
+      const time = this.time();
+      untracked(() => {
+        // Solo al empezar una grabación (paso de 0 a ventana): después la vista sigue la aguja.
+        if (windowMs > 0 && this.lastZoomWindow === 0 && this.followLive()) this.zoomToWindow(windowMs, time);
+        this.lastZoomWindow = windowMs;
+      });
     });
   }
 
-  private readonly onKeydown = (event: KeyboardEvent) => this.zoomShortcut(event) || this.commandShortcut(event);
+  private readonly onKeydown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && this.hasGesture()) {
+      event.preventDefault();
+      this.cancelGestures();
+      return;
+    }
+    this.zoomShortcut(event) || this.commandShortcut(event);
+  };
+  private readonly onWindowBlur = () => this.cancelGestures();
+  private readonly onVisibility = () => { if (document.visibilityState === 'hidden') this.cancelGestures(); };
 
   ngAfterViewInit(): void {
     document.addEventListener('keydown', this.onKeydown);
+    window.addEventListener('blur', this.onWindowBlur);
+    document.addEventListener('visibilitychange', this.onVisibility);
     queueMicrotask(() => this.onScroll());
     const el = this.viewport()?.nativeElement;
     if (el && typeof ResizeObserver !== 'undefined') {
@@ -486,17 +786,35 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.stopDocumentDrag?.();
     this.resizeObserver?.disconnect();
     document.removeEventListener('keydown', this.onKeydown);
+    window.removeEventListener('blur', this.onWindowBlur);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.cancelGestures();
+  }
+
+  /** Al empezar a grabar, la vista muestra el tramo desde 15 s antes del inicio, como Metrica. */
+  private zoomToWindow(windowMs: number, time: number): void {
+    const el = this.viewport()?.nativeElement;
+    if (!el) return;
+    const width = (el.clientWidth || this.viewportWidth()) - this.gutter();
+    this.zoom.set(Math.max(this.minZoom(), Math.min(this.maxZoom(), width / (windowMs / 1000))));
+    el.scrollLeft = Math.max(0, this.x(Math.max(this.start(), time - 15_000)));
+    this.onScroll();
   }
 
   private followNeedle(time: number): void {
     const el = this.viewport()?.nativeElement;
     if (!el || this.dragState() || this.scrubbingPointer !== null || this.focusDrag) return;
+    // Se usa lo que ya guardan el scroll y el ResizeObserver: leer clientWidth/scrollLeft en cada
+    // cuadro obligaba al navegador a recalcular el diseño (10 % del CPU de JS al reproducir).
     const x = this.x(time);
-    const margin = Math.min(80, el.clientWidth * 0.1);
-    if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth - margin) {
-      el.scrollLeft = Math.max(0, x - margin);
+    const left = this.scrollLeft();
+    const width = this.viewportWidth();
+    const margin = Math.min(80, width * 0.1);
+    if (x < left + this.gutter() || x > left + width - margin) {
+      el.scrollLeft = Math.max(0, x - this.gutter() - margin);
       this.onScroll();
     }
   }
@@ -521,17 +839,52 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
 
   /** Las teclas son de la línea de tiempo con el ratón encima y sin escribir en un campo (ni con un menú o ventana abiertos). */
   private ownsKeys(event: KeyboardEvent): boolean {
-    if (!this.hovered || event.altKey || event.defaultPrevented) return false;
+    const focused = !!this.content()?.nativeElement.closest('.timeline')?.contains(document.activeElement);
+    if ((!this.hovered && !focused) || event.defaultPrevented) return false;
     const target = event.target;
     return !(target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]'));
   }
 
-  /** Ctrl + / Ctrl − / Ctrl 0 con el ratón sobre la línea de tiempo. */
+  protected onTabKey(event: KeyboardEvent): void {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const tabs = [...((event.currentTarget as HTMLElement).closest('[role="tablist"]')?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
+    const current = tabs.indexOf(event.currentTarget as HTMLElement);
+    if (current < 0 || !tabs.length) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[next].focus();
+    tabs[next].click();
+  }
+
+  private hasGesture(): boolean {
+    return !!this.dragState() || !!this.focusDrag || this.scrubbingPointer !== null || !!this.laneDrag() || !!this.zoombarDrag;
+  }
+
+  private cancelGestures(): void {
+    this.stopDocumentDrag?.();
+    this.dragState.set(null);
+    this.preview.set(null);
+    this.laneOverride.set(null);
+    this.focusDrag = null;
+    this.focusPreview.set(null);
+    this.scrubbingPointer = null;
+    this.laneDrag.set(null);
+    this.zoombarDrag = null;
+    this.lastScrub = null;
+  }
+
+  /**
+   * Zoom como Metrica, con el ratón sobre la línea de tiempo: + / − acercan y alejan,
+   * Mayús+0 muestra todo el video y Mayús+1 ajusta al tramo. También valen con Ctrl.
+   */
   private zoomShortcut(event: KeyboardEvent): boolean {
-    if (!(event.ctrlKey || event.metaKey) || !this.ownsKeys(event)) return false;
-    if (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') this.zoomIn();
+    if (event.altKey || !this.ownsKeys(event)) return false;
+    const ctrl = event.ctrlKey || event.metaKey;
+    if (event.shiftKey && !ctrl && event.code === 'Digit0') this.zoomReset();
+    else if (event.shiftKey && !ctrl && event.code === 'Digit1') this.zoomToFit();
+    else if (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') this.zoomIn();
     else if (event.key === '-' || event.code === 'NumpadSubtract') this.zoomOut();
-    else if (event.key === '0' || event.code === 'Numpad0') this.zoomReset();
+    else if (ctrl && (event.key === '0' || event.code === 'Numpad0')) this.zoomReset();
     else return false;
     event.preventDefault();
     return true;
@@ -541,7 +894,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     if (!this.ownsKeys(event)) return false;
     const ctrl = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
-    const shortcut = TimelineShortcuts.find(s => s.key === key && !!s.ctrl === ctrl && !!s.shift === event.shiftKey);
+    const shortcut = TimelineShortcuts.find(s => s.key === key && !!s.ctrl === ctrl && !!s.shift === event.shiftKey && !!s.alt === event.altKey);
     if (!shortcut) return false;
     event.preventDefault();
     this.command.emit(shortcut.command);
@@ -554,13 +907,109 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   }
 
   /** Clic derecho: elige la barra si no estaba elegida (como Metrica) y pide el menú. */
-  protected onContextMenu(event: MouseEvent, item: TimelineItem | null): void {
+  protected onContextMenu(event: MouseEvent, item: TimelineItem | null, laneId?: string): void {
     event.preventDefault();
     event.stopPropagation();
     if (item && !item.selected) this.choose.emit(item);
     const rect = this.content()?.nativeElement.getBoundingClientRect();
-    const time = rect ? this.clamp(this.snap(this.start() + (event.clientX - rect.left) / this.zoom() * 1000), this.start(), this.end()) : this.start();
-    this.menu.emit({ item, time, x: event.clientX, y: event.clientY });
+    const time = rect ? this.clamp(this.snap(this.timeAtX(event.clientX - rect.left)), this.start(), this.end()) : this.start();
+    this.menu.emit({ item, time, x: event.clientX, y: event.clientY, track: this.showTrackTabs() ? this.track() : 'all', ...(laneId ? { laneId } : {}) });
+  }
+
+  protected onLaneMenu(event: MouseEvent, lane: TimelineLane): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!lane.selected) this.laneChoose.emit({ lane, additive: false });
+    this.laneMenu.emit({ lane, x: event.clientX, y: event.clientY });
+  }
+
+  protected tool(event: MouseEvent, id: TimelineLaneToolId): void {
+    event.stopPropagation();
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    this.laneTool.emit({ id, x: rect.left, y: rect.bottom });
+  }
+
+  /** Fila (de las que se dibujan) donde está el código `laneIndex` (o justo después del último). */
+  private laneRowIndex(laneIndex: number): number {
+    const rows = this.rows();
+    const lanes = this.lanes();
+    const at = (lane: TimelineLane | undefined) => rows.findIndex(row => row.lane?.id === lane?.id);
+    return laneIndex < lanes.length ? at(lanes[laneIndex]) : at(lanes[lanes.length - 1]) + 1;
+  }
+
+  /** Código (de `lanes`) cuya fila está bajo ese punto de la pantalla; `null` fuera de las filas. */
+  private laneAtY(clientY: number): { lane: TimelineLane; index: number } | null {
+    const rect = this.content()?.nativeElement.getBoundingClientRect();
+    if (!rect) return null;
+    const row = this.rows()[Math.floor((clientY - rect.top - 32 - this.mediaHeight()) / 32)];
+    const index = row?.lane ? this.lanes().findIndex(lane => lane.id === row.lane!.id) : -1;
+    return index >= 0 ? { lane: this.lanes()[index], index } : null;
+  }
+
+  /** Arrastrar el nombre de un código lo cambia de lugar (como Metrica); sin moverse es un clic. */
+  protected beginLaneDrag(event: PointerEvent, lane: TimelineLane): void {
+    event.stopPropagation();
+    this.laneDragged = false;
+    if (event.button !== 0) return;
+    capturePointer(event.currentTarget as HTMLElement, event.pointerId);
+    this.laneDrag.set({ lane, y: event.clientY, pointerId: event.pointerId, started: false, index: this.lanes().findIndex(l => l.id === lane.id) });
+  }
+
+  protected moveLaneDrag(event: PointerEvent): void {
+    const drag = this.laneDrag();
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.started && Math.abs(event.clientY - drag.y) < DragThresholdPx) return;
+    const rect = this.content()?.nativeElement.getBoundingClientRect();
+    if (!rect) return;
+    // Antes de la fila sobre la que está el puntero (o después de la última).
+    const over = Math.round((event.clientY - rect.top - 32 - this.mediaHeight()) / 32);
+    const rows = this.rows();
+    let index = this.lanes().length;
+    for (let i = Math.max(0, over); i < rows.length; i++) {
+      const found = rows[i].lane ? this.lanes().findIndex(l => l.id === rows[i].lane!.id) : -1;
+      if (found >= 0) { index = found; break; }
+    }
+    this.laneDrag.set({ ...drag, started: true, index });
+  }
+
+  protected endLaneDrag(event: PointerEvent): void {
+    const drag = this.laneDrag();
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    this.laneDrag.set(null);
+    if (!drag.started) return;
+    this.laneDragged = true;
+    const lanes = this.lanes();
+    const from = lanes.findIndex(l => l.id === drag.lane.id);
+    // Soltarlo justo antes o después de sí mismo no lo mueve.
+    if (drag.index === from || drag.index === from + 1) return;
+    this.laneMove.emit({ lane: drag.lane, beforeId: lanes[drag.index]?.id ?? null });
+  }
+
+  protected onLaneClick(event: MouseEvent, lane: TimelineLane): void {
+    if (this.laneDragged) { this.laneDragged = false; return; }
+    this.laneChoose.emit({ lane, additive: event.shiftKey, events: event.ctrlKey || event.metaKey });
+  }
+
+  /**
+   * Lleva la vista hasta el código (su fila) y/o hasta ese momento si no se ven,
+   * como Metrica al crear un código o un evento.
+   */
+  reveal(laneId: string | null, time: number | null = null): void {
+    const el = this.viewport()?.nativeElement;
+    if (!el) return;
+    if (laneId) {
+      const index = this.rows().findIndex(row => row.lane?.id === laneId);
+      if (index >= 0) {
+        const top = 32 + this.mediaHeight() + index * 32;
+        if (top < el.scrollTop + 32 + this.mediaHeight()) el.scrollTop = Math.max(0, top - 32 - this.mediaHeight());
+        else if (top + 32 > el.scrollTop + el.clientHeight) el.scrollTop = top + 32 - el.clientHeight;
+      }
+    }
+    if (time !== null) {
+      const x = this.x(time);
+      if (x < el.scrollLeft + this.gutter() || x > el.scrollLeft + el.clientWidth - 40) el.scrollLeft = Math.max(0, x - this.gutter() - 40);
+    }
+    this.onScroll();
   }
 
   protected toggleMenu(track: TimelineTrack): void {
@@ -580,7 +1029,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     event.stopPropagation();
     const bar = this.zoombar()?.nativeElement;
     if (!bar) return;
-    (event.currentTarget as HTMLElement).closest('.zoom-thumb')?.setPointerCapture?.(event.pointerId);
+    capturePointer((event.currentTarget as HTMLElement).closest('.zoom-thumb'), event.pointerId);
     const width = bar.clientWidth || 1;
     const { left, width: size } = this.thumb();
     this.zoombarDrag = { mode, x: event.clientX, left: left / 100 * width, right: (left + size) / 100 * width, width, pointerId: event.pointerId };
@@ -603,7 +1052,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const seconds = (right - left) / drag.width * (this.end() - this.start()) / 1000;
     if (seconds <= 0) return;
     const startSeconds = left / drag.width * (this.end() - this.start()) / 1000;
-    this.changeZoom(el.clientWidth / seconds);
+    this.changeZoom((el.clientWidth - this.gutter()) / seconds);
     el.scrollLeft = Math.max(0, startSeconds * this.zoom());
     this.onScroll();
   }
@@ -612,7 +1061,9 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     if (this.zoombarDrag?.pointerId === event.pointerId) this.zoombarDrag = null;
   }
 
-  protected setTrack(track: TimelineTrack): void {
+  /** Cambia de pestaña (medios o codificación), como al pulsarla; también la usa Live al empezar y terminar. */
+  setTrack(track: TimelineTrack): void {
+    this.trackChange.emit(track);
     this.track.set(track);
     const el = this.viewport()?.nativeElement;
     if (el) el.scrollTop = 0;
@@ -623,7 +1074,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+    capturePointer(event.currentTarget as HTMLElement, event.pointerId);
     const interval = this.focusInterval();
     this.focusDrag = { edge, x: event.clientX, start: interval.start, end: interval.end, pointerId: event.pointerId };
   }
@@ -672,7 +1123,9 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
 
   /** Para que el nombre del video quede siempre a la vista al desplazar. */
   protected scrollLeftPx(): number { return this.scrollLeft(); }
-  protected x(time: number): number { return (time - this.start()) / 1000 * this.zoom(); }
+  protected x(time: number): number { return this.gutter() + (time - this.start()) / 1000 * this.zoom(); }
+  /** Tiempo que cae en ese punto del contenido (en px desde su borde izquierdo). */
+  private timeAtX(px: number): number { return this.start() + (px - this.gutter()) / this.zoom() * 1000; }
   protected displayInterval(item: TimelineItem): { start: number; end: number } {
     return this.preview()?.get(item.id) ?? item;
   }
@@ -680,24 +1133,50 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const interval = this.displayInterval(item);
     return Math.max(4, this.x(interval.end) - this.x(interval.start));
   }
-  protected zoomIn(): void { this.changeZoom(this.zoom() * 1.5); }
-  protected zoomOut(): void { this.changeZoom(this.zoom() / 1.5); }
-  protected zoomReset(): void { this.changeZoom(DefaultZoom); }
-  protected zoomToFit(): void {
+  /** Como Metrica: cada paso muestra un 10 % menos (o más) de tiempo, quieto donde está el ratón o, si no, la aguja. */
+  protected zoomIn(): void { this.changeZoom(this.zoom() / 0.9, this.zoomAnchor()); }
+  protected zoomOut(): void { this.changeZoom(this.zoom() / 1.1, this.zoomAnchor()); }
+  /** Punto (px desde el borde del visor) que queda quieto al hacer zoom con teclado o menú. */
+  private zoomAnchor(): number | undefined {
+    const el = this.viewport()?.nativeElement;
+    if (!el) return undefined;
+    if (this.hovered && this.pointerX !== null) return this.pointerX;
+    const needle = this.x(this.time()) - el.scrollLeft;
+    return needle >= this.gutter() && needle <= el.clientWidth ? needle : undefined;
+  }
+  /** Última posición del ratón sobre el visor (px desde su borde izquierdo). */
+  protected pointerX: number | null = null;
+  protected trackPointer(event: PointerEvent): void {
+    const rect = this.viewport()?.nativeElement.getBoundingClientRect();
+    this.pointerX = rect ? event.clientX - rect.left : null;
+  }
+  /** Zoom 100% de Metrica: todo el video a lo ancho. */
+  protected zoomReset(): void {
     this.changeZoom(this.fitZoom());
     const el = this.viewport()?.nativeElement;
     if (el) { el.scrollLeft = 0; this.onScroll(); }
   }
+  /** Ajustar zoom de Metrica: el tramo de reproducción con 1 s de margen a cada lado. */
+  protected zoomToFit(): void {
+    const { start, end } = this.focusInterval();
+    const from = Math.max(this.start(), start - 1000);
+    const to = Math.min(this.end(), end + 1000);
+    const el = this.viewport()?.nativeElement;
+    const width = (el?.clientWidth || this.viewportWidth()) - this.gutter();
+    this.changeZoom(width / Math.max(0.001, (to - from) / 1000));
+    if (el) { el.scrollLeft = Math.max(0, (from - this.start()) / 1000 * this.zoom()); this.onScroll(); }
+  }
   /** Cambia el zoom dejando quieto el tiempo que está en `anchorX` (por defecto, el centro de la vista). */
   private changeZoom(value: number, anchorX?: number): void {
-    const next = Math.max(this.minZoom(), Math.min(MaxZoom, value));
+    const next = Math.max(this.minZoom(), Math.min(this.maxZoom(), value));
     const el = this.viewport()?.nativeElement;
     const old = this.zoom();
     if (next === old) return;
-    const offset = anchorX ?? (el ? el.clientWidth / 2 : 0);
-    const anchorSeconds = el ? (el.scrollLeft + offset) / old : 0;
+    const gutter = this.gutter();
+    const offset = Math.max(gutter, anchorX ?? (el ? (el.clientWidth + gutter) / 2 : 0));
+    const anchorSeconds = el ? (el.scrollLeft + offset - gutter) / old : 0;
     this.zoom.set(next);
-    if (el) el.scrollLeft = Math.max(0, anchorSeconds * next - offset);
+    if (el) el.scrollLeft = Math.max(0, anchorSeconds * next - offset + gutter);
     this.onScroll();
   }
   protected onScroll(): void {
@@ -706,7 +1185,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
       this.scrollLeft.set(el.scrollLeft); this.viewportWidth.set(el.clientWidth || 900);
       this.scrollTop.set(el.scrollTop); this.viewportHeight.set(el.clientHeight || 320);
       this.viewChange.emit({ start: this.start() + el.scrollLeft / this.zoom() * 1000,
-        end: Math.min(this.end(), this.start() + (el.scrollLeft + el.clientWidth) / this.zoom() * 1000), zoom: this.zoom() });
+        end: Math.min(this.end(), this.start() + (el.scrollLeft + el.clientWidth - this.gutter()) / this.zoom() * 1000), zoom: this.zoom() });
     }
   }
   protected onRulerPointer(event: PointerEvent): void {
@@ -742,14 +1221,14 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   }
   private startScrub(event: PointerEvent): void {
     this.scrubbingPointer = event.pointerId;
-    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+    capturePointer(event.currentTarget as HTMLElement, event.pointerId);
     this.seekOnRuler(event);
   }
   private seekOnRuler(event: PointerEvent): void {
     const rect = this.content()?.nativeElement.getBoundingClientRect()
       ?? (event.currentTarget instanceof HTMLElement ? event.currentTarget.getBoundingClientRect() : null);
     if (!rect) return;
-    const time = this.start() + (event.clientX - rect.left) / this.zoom() * 1000;
+    const time = this.timeAtX(event.clientX - rect.left);
     this.seek.emit(this.clamp(this.snap(time), this.start(), this.end()));
   }
   /** Al cuadro más cercano (el cuadro 0 es el inicio del video). */
@@ -763,30 +1242,54 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     event.stopPropagation();
     const additive = event.shiftKey;
     const selected = !!item.selected;
-    // Ctrl/Cmd+clic hace lo del doble clic (sirve cuando hay barras superpuestas).
-    if (event.ctrlKey || event.metaKey) this.seek.emit(item.start);
+    // Ctrl/Cmd+clic hace lo del doble clic (sirve cuando hay barras superpuestas), después de elegir.
+    const activate = event.ctrlKey || event.metaKey;
     if (additive && selected) {
       this.toggle.emit(item);
+      if (activate) this.activateItem(item);
       return;
     }
     if (additive) this.toggle.emit(item);
     else if (!selected) this.choose.emit(item);
+    if (activate) this.activateItem(item);
     if (item.locked) return;
     const together = mode === 'move' && (selected || additive);
     const base = together ? this.items().filter(other => (other.selected || other.id === item.id) && !other.locked) : [item];
     const moving = mode === 'move' ? this.withDescendants(base) : base;
     const members = moving.map(member => ({ item: member, start: member.start, end: member.end }));
-    (event.currentTarget as HTMLElement).closest('.bar')?.setPointerCapture?.(event.pointerId);
+    capturePointer((event.currentTarget as HTMLElement).closest('.bar'), event.pointerId);
     this.lastScrub = null;
-    this.dragState.set({ item, mode, x: event.clientX, start: item.start, end: item.end, pointerId: event.pointerId,
+    this.dragState.set({ item, mode, x: event.clientX, y: event.clientY, start: item.start, end: item.end, pointerId: event.pointerId,
       members, started: false, collapseOnClick: selected && !additive });
+    // Al pasar a otra fila la barra se vuelve a crear y pierde la captura: se sigue el puntero en el documento.
+    this.stopDocumentDrag?.();
+    const move = (e: PointerEvent) => this.drag(e);
+    const up = (e: PointerEvent) => { this.endDrag(e); stop(); };
+    const cancel = (e: PointerEvent) => { this.cancelDrag(e); stop(); };
+    const stop = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', cancel);
+      this.stopDocumentDrag = null;
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', cancel);
+    this.stopDocumentDrag = stop;
   }
+  private stopDocumentDrag: (() => void) | null = null;
   protected drag(event: PointerEvent): void {
     const state = this.dragState();
     if (!state || state.pointerId !== event.pointerId) return;
     if (!state.started) {
-      if (Math.abs(event.clientX - state.x) < DragThresholdPx) return;
+      if (Math.abs(event.clientX - state.x) < DragThresholdPx && Math.abs(event.clientY - state.y) < DragThresholdPx) return;
       state.started = true;
+    }
+    // Como Metrica: los eventos de un mismo código se pueden llevar a la fila de otro código.
+    if (state.mode === 'move' && this.showLanes() && state.members.every(m => m.item.kind === 'event' && m.item.laneId === state.item.laneId)) {
+      const target = this.laneAtY(event.clientY);
+      const laneId = target && target.lane.id !== state.item.laneId ? target.lane.id : null;
+      if (laneId !== (this.laneOverride()?.laneId ?? null)) this.laneOverride.set(laneId ? { ids: new Set(state.members.map(m => m.item.id)), laneId } : null);
     }
     const delta = (event.clientX - state.x) / this.zoom() * 1000;
     const frame = this.frameMs();
@@ -820,16 +1323,18 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const state = this.dragState();
     if (!state || state.pointerId !== event.pointerId) return;
     const preview = this.preview();
+    const laneId = this.laneOverride()?.laneId;
     this.dragState.set(null);
     this.preview.set(null);
+    this.laneOverride.set(null);
     if (!state.started) {
       if (state.collapseOnClick && this.items().some(other => other.selected && other.id !== state.item.id)) this.choose.emit(state.item);
       return;
     }
     const edits = state.members
-      .map(m => ({ item: m.item, ...(preview?.get(m.item.id) ?? m) }))
-      .filter(edit => edit.start !== edit.item.start || edit.end !== edit.item.end)
-      .map(({ item, start, end }) => ({ item, start, end }));
+      .map(m => ({ item: m.item, ...(preview?.get(m.item.id) ?? { start: m.start, end: m.end }) }))
+      .filter(edit => laneId || edit.start !== edit.item.start || edit.end !== edit.item.end)
+      .map(({ item, start, end }) => (laneId ? { item, start, end, laneId } : { item, start, end }));
     if (edits.length > 1) this.editMany.emit(edits);
     else if (edits.length === 1) this.edit.emit(edits[0]);
   }
@@ -846,11 +1351,16 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     return [...result.values()];
   }
   protected cancelDrag(event: PointerEvent): void {
-    if (this.dragState()?.pointerId === event.pointerId) { this.dragState.set(null); this.preview.set(null); }
+    if (this.dragState()?.pointerId === event.pointerId) { this.dragState.set(null); this.preview.set(null); this.laneOverride.set(null); }
   }
   protected seekItem(event: MouseEvent, item: TimelineItem): void {
     event.stopPropagation();
+    this.activateItem(item);
+  }
+  /** Doble clic (o Ctrl+clic): va al inicio y avisa (un evento queda «en reproducción», como Metrica). */
+  protected activateItem(item: TimelineItem): void {
     this.seek.emit(item.start);
+    this.activate.emit(item);
   }
   protected nudge(event: Event, item: TimelineItem, mode: 'start' | 'end', direction: -1 | 1): void {
     if (item.locked) return;
@@ -859,6 +1369,18 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const start = mode === 'start' ? this.clamp(item.start + frame * direction, this.start(), item.end - 1) : item.start;
     const end = mode === 'end' ? this.clamp(item.end + frame * direction, item.start + 1, this.end()) : item.end;
     if (start !== item.start || end !== item.end) this.edit.emit({ item, start, end });
+  }
+  protected nudgeItem(event: Event, item: TimelineItem, direction: -1 | 1): void {
+    if (item.locked) return;
+    event.preventDefault();
+    const shift = Math.max(1, Math.round(1000 / Math.max(1, this.fps()))) * direction;
+    const bounded = Math.max(this.start() - item.start, Math.min(this.end() - item.end, shift));
+    if (bounded) this.edit.emit({ item, start: item.start + bounded, end: item.end + bounded });
+  }
+  protected nudgePlayhead(event: Event, direction: -1 | 1): void {
+    event.preventDefault();
+    const frame = Math.max(1, Math.round(1000 / Math.max(1, this.fps())));
+    this.seek.emit(this.clamp(this.time() + frame * direction, this.start(), this.end()));
   }
   private clamp(value: number, min: number, max: number): number { return Math.max(min, Math.min(max, Math.round(value))); }
 }

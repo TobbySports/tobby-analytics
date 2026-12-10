@@ -8,6 +8,15 @@ license.workspace = true
 shared-types = { path = "../shared-types" }
 serde.workspace = true
 tracing.workspace = true
+sha2 = "0.10"
+# ONNX Runtime para el detector de jugadores. «load-dynamic»: no se descargan
+# binarios al compilar; se carga onnxruntime.dll en ejecucion (ruta en
+# ORT_DYLIB_PATH o al lado del ejecutable). DirectML para la tarjeta grafica.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic", "directml"] }
+
+[dev-dependencies]
+# Para el ejemplo `seguir_tramo` (lee y escribe JSON). Ya esta en el workspace.
+serde_json.workspace = true
 
 # Descomentar cuando se integre el tracking real por vision por computadora:
 # ort = "2"              # onnxruntime bindings (inferencia de modelos de deteccion)

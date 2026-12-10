@@ -41,11 +41,22 @@ impl Db {
     }
 
     pub fn get_static_element(&self, id: &str) -> rusqlite::Result<Option<CodingStatic>> {
-        self.conn().query_row("SELECT * FROM coding_statics WHERE id = ?1", params![id], row_to_static).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM coding_statics WHERE id = ?1",
+                params![id],
+                row_to_static,
+            )
+            .optional()
     }
 
-    pub fn list_static_elements_by_workspace(&self, workspace_id: &str) -> rusqlite::Result<Vec<CodingStatic>> {
-        let mut stmt = self.conn().prepare("SELECT * FROM coding_statics WHERE workspace_id = ?1")?;
+    pub fn list_static_elements_by_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> rusqlite::Result<Vec<CodingStatic>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT * FROM coding_statics WHERE workspace_id = ?1")?;
         let rows = stmt.query_map(params![workspace_id], row_to_static)?;
         rows.collect()
     }
@@ -53,13 +64,19 @@ impl Db {
     pub fn update_static_element(&self, s: &CodingStatic) -> rusqlite::Result<()> {
         self.conn().execute(
             "UPDATE coding_statics SET timeline_ids=?2, name=?3, style=?4 WHERE id=?1",
-            params![s.id, serde_json::to_string(&s.timeline_ids).unwrap(), s.name, serde_json::to_string(&s.style).unwrap()],
+            params![
+                s.id,
+                serde_json::to_string(&s.timeline_ids).unwrap(),
+                s.name,
+                serde_json::to_string(&s.style).unwrap()
+            ],
         )?;
         Ok(())
     }
 
     pub fn delete_static_element(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM coding_statics WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM coding_statics WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

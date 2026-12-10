@@ -32,7 +32,8 @@ fn row_to_process(row: &Row) -> rusqlite::Result<ExportProcess> {
     Ok(ExportProcess {
         id: row.get("id")?,
         kind: serde_json::from_str(&kind_json).unwrap_or(ExportProcessKind::Video),
-        element_type: serde_json::from_str(&element_type_json).unwrap_or(ExportElementType::VideoProcess),
+        element_type: serde_json::from_str(&element_type_json)
+            .unwrap_or(ExportElementType::VideoProcess),
         status: serde_json::from_str(&status_json).unwrap_or(ExportStatus::Unknown),
         progress: row.get("progress")?,
         name: row.get("name")?,
@@ -59,7 +60,13 @@ impl Db {
     }
 
     pub fn get_export_process(&self, id: &str) -> rusqlite::Result<Option<ExportProcess>> {
-        self.conn().query_row("SELECT * FROM export_processes WHERE id = ?1", params![id], row_to_process).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM export_processes WHERE id = ?1",
+                params![id],
+                row_to_process,
+            )
+            .optional()
     }
 
     /// Lo que normalmente cambia mientras un export esta corriendo: estado, avance, y a donde quedo el archivo.
@@ -72,13 +79,19 @@ impl Db {
     ) -> rusqlite::Result<()> {
         self.conn().execute(
             "UPDATE export_processes SET status=?2, progress=?3, output_path=?4 WHERE id=?1",
-            params![id, serde_json::to_string(&status).unwrap(), progress, output_path],
+            params![
+                id,
+                serde_json::to_string(&status).unwrap(),
+                progress,
+                output_path
+            ],
         )?;
         Ok(())
     }
 
     pub fn delete_export_process(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM export_processes WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM export_processes WHERE id = ?1", params![id])?;
         Ok(())
     }
 }

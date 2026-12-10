@@ -55,11 +55,19 @@ impl Db {
     }
 
     pub fn get_code(&self, id: &str) -> rusqlite::Result<Option<Code>> {
-        self.conn().query_row("SELECT * FROM coding_codes WHERE id = ?1", params![id], row_to_code).optional()
+        self.conn()
+            .query_row(
+                "SELECT * FROM coding_codes WHERE id = ?1",
+                params![id],
+                row_to_code,
+            )
+            .optional()
     }
 
     pub fn list_codes_by_workspace(&self, workspace_id: &str) -> rusqlite::Result<Vec<Code>> {
-        let mut stmt = self.conn().prepare("SELECT * FROM coding_codes WHERE workspace_id = ?1 ORDER BY order_index")?;
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT * FROM coding_codes WHERE workspace_id = ?1 ORDER BY order_index")?;
         let rows = stmt.query_map(params![workspace_id], row_to_code)?;
         rows.collect()
     }
@@ -76,7 +84,8 @@ impl Db {
     }
 
     pub fn delete_code(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM coding_codes WHERE id = ?1", params![id])?;
+        self.conn()
+            .execute("DELETE FROM coding_codes WHERE id = ?1", params![id])?;
         Ok(())
     }
 }
