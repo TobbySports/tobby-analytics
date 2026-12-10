@@ -5,12 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+# Permisos mínimos: la CI sólo lee el código.
+permissions:
+  contents: read
+
 jobs:
   rust:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Acciones fijadas a un commit concreto (un tag puede moverse); el comentario dice la versión.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       # FFmpeg, ONNX Runtime y los modelos no se suben al repo (.gitignore).
       # tauri-build exige que los externalBin y los resources existan; para
       # compilar basta con archivos vacios. Los resources se leen de
@@ -30,11 +35,12 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - run: npm install
+      # Versiones exactas de package-lock.json y sin scripts de instalación de las dependencias.
+      - run: npm ci --ignore-scripts
         working-directory: frontend
       - run: npm run build
         working-directory: frontend

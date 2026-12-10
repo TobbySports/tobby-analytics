@@ -6,7 +6,18 @@ import json, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import C
 
-out = sys.argv[1]
+def _ruta_segura(valor):
+    """Acepta sólo rutas dentro de la carpeta que contiene el repositorio o de la temporal del sistema."""
+    import tempfile
+    from pathlib import Path as _P
+    bases = (_P(__file__).resolve().parents[3], _P(tempfile.gettempdir()).resolve())
+    ruta = _P(valor).resolve()
+    if not any(ruta.is_relative_to(base) for base in bases):
+        raise SystemExit(f"La ruta {valor} queda fuera de las carpetas permitidas: {', '.join(map(str, bases))}")
+    return ruta
+
+
+out = str(_ruta_segura(sys.argv[1]))
 os.makedirs(out, exist_ok=True)
 c = C()
 c.call("Runtime.enable")
