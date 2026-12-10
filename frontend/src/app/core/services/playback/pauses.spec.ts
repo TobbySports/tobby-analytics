@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mediaChunks, mediaTimeAt, normalizePauses, pauseAt, totalPauseMs } from './pauses';
+import { mediaChunks, mediaTimeAt, normalizePauses, pauseAt, timelineTimeAt, totalPauseMs } from './pauses';
 
 describe('pausas de la secuencia', () => {
   const pauses = normalizePauses([{ start: 10_000, end: 15_000 }, { start: 2000, end: 3000 }]);
@@ -19,6 +19,15 @@ describe('pausas de la secuencia', () => {
     expect(mediaTimeAt(20_000, pauses)).toBe(14_000);
     expect(pauseAt(2500, pauses)).toEqual({ start: 2000, end: 3000 });
     expect(pauseAt(3000, pauses)).toBeNull();
+  });
+
+  it('de un tiempo del video vuelve al primer momento de la secuencia que lo muestra', () => {
+    expect(timelineTimeAt(1000, pauses)).toBe(1000);
+    // El cuadro donde empieza la pausa ya se ve al comienzo de la pausa.
+    expect(timelineTimeAt(2000, pauses)).toBe(2000);
+    expect(timelineTimeAt(8000, pauses)).toBe(9000);
+    expect(timelineTimeAt(14_000, pauses)).toBe(20_000);
+    for (const media of [0, 1500, 2000, 2500, 9000, 9500, 12_345]) expect(mediaTimeAt(timelineTimeAt(media, pauses), pauses)).toBe(media);
   });
 
   it('arma los tramos del archivo con el congelado de cada pausa', () => {

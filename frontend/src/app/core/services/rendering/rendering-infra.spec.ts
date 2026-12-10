@@ -531,7 +531,7 @@ describe('controladores', () => {
     expect(field).toBeInstanceOf(Field3dRenderer);
     rendering.updateRenderer('f', VideoComponentType.Field3d, options, { ...options, ...defaultFieldSettings('padel'), lineColor: { color: '#00ff00' } } as any);
     expect(field.fieldModel.fieldType).toBe('padel');
-    expect(rendering.addRenderer('x', VideoComponentType.Surface, options)).toEqual([]);
+    expect(rendering.addRenderer('x', VideoComponentType.ColorPicker, options)).toEqual([]);
     rendering.removeRenderer('f', VideoComponentType.Field3d);
     expect(rendering.getRenderer('f', VideoComponentType.Field3d)).toBeNull();
     rendering.tearDown();
@@ -608,5 +608,42 @@ describe('RenderEngine.groundPointAtCanvas', () => {
       expect(back.x).toBeCloseTo(ground.x, 6);
       expect(back.y).toBeCloseTo(ground.y, 6);
     }
+    // Y al revés: del césped al lienzo, igual que proyectar con la cámara.
+    for (const ground of [{ x: 0.4, y: 0.3 }, { x: 0.8, y: 0.6 }]) {
+      const onCanvas = engine.canvasPointOfGround(ground.x, ground.y)!;
+      const back = engine.groundPointAtCanvas(onCanvas.x, onCanvas.y)!;
+      expect(back.x).toBeCloseTo(ground.x, 6);
+      expect(back.y).toBeCloseTo(ground.y, 6);
+    }
+  });
+});
+
+describe('RenderEngine.setCalibrationGap', () => {
+  it('en un cuadro sin calibración no dibuja lo 3D de la cancha, y vuelve a dibujarlo después', () => {
+    const drawn: THREE.Scene[] = [];
+    const gpu: GpuRenderer = {
+      autoClear: true, outputColorSpace: '', setPixelRatio: () => {}, setSize: () => {}, setViewport: () => {},
+      getRenderTarget: () => null, setRenderTarget: () => {}, setClearAlpha: () => {}, clear: () => {}, clearDepth: () => {},
+      render: (scene) => { drawn.push(scene as THREE.Scene); }, dispose: () => {},
+    };
+    const engine = new RenderEngine({ gpuRendererFactory: () => gpu });
+    engine.setup({ width: 1600, height: 900 } as unknown as HTMLCanvasElement);
+    const scene2d = engine.createScene(false, false, null, true);
+    const scene3d = engine.createScene(true, false, null, true);
+    scene2d.add(new THREE.Mesh());
+    scene3d.add(new THREE.Mesh());
+    engine.addExternalScene(scene2d);
+    engine.addExternalScene(scene3d);
+
+    engine.setCalibrationGap(true);
+    engine.markRenderAsDirty();
+    engine.render();
+    expect(drawn).toContain(scene2d);
+    expect(drawn).not.toContain(scene3d);
+
+    drawn.length = 0;
+    engine.setCalibrationGap(false);
+    engine.render();
+    expect(drawn).toContain(scene3d);
   });
 });

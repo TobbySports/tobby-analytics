@@ -180,6 +180,39 @@ describe('TextRenderer', () => {
     expect(text.getHeight()).toBeGreaterThan(0);
   });
 
+  it('sobre la cancha 3D vista desde arriba el texto no queda espejado (en 2D sigue igual)', () => {
+    const { engine, rendering } = setup();
+    // Cámara como la calibrada o la del radar: arriba de la cancha, mirando hacia abajo.
+    const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.01, 100);
+    camera.position.set(0.5, -0.3, 0.6);
+    camera.up.set(0, 0, 1);
+    camera.lookAt(0.5, 0.3, 0);
+    camera.updateMatrixWorld();
+    engine.setCalibratedCamera3d(camera);
+    const add = (id: string, is3d: boolean, extra: object = {}) => {
+      rendering.addRenderer(id, VideoComponentType.Text, createTextAnnotationOptions({ text: { text: '38 m' }, is3d: { checked: is3d }, ...extra } as any, media, id, 'db', null));
+      rendering.markAsReady(id, VideoComponentType.Text);
+      const text = rendering.getRenderer(id, VideoComponentType.Text) as TextRenderer;
+      text.update(null);
+      return text;
+    };
+    const flat = add('plano', false);
+    expect(flat.textMesh.rotation.x).toBeCloseTo(Math.PI);
+    const ground = add('cesped', true);
+    expect(ground.textMesh.rotation.x).toBe(0);
+    // En pantalla: la derecha del texto va a la derecha y su «arriba» hacia arriba.
+    const mesh = ground.textMesh;
+    mesh.updateWorldMatrix(true, false);
+    const at = (x: number, y: number) => new THREE.Vector3(x, y, 0).applyMatrix4(mesh.matrixWorld).project(camera);
+    const o = at(0, 0);
+    const r = at(1e-3, 0).sub(o);
+    const u = at(0, 1e-3).sub(o);
+    expect(r.x * u.y - r.y * u.x).toBeGreaterThan(0);
+    // Girado 180° sobre la cancha queda de cabeza: con «Orientar a cámara» se endereza.
+    const upsideDown = add('cabeza', true, { rotation3d: { x: { value: 0 }, y: { value: 0 }, z: { value: Math.PI } }, orientateToCamera: { checked: true } });
+    expect(upsideDown.textMesh.rotation.z).toBeCloseTo(Math.PI);
+  });
+
   it('el controlador cambia contenido y estilo por separado', () => {
     const { rendering } = setup();
     const options = createTextAnnotationOptions({ text: { text: 'Hola' } } as any, media, 'x', 'db', null);
@@ -261,6 +294,27 @@ describe('imagenes', () => {
     expect([legacy.fillMesh.position.x, legacy.groupObject.position.x]).toEqual([0, -0.2]);
   });
 
+  it('offsetWidth hace que el fondo ligado a un jugador siga el ancho de su caja', () => {
+    let width = 0.04;
+    const { context } = setup(0, { playerPosition: () => ({ x: 0.5, y: 0.5, w: width, h: 0.12 }) });
+    const options = createShapePlanarAnnotationOptions({
+      size: { x: { value: 0.1 }, y: { value: 0.05 } },
+      offsetWidth: { value: 2 },
+      centeredShape: { checked: true },
+      isTracking: { checked: true },
+      trackIds: { values: ['7'] },
+    } as any, media, 'tracked-shape', 'db', null) as any;
+    const shape = new ShapePlanarRenderer(context, 'tracked-shape', options);
+    shape.create();
+    shape.markAsReady();
+    const physicalWidth = () => Math.abs(shape.fillMesh.scale.x * shape.groupObject.scale.x);
+    const before = physicalWidth();
+    width = 0.12;
+    shape.update(null);
+    expect(physicalWidth()).toBeGreaterThan(before);
+    shape.destroy();
+  });
+
   it('como la referencia, los textos con «default-» usan las unidades elegidas en los ajustes', () => {
     const { rendering } = setup(0, { getUnits: () => ({ speedUnit: SpeedType.Mph, distanceUnit: DistanceType.Yards }) });
     const options = createTextAnnotationOptions({ text: { text: '%speed.default-kmh% %distance.default-m%' } } as any, media, 'u', 'db', null);
@@ -269,6 +323,23 @@ describe('imagenes', () => {
     const text = rendering.getRenderer('u', VideoComponentType.Text) as TextRenderer;
     text.update(null);
     expect(text.textMesh.text).toBe('0.0 mph 0.0 yd');
+  });
+
+  it('las variables físicas leen velocidad, distancia y recorrido del tracking calibrado', () => {
+    const speed = vi.fn((_mediaId: string | null, _trackId: string, _timeMs: number) => 10);
+    const distance = vi.fn((_mediaId: string | null, _from: string, _to: string, _timeMs: number) => 12.5);
+    const covered = vi.fn((_mediaId: string | null, _trackId: string, _startMs: number, _endMs: number) => 31.25);
+    const { rendering } = setup(50, { playerSpeed: speed, playerDistance: distance, playerDistanceCovered: covered });
+    const value = '%speed.kmh.track-7.1% · %distance.m.track-7.track-9.1% · %distance-covered.m.track-7.1%';
+    const options = createTextAnnotationOptions({ text: { text: value }, startTime: 10 } as any, media, 'metrics', 'db', null);
+    rendering.addRenderer('metrics', VideoComponentType.Text, options);
+    rendering.markAsReady('metrics', VideoComponentType.Text);
+    const renderer = rendering.getRenderer('metrics', VideoComponentType.Text) as TextRenderer;
+    renderer.update(null);
+    expect(renderer.textMesh.text).toBe('36.0 km/h · 12.5 m · 31.3 m');
+    expect(speed.mock.calls[0].slice(0, 2)).toEqual(['m', '7']);
+    expect(distance.mock.calls[0].slice(0, 3)).toEqual(['m', '7', '9']);
+    expect(covered.mock.calls[0][1]).toBe('7');
   });
 
   it('como la referencia, la forma crece para abarcar su texto con «ajustar la forma al texto» (fitParentBounds)', () => {

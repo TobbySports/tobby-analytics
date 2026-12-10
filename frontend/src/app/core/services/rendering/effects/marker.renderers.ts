@@ -165,9 +165,11 @@ export class RingRenderer extends BaseObjectRenderer<RingOptions> {
       const parts: RibbonData[] = ringArcs(o.segments.value, o.gap.value).map((arc) => buildRibbon(arc, { width, thickness, closed: o.segments.value <= 0 }));
       toBufferGeometry(mergeRibbons(parts), this.ringMesh.geometry);
     }
-    const radius = Math.max(o.radius.value, 1e-6);
+    const { base, factor } = this.getTrackWidthData();
+    const radius = Math.max(base + factor * o.radius.value, 1e-6);
     // El grosor no se escala con el radio (como la referencia).
-    this.ringMesh.scale.set(radius, radius, 1);
+    this.ringMesh.scale.set(radius / factor, radius / factor, 1);
+    this.groupObject.scale.set(factor, factor, 1);
     placeByAnchor(this.groupObject, radius, o.anchorPointVisualization);
     this.markRenderAsDirty();
   }
@@ -273,8 +275,10 @@ export class HaloRenderer extends BaseObjectRenderer<HaloOptions> {
       this._haloMaterial.uniforms['is3d'].value = this.is3d;
     }
     this.haloMesh.scale.z = o.height.value;
-    const radius = Math.max(o.radius.value, 1e-6);
-    this._transform.scale.set(radius, radius, 1);
+    const { base, factor } = this.getTrackWidthData();
+    const radius = Math.max(base + factor * o.radius.value, 1e-6);
+    this._transform.scale.set(radius / factor, radius / factor, 1);
+    this.groupObject.scale.set(factor, factor, 1);
     placeByAnchor(this.groupObject, radius, o.anchorPointVisualization);
     this.markRenderAsDirty();
   }
@@ -338,8 +342,10 @@ export class RadarRenderer extends BaseObjectRenderer<RadarOptions> {
   }
 
   override updateGeometry(): void {
-    const radius = Math.max(this.options.radius.value, 1e-6);
-    this.radarMesh.scale.set(radius, radius, 1);
+    const { base, factor } = this.getTrackWidthData();
+    const radius = Math.max(base + factor * this.options.radius.value, 1e-6);
+    this.radarMesh.scale.set(radius / factor, radius / factor, 1);
+    this.groupObject.scale.set(factor, factor, 1);
     placeByAnchor(this.groupObject, radius, this.options.anchorPointVisualization);
     this.markRenderAsDirty();
   }

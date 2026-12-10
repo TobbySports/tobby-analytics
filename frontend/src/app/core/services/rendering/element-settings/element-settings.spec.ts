@@ -118,6 +118,19 @@ describe('panel de un dibujo', () => {
     expect(tabs[1].groups.length).toBe(tabs.slice(2).reduce((n, t) => n + t.groups.length, 0));
   });
 
+  it('con el tracking fijo en «activado» (Rastro) sólo se bloquea la casilla y se puede elegir el jugador', () => {
+    const line = editor.create(target, 'arrow', 0, 1);
+    const trace = { ...line, innerType: VideoComponentType.Trace, options: { ...line.options, isTracking: { checked: true }, isTrackingLocked: { checked: true } } };
+    const withTracking = { ...env, hasTracking: true };
+    let tracking = group(buildSettingsTabs(trace, [trace], withTracking), 'Tracking', 'isTracking');
+    expect(tracking.disabled).toBe(true);
+    expect(tracking.controls.filter((c) => !c.hidden).every((c) => !c.disabled)).toBe(true);
+    expect(tracking.controls.some((c) => !c.hidden)).toBe(true);
+    // Sin datos de tracking, la lista sigue bloqueada.
+    tracking = group(buildSettingsTabs(trace, [trace], env), 'Tracking', 'isTracking');
+    expect(tracking.controls.every((c) => c.disabled)).toBe(true);
+  });
+
   it('reglas: deshabilitar y ocultar como la referencia', () => {
     const line = editor.create(target, 'arrow', 0, 1);
     let tabs = buildSettingsTabs(line, editor.items(target), env);

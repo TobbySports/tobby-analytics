@@ -396,7 +396,7 @@ class FakeVideo implements SyncableMediaElement {
   muted = false;
   paused = true;
   plays = 0;
-  private readonly _listeners = new Set<() => void>();
+  private readonly _listeners = new Map<string, Set<() => void>>();
   play(): void {
     this.paused = false;
     this.plays++;
@@ -404,18 +404,28 @@ class FakeVideo implements SyncableMediaElement {
   pause(): void {
     this.paused = true;
   }
-  addEventListener(_type: 'seeked', listener: () => void): void {
-    this._listeners.add(listener);
+  addEventListener(type: string, listener: () => void): void {
+    if (!this._listeners.has(type)) this._listeners.set(type, new Set());
+    this._listeners.get(type)!.add(listener);
   }
-  removeEventListener(_type: 'seeked', listener: () => void): void {
-    this._listeners.delete(listener);
+  removeEventListener(type: string, listener: () => void): void {
+    this._listeners.get(type)?.delete(listener);
+  }
+  fire(type: string): void {
+    this._listeners.get(type)?.forEach((l) => l());
   }
   fireSeeked(): void {
-    this._listeners.forEach((l) => l());
+    this.fire('seeked');
   }
   get listenerCount(): number {
-    return this._listeners.size;
+    return [...this._listeners.values()].reduce((sum, set) => sum + set.size, 0);
   }
+}
+
+/** Como un `<video>` real: avisa `playing`/`waiting`, así el reloj lo espera. */
+class RealisticVideo extends FakeVideo {
+  readyState = 4;
+  seeking = false;
 }
 
 describe('MediaElementSync', () => {
@@ -477,6 +487,99 @@ describe('MediaElementSync', () => {
     video.fireSeeked();
     expect(playback.isPlaying).toBe(true);
     expect(video.plays).toBe(1);
+  });
+});
+
+describe('MediaElementSync: el reloj espera al video', () => {
+  it('al apretar reproducir, el reloj no avanza hasta que el video reproduce', () => {
+    const { playback, tick } = createPlayback();
+    const video = new RealisticVideo();
+    const sync = new MediaElementSync(playback, video);
+    playback.seekTime(2000);
+    playback.play();
+    expect(video.plays).toBe(1);
+    expect(sync.isHoldingClock).toBe(true);
+    tick(200); // el video todavía no arrancó
+    expect(playback.time).toBe(2000);
+    video.fire('playing');
+    expect(sync.isHoldingClock).toBe(false);
+    tick(100);
+    expect(playback.time).toBe(2100);
+    sync.dispose();
+  });
+
+  it('un salto reproduciendo espera al video y no se encadenan saltos', () => {
+    const { playback, tick } = createPlayback();
+    const video = new RealisticVideo();
+    const sync = new MediaElementSync(playback, video);
+    playback.play();
+    video.fire('playing');
+    tick(100);
+    playback.seekTime(6000);
+    expect(video.currentTime).toBe(6);
+    expect(sync.isHoldingClock).toBe(true);
+    // El video tarda en llegar: el reloj no se aleja ni se vuelve a saltar.
+    video.seeking = true;
+    tick(300);
+    tick(300);
+    expect(playback.time).toBe(6000);
+    expect(video.currentTime).toBe(6);
+    video.seeking = false;
+    video.fire('seeked');
+    expect(sync.isHoldingClock).toBe(false);
+    tick(40);
+    expect(playback.time).toBe(6040);
+    sync.dispose();
+  });
+
+  it('si el video se queda sin datos el reloj espera; y hay un tope por si nunca avisa', async () => {
+    const { playback, tick } = createPlayback();
+    const video = new RealisticVideo();
+    const sync = new MediaElementSync(playback, video, { maxHoldMs: 30 });
+    playback.play();
+    video.fire('playing');
+    tick(100);
+    video.fire('waiting');
+    expect(sync.isHoldingClock).toBe(true);
+    const at = playback.time;
+    tick(100);
+    expect(playback.time).toBe(at);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(sync.isHoldingClock).toBe(false);
+    tick(100);
+    expect(playback.time).toBe(at + 100);
+    sync.dispose();
+  });
+
+  it('un desfase chico se corrige con la velocidad, sin saltar', () => {
+    const { playback, tick } = createPlayback();
+    const video = new RealisticVideo();
+    const sync = new MediaElementSync(playback, video);
+    playback.seekTime(3000);
+    playback.play();
+    video.fire('playing');
+    tick(100);
+    // El video quedó 150 ms atrás: acelera (sin saltar).
+    video.currentTime = 2.95;
+    tick(20);
+    expect(video.currentTime).toBe(2.95);
+    expect(video.playbackRate).toBeCloseTo(1.08);
+    // Adelantado 100 ms: frena.
+    video.currentTime = playback.time / 1000 + 0.1;
+    tick(20);
+    expect(video.playbackRate).toBeLessThan(1);
+    // Alcanzado (el video avanza a la par en el próximo tick): velocidad normal.
+    video.currentTime = playback.time / 1000 + 0.02;
+    tick(20);
+    expect(video.playbackRate).toBe(1);
+    // Muy lejos (más de medio segundo): salta y espera.
+    video.currentTime = 1;
+    tick(20);
+    expect(video.currentTime).toBeCloseTo(playback.time / 1000);
+    expect(sync.isHoldingClock).toBe(true);
+    playback.pause();
+    expect(sync.isHoldingClock).toBe(false);
+    sync.dispose();
   });
 });
 

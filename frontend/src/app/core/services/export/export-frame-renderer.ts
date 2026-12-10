@@ -43,6 +43,13 @@ export interface FrameRenderOptions {
    * decodificaba desde el último cuadro clave). Sin esto, o si falla, se usa el `<video>`.
    */
   openFrameSource?(videoPath: string, fps: number): Promise<import('./frame-source-client').FrameSourceClient | null>;
+  /**
+   * Decodificador WebCodecs del video (por la URL del archivo): si se da y abre, se usa en
+   * vez de Rust. No va por defecto: medido el 2026-12-01 (Recording 9, 34 s, Radeon Vega 8)
+   * exportó en 115–133 s contra 65–98 s con Rust; subir cada `VideoFrame` del worker
+   * ocupaba más el hilo principal que los cuadros RGBA ya achicados de Rust.
+   */
+  openWebCodecsSource?(url: string): Promise<{ frameAt(seconds: number): Promise<VideoFrame>; close(): void } | null>;
   /** Usa un Pixel Buffer Object y una valla para no bloquear la interfaz mientras la GPU termina. */
   asynchronousGpuReadback?: boolean;
   /**
@@ -225,6 +232,8 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
   const controller = new PlaybackCanvasController(playback, bridge, medias, {
     canvasType: RenderingCanvasType.Annotation,
     allowEdition: false,
+    // Como el video exportado: en las pausas, calibración y tracking quedan en el cuadro congelado.
+    pauses: () => options.pauses ?? [],
     resolveFileUrl: options.resolveFileUrl,
     getUnits: options.getUnits,
     gpuRendererFactory: (c) => {
@@ -236,6 +245,7 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
   const video = document.createElement('video');
   let reader: PixelReader | null = null;
   let frames: import('./frame-source-client').FrameSourceClient | null = null;
+  let decoded: { frameAt(seconds: number): Promise<VideoFrame>; close(): void } | null = null;
   let prefetched: { target: number; frame: Promise<Uint8Array<ArrayBuffer>> } | null = null;
   /** Segundo del video que ya está en la textura (para no repetirlo en las pausas). */
   let shownTarget: number | null = null;
@@ -257,6 +267,12 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
       await once(video, 'loadeddata', 15000);
       if (video.readyState < 2) throw new Error(`No se pudo leer el video de '${timeline.name}'`);
       controller.setMediaElement(media.id, video);
+      decoded = await (options.openWebCodecsSource?.(url) ?? Promise.resolve(null)).catch((error: unknown) => {
+        console.warn('Sin WebCodecs para exportar; se usa la fuente de Rust', error);
+        return null;
+      });
+    }
+    if (media && !decoded) {
       frames = (await options.openFrameSource?.(getAbsolutePath(workspaceTimeline.workspace, media.video), fps).catch((error) => {
         console.warn('Sin fuente de cuadros de Rust; se usa el video del navegador', error);
         return null;
@@ -290,7 +306,10 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
           // En una pausa de la secuencia el cuadro del video es el mismo: no se vuelve
           // a pedir a Rust (8 MB por cuadro en 1080p) ni a subir a la GPU.
           const sameVideoFrame = target === shownTarget;
-          if (frames && !sameVideoFrame) {
+          if (decoded && !sameVideoFrame) {
+            // WebCodecs decodifica de corrido por delante: el cuadro exacto ya suele estar listo.
+            controller.videoRenderers[0]?.setExternalVideoFrame(await decoded.frameAt(target), target);
+          } else if (frames && !sameVideoFrame) {
             // El siguiente se pide ya: Rust lo decodifica mientras este se dibuja y se codifica.
             const frame = await (prefetched?.target === target ? prefetched.frame : frames.frameAt(target));
             prefetched = null;
@@ -339,6 +358,7 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
     return total;
   } finally {
     frames?.close();
+    decoded?.close();
     reader?.destroy();
     controller.tearDown(true);
     bridge.tearDown();

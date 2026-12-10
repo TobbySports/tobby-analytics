@@ -38,11 +38,13 @@ export abstract class BaseFieldRenderer<TOptions extends BaseFieldOptions = Base
     this.fieldModel = getFieldModel(options.type, options.length, options.width, options.rows, options.columns);
     const color = cssToThreeColor(options.lineColor.color);
     const resolution = new THREE.Vector2(this.renderEngine.getWidth(), this.renderEngine.getHeight());
-    const lineParams = { color, opacity: 1, transparent: true, linewidth: LineWidthPixels, vertexColors: false, resolution, depthWrite: false };
+    // Grosor en píxeles de la interfaz: con la escala de pantalla se ve igual de ancho.
+    const lineWidth = LineWidthPixels * this.renderEngine.getDisplayScale();
+    const lineParams = { color, opacity: 1, transparent: true, linewidth: lineWidth, vertexColors: false, resolution, depthWrite: false };
     this.lineContinuousMaterial = new LineMaterial(lineParams);
     this.lineDashedMaterial = new LineMaterial({ ...lineParams, dashed: true, dashScale: 75.0, dashSize: 1.0, gapSize: 1.0 });
     this.lineDashedMaterial.defines['USE_DASH'] = '';
-    this.pointMaterial = new THREE.PointsMaterial({ color, opacity: 1, transparent: true, size: LineWidthPixels, vertexColors: false, sizeAttenuation: false, depthWrite: false });
+    this.pointMaterial = new THREE.PointsMaterial({ color, opacity: 1, transparent: true, size: lineWidth, vertexColors: false, sizeAttenuation: false, depthWrite: false });
     this.textMaterial = new THREE.MeshBasicMaterial({ color, opacity: 1, transparent: true, side: THREE.DoubleSide, depthWrite: false });
     // La base aplico el anclaje antes de conocer la cancha.
     const anchor = options.anchorPointVisualization;
@@ -149,8 +151,12 @@ export abstract class BaseFieldRenderer<TOptions extends BaseFieldOptions = Base
   }
 
   protected override onResize(width: number, height: number): void {
-    this.lineContinuousMaterial.resolution.set(width, height);
-    this.lineDashedMaterial.resolution.set(width, height);
+    const lineWidth = LineWidthPixels * this.renderEngine.getDisplayScale();
+    for (const material of [this.lineContinuousMaterial, this.lineDashedMaterial]) {
+      material.resolution.set(width, height);
+      material.linewidth = lineWidth;
+    }
+    this.pointMaterial.size = lineWidth;
   }
 
   protected override onDestroy(): void {

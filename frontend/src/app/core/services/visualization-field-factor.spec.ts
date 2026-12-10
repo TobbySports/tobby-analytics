@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { scaleSizesToField } from './visualization.service';
+
+// Como la referencia (updatePayloadByFactor): al insertar una visualización 3D sus tamaños
+// pasan de unidades del lienzo a unidades de cancha con el factor 2D→3D del centro del video.
+describe('tamaños de visualizaciones 3D', () => {
+  it('escala radio, alto, letra, forma y ancho de línea con el factor', () => {
+    const ring = { radius: { value: 0.04 }, height: { value: 0.01 }, width: { value: 0.3 } };
+    scaleSizesToField('ring', ring, 0.5);
+    expect(ring.radius.value).toBeCloseTo(0.02);
+    expect(ring.height.value).toBeCloseTo(0.005);
+    // El ancho del aro no es un tamaño en la referencia.
+    expect(ring.width.value).toBe(0.3);
+
+    const text = { fontSize: { value: 0.155 } };
+    scaleSizesToField('text', text, 0.2);
+    expect(text.fontSize.value).toBeCloseTo(0.031);
+
+    const shape = { size: { x: { value: 0.13 }, y: { value: 0.03 } }, borderRadius: { value: 0.16 }, strokeWidth: { value: 0.2 } };
+    scaleSizesToField('shape-planar', shape, 2);
+    expect(shape.size.x.value).toBeCloseTo(0.26);
+    expect(shape.size.y.value).toBeCloseTo(0.06);
+    expect(shape.borderRadius.value).toBeCloseTo(0.32);
+    // El borde no se escala.
+    expect(shape.strokeWidth.value).toBe(0.2);
+
+    const line = { widthMultiplier: { value: 0.6 } };
+    scaleSizesToField('line', line, 0.5);
+    expect(line.widthMultiplier.value).toBeCloseTo(0.3);
+  });
+
+  it('también escala el tamaño de los destellos de las transiciones', () => {
+    const options = {
+      radius: { value: 1 },
+      transitionsIn: { values: [{ id: 'sprite', targetParams: [{ data: { options: { sizeAll: { value: 0.05 } } } }] }, { id: 'fade', targetParams: [] }] },
+    };
+    scaleSizesToField('halo', options, 0.5);
+    expect(options.transitionsIn.values[0].targetParams[0].data!.options.sizeAll.value).toBeCloseTo(0.025);
+    expect(options.radius.value).toBeCloseTo(0.5);
+  });
+});

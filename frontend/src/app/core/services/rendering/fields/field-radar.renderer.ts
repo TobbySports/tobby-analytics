@@ -13,6 +13,9 @@ import { RendererUserData, RenderingType, SceneUserData } from '../rendering.mod
 import { createLabelText, createTroikaText, TextMeshLike } from '../text/text-mesh';
 import { BaseFieldRenderer } from './base-field.renderer';
 
+
+/** Grosor del borde de los jugadores en el radar, en píxeles de la interfaz. */
+const RadarBorderPixels = 2.0;
 /** Un jugador que puede aparecer en el radar. */
 export interface RadarTrack {
   trackId: string;
@@ -81,7 +84,7 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
     const border = new THREE.Shape().arc(0.0, 0.01, 1.0, 0.0, Math.PI * 2.0, false);
     this._borderGeometry = new LineGeometry().setPositions(border.getPoints(64).flatMap((p) => [p.x, p.y, 0]));
     const borderMaterial = this.lineContinuousMaterial.clone();
-    borderMaterial.linewidth = 2.0;
+    borderMaterial.linewidth = RadarBorderPixels * this.renderEngine.getDisplayScale();
     borderMaterial.depthTest = true;
     this._borderMaterials = [borderMaterial, borderMaterial.clone(), borderMaterial.clone()];
 
@@ -93,6 +96,7 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
     this.setCamera3d(options.camera3d);
     this.setVisibility3dAnnotations(options.visibility3dAnnotations.selected);
     this._createMeshes();
+    this.setTrackSource(context.radarTrackSource ?? null);
     this.renderEngine.on('orderPreStage', this._onOrderPreStage);
   }
 
@@ -197,10 +201,15 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
     this.markRenderAsDirty();
   }
 
-  /** En 3D: camara virtual propia o la camara 3D del lienzo. */
+  /**
+   * En 3D: cámara virtual propia o la del video. Sin cámara propia la escena no fija
+   * ninguna y el motor usa la cámara activa en cada cuadro (la calibrada si hay): así el
+   * «Radar de Campo 3D» queda sobre la cancha del video. Antes quedaba fija la cámara
+   * genérica y los jugadores se dibujaban fuera de la vista.
+   */
   setUseCamera3d(use: boolean): void {
     const data = this._scene.userData as SceneUserData;
-    data.camera = this.is3d ? (use ? this._camera3d : this.renderEngine.getCamera3d()) : undefined;
+    data.camera = this.is3d && use ? this._camera3d : undefined;
     this.markRenderAsDirty();
   }
 
@@ -280,7 +289,10 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
 
   protected override onResize(width: number, height: number): void {
     super.onResize(width, height);
-    this._borderMaterials.forEach((material) => material.resolution.set(width, height));
+    this._borderMaterials.forEach((material) => {
+      material.resolution.set(width, height);
+      material.linewidth = RadarBorderPixels * this.renderEngine.getDisplayScale();
+    });
     this._camera3d.aspect = height > 0 ? width / height : 1;
     this._camera3d.updateProjectionMatrix();
     this._updatePositions(this.context.timeCode?.frameCount ?? 0);

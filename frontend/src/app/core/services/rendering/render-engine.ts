@@ -92,6 +92,7 @@ export class RenderEngine {
   private _height = 720;
   private _viewport: THREE.Vector4 | null = null;
   private _pixelRatio = 1.0;
+  private _displayScale = 1.0;
   private _resolutionFactor = 1.0;
   private _backgroundColor: THREE.Color | null = null;
   private _backgroundScene: THREE.Scene | null = new THREE.Scene();
@@ -109,6 +110,8 @@ export class RenderEngine {
   private readonly _camera2d = new THREE.OrthographicCamera(0, 16 / 9, 0, 1, 0, 10);
   private readonly _camera3d = new THREE.PerspectiveCamera(54.0, 16 / 9, 0.01, 100.0);
   private _calibratedCamera3d: THREE.Camera | null = null;
+  /** El video tiene calibración pero no en este cuadro: lo 3D sobre la cancha no se dibuja. */
+  private _calibrationGap = false;
   private readonly _camera: Camera2dState = {
     center: { x: 0, y: 0 },
     zoom: 1.0,
@@ -243,10 +246,38 @@ export class RenderEngine {
     if (!(t >= 0)) return null;
     return { x: near.x + t * (far.x - near.x), y: near.y + t * (far.y - near.y) };
   }
+  /** Lo inverso de `groundPointAtCanvas`: dónde se ve en el lienzo 2D un punto del césped. */
+  canvasPointOfGround(x: number, y: number): Point2 | null {
+    const camera = this.getActiveCamera3d();
+    camera.updateMatrixWorld();
+    const ndc = new THREE.Vector3(x, y, 0).project(camera);
+    if (![ndc.x, ndc.y].every(Number.isFinite)) return null;
+    const camera2d = this._camera2d;
+    camera2d.updateMatrixWorld();
+    const point = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(camera2d);
+    return { x: point.x, y: point.y };
+  }
+  /**
+   * Marca un cuadro sin calibración en un video calibrado (fuera del tramo o en un
+   * hueco). Ahí los dibujos 3D se verían con la cámara genérica, flotando en cualquier
+   * lugar: se ocultan hasta que vuelva a haber un cuadro calibrado.
+   */
+  setCalibrationGap(gap: boolean): void {
+    if (gap === this._calibrationGap) return;
+    this._calibrationGap = gap;
+    this.markRenderAsDirty();
+  }
+  get calibrationGap(): boolean {
+    return this._calibrationGap;
+  }
   setCalibratedCamera3d(camera: THREE.Camera | null): void {
     // La misma cámara (o seguir sin cámara) no cambia nada en pantalla.
     if (camera === this._calibratedCamera3d) return;
     this._calibratedCamera3d = camera;
+    // Los dibujos 3D que siguen jugadores llevan los pies al césped con esta cámara: con
+    // otra (ej. al cambiar el zoom en pausa) se recalculan; antes quedaban corridos hasta
+    // el siguiente cuadro.
+    this.markUpdateAsDirty('calibrated-camera');
     this.markRenderAsDirty();
   }
   getWidth(): number {
@@ -261,6 +292,24 @@ export class RenderEngine {
   }
   getPixelRatio(): number {
     return this._pixelRatio;
+  }
+  /**
+   * Píxeles de pantalla por píxel de la interfaz (la escala de Windows, ej. 1,5 al 150 %).
+   * Como en la referencia, el lienzo ya mide en píxeles de pantalla; esto es para que lo
+   * que se mide en píxeles (grosor de las líneas de la cancha, sombras) se vea igual de ancho.
+   */
+  getDisplayScale(): number {
+    return this._displayScale;
+  }
+  setDisplayScale(scale: number): void {
+    const next = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    if (next === this._displayScale) {
+      return;
+    }
+    this._displayScale = next;
+    // Avisa como un cambio de tamaño: los renderers recalculan sus grosores en píxeles.
+    this._sizeIsDirty = true;
+    this.markUpdateAsDirty('display-scale');
   }
   getResolutionFactor(): number {
     return this._resolutionFactor;
@@ -888,6 +937,9 @@ export class RenderEngine {
     for (const scene of this._scenes) {
       gpu.clearDepth();
       const data = scene.userData as SceneUserData;
+      if (data.is3d && !data.camera && this._calibrationGap) {
+        continue;
+      }
       const camera = data.camera ?? (data.is3d ? this.getActiveCamera3d() : this._camera2d);
       if (!camera.visible) {
         continue;

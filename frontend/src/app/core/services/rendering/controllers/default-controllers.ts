@@ -16,6 +16,7 @@ import { VideoRenderer } from '../media/video.renderer';
 import { ChromaKeyRenderer } from '../effects/chroma-key.renderer';
 import { HaloRenderer, RadarRenderer, RingRenderer, Shape3dRenderer } from '../effects/marker.renderers';
 import { OffsideRenderer, TeamSizeRenderer, TrailOptions, TrailRenderer } from '../effects/tracking-overlays.renderers';
+import { SurfaceOptions, SurfaceRenderer } from '../effects/surface.renderer';
 import { DraggerOptions, DraggerRenderer, MagnifierRenderer } from '../effects/video-effects.renderers';
 import type { BaseObjectRenderer } from '../base-object.renderer';
 import { RendererController } from './renderer.controller';
@@ -212,7 +213,8 @@ export class DraggerController extends RendererController<DraggerOptions, Dragge
  * Registro con los tipos que ya tienen renderer (video, lienzo, canchas,
  * lineas, poligonos, mano alzada, circulos, formas planas, textos, slides,
  * pizarras, sprites, grupos, marcadores (anillo, halo, radar, forma 3D),
- * lupa, arrastrador, chroma key, estelas, fuera de juego y tamano de equipo).
+ * lupa, arrastrador, chroma key, estelas, fuera de juego, tamano de equipo y
+ * superficie).
  * Cada tanda de visualizaciones agrega los suyos.
  */
 export function createDefaultRenderingController(): RenderingController {
@@ -241,5 +243,6 @@ export function createDefaultRenderingController(): RenderingController {
     .register(VideoComponentType.Trace, new TrailController((c, id, o, t) => new TrailRenderer(c, id, o, VideoComponentType.Trace, t)))
     .register(VideoComponentType.FutureTrail, new TrailController((c, id, o, t) => new TrailRenderer(c, id, o, VideoComponentType.FutureTrail, t)))
     .register(VideoComponentType.Offside, new EffectController((c, id, o, t) => new OffsideRenderer(c, id, o, VideoComponentType.Offside, t)))
-    .register(VideoComponentType.TeamSize, new EffectController((c, id, o, t) => new TeamSizeRenderer(c, id, o, VideoComponentType.TeamSize, t)));
+    .register(VideoComponentType.TeamSize, new EffectController((c, id, o, t) => new TeamSizeRenderer(c, id, o, VideoComponentType.TeamSize, t)))
+    .register(VideoComponentType.Surface, new EffectController<SurfaceOptions, SurfaceRenderer>((c, id, o, t) => new SurfaceRenderer(c, id, o, VideoComponentType.Surface, t)));
 }

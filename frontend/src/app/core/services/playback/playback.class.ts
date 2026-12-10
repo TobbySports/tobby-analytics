@@ -96,6 +96,11 @@ export class Playback {
   private _wasPlayingBeforeSeek = false;
   private _wasPlayingReverseBeforeSeek = false;
   private _playAfterSeekTimeout: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Quienes retienen el reloj (ej. el `<video>` que está arrancando o saltando): mientras
+   * haya alguno, reproducir no avanza el tiempo. Así el reloj no se adelanta al video.
+   */
+  private readonly _clockHolds = new Set<object>();
   private _isLive = false;
   private _allowBuffering = false;
   private _isBuffering = false;
@@ -437,6 +442,20 @@ export class Playback {
     }
   }
 
+  /**
+   * Retiene o suelta el reloj mientras se reproduce (`owner` identifica a quien lo pide;
+   * varios pueden retenerlo a la vez). Al soltarlo sigue desde donde quedó, sin saltar.
+   */
+  holdClock(owner: object, held: boolean): void {
+    if (held) this._clockHolds.add(owner);
+    else this._clockHolds.delete(owner);
+  }
+
+  /** Si algo retiene el reloj (el video todavía no lo alcanzó). */
+  get isClockHeld(): boolean {
+    return this._clockHolds.size > 0;
+  }
+
   /** El video ya llego al frame pedido: si habia un "play con seek", arranca. */
   markSeekAsReady(broadcast = true): void {
     if (this._playAfterSeekTimeout) {
@@ -749,7 +768,8 @@ export class Playback {
     }
     let pause = false;
     let seekToLive = false;
-    if (this._isPlaying) {
+    // Retenido (el video arrancando o saltando): el tiempo espera, sin acumular.
+    if (this._isPlaying && !this._clockHolds.size) {
       const direction = this._isPlayingReverse ? -1 : 1;
       const time = Math.max(0, this._time) + this._dt * direction * this._speedFactor;
       this._frame = Math.round(time * 0.001 * this._fps);

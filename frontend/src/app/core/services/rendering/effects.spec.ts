@@ -166,6 +166,26 @@ describe('marcadores', () => {
     expect(((ring.ringMesh.material as THREE.ShaderMaterial).uniforms['color'].value as THREE.Color).getHexString()).toBe('ff0000');
   });
 
+  it('anillo, halo y radar crecen con el ancho físico del jugador como la referencia', () => {
+    let width = 0.04;
+    const { add } = setup({ playerPosition: () => ({ x: 0.5, y: 0.5, w: width, h: 0.12 }) });
+    const tracking = { isTracking: { checked: true }, trackIds: { values: ['7'] } };
+    const ringOptions = createRingAnnotationOptions(tracking as any, null, 'tracked-ring', null, null) as any;
+    const haloOptions = createHaloOptions(tracking as any, null, 'tracked-halo', null, null) as any;
+    const radarOptions = createRadarOptions(tracking as any, null, 'tracked-radar', null, null) as any;
+    const ring = add<RingRenderer>('tracked-ring', VideoComponentType.Ring, ringOptions);
+    const halo = add<HaloRenderer>('tracked-halo', VideoComponentType.Halo, haloOptions);
+    const radar = add<RadarRenderer>('tracked-radar', VideoComponentType.Radar, radarOptions);
+    const physicalRadius = (mesh: THREE.Object3D, owner: BaseObjectRenderer) => mesh.scale.x * owner.groupObject.scale.x;
+    const before = [physicalRadius(ring.ringMesh, ring), physicalRadius(halo.ringMesh.parent!, halo), physicalRadius(radar.radarMesh, radar)];
+    width = 0.12;
+    ring.update(null);
+    halo.update(null);
+    radar.update(null);
+    const after = [physicalRadius(ring.ringMesh, ring), physicalRadius(halo.ringMesh.parent!, halo), physicalRadius(radar.radarMesh, radar)];
+    after.forEach((value, index) => expect(value).toBeGreaterThan(before[index]));
+  });
+
   it('la forma 3D conserva volumen, profundidad y escalado en cubo, esfera y cilindro', () => {
     const { add, rendering, engine } = setup();
     const options = createShape3dOptions({
@@ -374,9 +394,11 @@ describe('estelas', () => {
   it('como la referencia: el rastro es todo el recorrido y se ve lo que el jugador ya paso', () => {
     const { trail, tick, requests } = trailSetup(false);
     tick(trail, 1500);
-    // Se dibuja el recorrido entero del tiempo de la estela (al reves: desde el final).
-    expect(bbox(trail.lineMesh).max.x).toBeCloseTo(0.4, 1);
-    expect(bbox(trail.lineMesh).min.x).toBeLessThan(0.02);
+    // Se dibuja el recorrido entero del tiempo de la estela (al reves: desde el final), en
+    // coordenadas absolutas de la cancha: la geometría es relativa a la posición del dibujo.
+    const origin = trail.rootGroupObject.position.x;
+    expect(bbox(trail.lineMesh).max.x + origin).toBeCloseTo(0.4, 1);
+    expect(bbox(trail.lineMesh).min.x + origin).toBeLessThan(0.02);
     const material = trail.lineMesh.material as RibbonLineMaterial;
     expect(material.settings.style).toBe('freehand');
     const early = trail.visibleFrom;
@@ -398,7 +420,7 @@ describe('estelas', () => {
     expect(trail.visibleFrom).toBeGreaterThan(0.5);
     // La flecha termina en el ultimo punto (como la referencia) y es mas ancha que la estela.
     const bounds = bbox(trail.lineMesh);
-    expect(bounds.max.x).toBeCloseTo(0.4, 1);
+    expect(bounds.max.x + trail.rootGroupObject.position.x).toBeCloseTo(0.4, 1);
     const next = structuredClone(options);
     next.endTime = 4000;
     rendering.updateRenderer('trail', VideoComponentType.FutureTrail, options, next);
@@ -539,6 +561,54 @@ function addBuiltin(env: ReturnType<typeof setup>, presetId: string, rootExtra: 
     },
   };
 }
+
+describe('integridad física de los 70 presets', () => {
+  it('todos se construyen, actualizan y conservan transformaciones/geometrías finitas con datos dinámicos', () => {
+    const team = (index: 0 | 1) => index === 0
+      ? { left: 0.15, right: 0.55, bottom: 0.1, top: 0.5 }
+      : { left: 0.45, right: 0.85, bottom: 0.15, top: 0.55 };
+    const tracking: TrackingOverlaySource = {
+      getTrail: () => [{ time: 0, x: 0.2, y: 0.2 }, { time: 2500, x: 0.5, y: 0.35 }, { time: 5000, x: 0.75, y: 0.25 }],
+      getTeamBounds: (_media, index) => team(index),
+      getFieldHeight: () => 68 / 105,
+      getFieldLength: () => 105,
+    };
+    const radarSource = {
+      tracks: () => [{ trackId: '1', teamIndex: 0, number: 7, order: 0 }, { trackId: '3', teamIndex: 1, number: 9, order: 1 }],
+      position: (id: string) => id === '1' ? [0.3, 0.2] as [number, number] : [0.7, 0.4] as [number, number],
+      ball: () => [0.58, 0.32] as [number, number],
+    };
+    let count = 0;
+    for (const data of BuiltinPresetsData) {
+      const preset = toBuiltinVisualization(data);
+      const env = setup({
+        trackingSource: tracking,
+        radarTrackSource: radarSource,
+        getFieldCalibration: () => ({ lengthM: 105, widthM: 68 }),
+        playerPosition: () => ({ x: 0.5, y: 0.5, w: 0.04, h: 0.12 }),
+        playerName: (id) => `Jugador ${id}`,
+        playerSpeed: () => 8,
+        playerDistance: () => 12,
+        playerDistanceCovered: () => 30,
+        loadImageTexture: async () => null,
+      });
+      const pieces = addBuiltin(env, preset.id.replace('builtin|', ''));
+      const renderers = [...new Set([pieces.root, ...pieces.children])];
+      for (const renderer of renderers) {
+        env.tick(renderer, 2500);
+        renderer.rootGroupObject.updateMatrixWorld(true);
+        renderer.rootGroupObject.traverse((object) => {
+          expect([...object.position.toArray(), ...object.scale.toArray(), ...object.quaternion.toArray()].every(Number.isFinite), `${preset.name}: transformación inválida`).toBe(true);
+          const position = (object as THREE.Mesh).geometry?.getAttribute?.('position') as THREE.BufferAttribute | undefined;
+          if (position) expect(Array.from(position.array as ArrayLike<number>).every(Number.isFinite), `${preset.name}: geometría inválida`).toBe(true);
+        });
+      }
+      [...renderers].reverse().forEach((renderer) => renderer.destroy());
+      count += 1;
+    }
+    expect(count).toBe(70);
+  });
+});
 
 
 describe('regresiones de la revisión de efectos', () => {

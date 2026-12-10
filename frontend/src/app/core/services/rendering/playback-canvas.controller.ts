@@ -13,10 +13,11 @@ import type { WorkspaceTimeline } from '../organizer/organizer-bridges';
 import type { Playback } from '../playback/playback.class';
 import type { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.class';
 import { AnimationPlaybackState, RendererAnimationEngine } from './animations/renderer-animation-engine';
-import type { BaseObjectRenderer, PlayerFoot, RenderingContext } from './base-object.renderer';
+import type { BaseObjectRenderer, PlayerFoot, RenderingContext, VideoFrameSourceLike } from './base-object.renderer';
 import { CanvasRenderer } from './media/canvas.renderer';
 import { loadAnimatedFrames, loadStaticTexture } from './media/image-loading';
 import { createAnimationSprite } from './media/image.renderers';
+import { FieldRadarRenderer, type RadarTrackSource } from './fields/field-radar.renderer';
 import { VideoRenderer } from './media/video.renderer';
 import { GpuRendererFactory, RenderEngine } from './render-engine';
 import { RenderingCanvasType } from './rendering.model';
@@ -34,19 +35,33 @@ import type { FieldCalibrationPlayer } from './binary-data/field-calibration-pla
 import { fieldCalibrationVertices } from './tracking/field-calibration.overlay';
 import { fieldCalibrationCamera } from './tracking/field-calibration.camera';
 import { TrailRenderer, type TeamBounds, type TrackingOverlaySource, type TrailSample } from './effects/tracking-overlays.renderers';
+import { SurfaceRenderer, type SurfaceFrames, type SurfaceSource } from './effects/surface.renderer';
+import { readBinaryFile, SurfaceHandler, SurfaceLibrary } from './binary-data/surface-player';
+import { getAbsolutePath } from '../../utils/workspace.utils';
+import { mediaTimeAt, type SequencePause } from '../playback/pauses';
 
 /**
  * Conecta el reloj de un reproductor con un motor de dibujo: cada salto
  * actualiza todo, cada tick actualiza lo que haga falta y dibuja, y la
  * calidad sigue la preferencia del reproductor.
  */
-export function connectPlaybackToEngine(playback: Playback, engine: RenderEngine, animations: RendererAnimationEngine | null = null, beforeRender: () => void = () => {}): Subscription {
+/** Dibujos de línea que en 3D guardan sus puntos en coordenadas de cancha. */
+const FieldLineTypes: readonly VideoComponentType[] = [VideoComponentType.Line, VideoComponentType.Polygon, VideoComponentType.Freehand];
+
+export function connectPlaybackToEngine(
+  playback: Playback,
+  engine: RenderEngine,
+  animations: RendererAnimationEngine | null = null,
+  beforeRender: () => void = () => {},
+  beforeUpdate: () => void = () => {},
+): Subscription {
   const subscription = new Subscription();
   let accumulated = 0;
   const state = (): AnimationPlaybackState => ({ isPlaying: playback.isPlaying, isSeeking: playback.isSeeking, frameDuration: 1000 / playback.fps });
   subscription.add(
     playback.seek$.subscribe((event) => {
       animations?.seek(event.timeCode.timeCount, accumulated, state());
+      beforeUpdate();
       engine.seek(event.timeCode);
       beforeRender();
       engine.render();
@@ -68,6 +83,7 @@ export function connectPlaybackToEngine(playback: Playback, engine: RenderEngine
           animations.seek(playback.time, accumulated, current);
         }
       }
+      beforeUpdate();
       engine.update(event.timeCode);
       beforeRender();
       engine.render();
@@ -92,16 +108,32 @@ export interface PlaybackCanvasOptions {
   onPolygonChange?(points: number): void;
   /** Vuelve a selección después de completar cualquier dibujo. */
   onDrawingFinished?(): void;
+  /** Explica por qué un dibujo dependiente de la cancha no pudo guardarse. */
+  onDrawingRejected?(reason: 'field-calibration-required'): void;
   saveAnnotation?(document: AnnotationDocument): void;
   /** Alt + arrastrar (como la referencia): copia el dibujo corrido (dx, dy) en el espacio de su grupo. */
   duplicateAnnotation?(id: string, dx: number, dy: number): void;
   canvasType: RenderingCanvasType;
   allowEdition?: boolean;
+  /**
+   * Pausas de la secuencia (en ellas el video queda quieto y el reloj sigue). La calibración,
+   * el tracking y los rastros se leen en el tiempo del video, como la referencia: sin esto,
+   * después de una pausa los dibujos quedaban corridos tanto como durara la pausa.
+   */
+  pauses?(): readonly SequencePause[];
   gpuRendererFactory?: GpuRendererFactory;
   /** URL de un archivo del disco (habilitado por Rust); sin esto no se cargan imagenes. */
   resolveFileUrl?(path: string): Promise<string | null>;
   /** Como la referencia: el video pasa directo a la GPU (por defecto) o copiado por la CPU. */
   directGpuRendering?: boolean;
+  /**
+   * El video del lienzo se decodifica con WebCodecs en un worker (cuadro exacto, igual a los
+   * dibujos) en vez de tomarlo del `<video>`, que queda para el audio. Apagado por defecto:
+   * medido el 2026-12-01 en la PC de referencia (Radeon Vega 8), mostraba 27–29 cuadros
+   * distintos por segundo contra 39–44 del `<video>` (subir cada `VideoFrame` y decodificar
+   * dos veces le pesa a la GPU). La exportación usa WebCodecs por su cuenta.
+   */
+  webCodecsVideo?: boolean;
   /** Unidades de velocidad y distancia elegidas en los ajustes. */
   getUnits?: RenderingContext['getUnits'];
 }
@@ -122,7 +154,7 @@ export class PlaybackCanvasController {
   private _tool: DrawingTool | null = null;
   private _creation: { source: AnnotationDocument; start: { x: number; y: number }; path: { x: number; y: number }[] } | null = null;
   /** Línea de una visualización recién insertada que todavía no se dibujó (largo cero), mientras se arrastra. */
-  private _lineDraw: { source: AnnotationDocument; start: THREE.Vector3; parent: THREE.Object3D | null } | null = null;
+  private _lineDraw: { source: AnnotationDocument; start: THREE.Vector3; parent: THREE.Object3D | null; is3d: boolean } | null = null;
   private _polygon: { source: AnnotationDocument; points: { x: number; y: number }[] } | null = null;
   private _pointIndex: number | null = null;
   private _resizeCorner: { x: -1 | 1; y: -1 | 1 } | null = null;
@@ -147,6 +179,22 @@ export class PlaybackCanvasController {
   /** Indicación de tracking de jugadores (cajas del tracking de clip completo). */
   private _playerTracks: PlayerTracksOverlay | null = null;
   private _playerPositionSource: PlayerTrackSource | null = null;
+  private readonly _trackingMetricCache = new Map<string, number | null>();
+  private readonly _radarTrackSource: RadarTrackSource = {
+    tracks: () => this._radarTracks(),
+    position: (trackId) => {
+      const mediaId = this._videoRenderers[0]?.media?.id ?? null;
+      const id = Number(trackId);
+      if (!mediaId || !Number.isFinite(id)) return null;
+      const point = this._trackedFieldPoint(mediaId, this._playback.time, id);
+      return point ? [point.x, point.y] : null;
+    },
+    ball: () => {
+      const mediaId = this._videoRenderers[0]?.media?.id ?? null;
+      const point = mediaId ? this._trackedBallPoint(mediaId, this._playback.time) : null;
+      return point ? [point.x, point.y] : null;
+    },
+  };
   private readonly _trackingOverlaySource: TrackingOverlaySource = {
     getTrail: (rendererId, mediaId, start, end) => this._trackedTrail(rendererId, mediaId, start, end),
     getTeamBounds: (mediaId, team, time) => this._teamBounds(mediaId, team, time),
@@ -155,6 +203,12 @@ export class PlaybackCanvasController {
       return file ? file.fieldWidthM / file.fieldLengthM : null;
     },
     getFieldLength: () => this._fieldCalibrationPlayer?.file.fieldLengthM ?? null,
+  };
+  /** Superficies de los medias: se leen la primera vez que una anotación las pide. */
+  private readonly _surfaceLibrary = new SurfaceLibrary(readBinaryFile);
+  private readonly _surfaceHandlers = new Map<string, SurfaceHandler | null>();
+  private readonly _surfaceSource: SurfaceSource = {
+    getSurface: (mediaId, surfaceId, index) => this._surface(mediaId, surfaceId, index),
   };
   private _playerPick: ((pick: PlayerPick) => void) | null = null;
   /** Copias de los dibujos que siguen a varios jugadores (ver `expandTrackCopies`). */
@@ -209,7 +263,19 @@ export class PlaybackCanvasController {
       createAnimationSprite: (owner, spriteId, options) => createAnimationSprite(owner, spriteId, options),
       playerPosition: (trackId) => this._playerPosition(trackId),
       playerName: (trackId) => this._playerPositionSource?.playerName?.(this._videoRenderers[0]?.media?.id ?? null, Number(trackId)) ?? null,
+      playerSpeed: (mediaId, trackId, timeMs) => this._playerSpeed(mediaId, trackId, timeMs),
+      playerDistance: (mediaId, fromTrackId, toTrackId, timeMs) => this._playerDistance(mediaId, fromTrackId, toTrackId, timeMs),
+      playerDistanceCovered: (mediaId, trackId, startMs, endMs) => this._playerDistanceCovered(mediaId, trackId, startMs, endMs),
       trackingSource: this._trackingOverlaySource,
+      radarTrackSource: this._radarTrackSource,
+      surfaceSource: this._surfaceSource,
+      mediaTimeMs: (timelineMs) => mediaTimeAt(timelineMs, this._options.pauses?.() ?? []),
+      openVideoFrameSource: async (url) => {
+        if (_options.webCodecsVideo !== true || _options.directGpuRendering === false) return null;
+        // En un worker: con el hilo principal ocupado dibujando, la decodificación no avanzaba.
+        const { WorkerVideoFrameSource } = await import('./media/webcodecs/worker-frame-source');
+        return (await WorkerVideoFrameSource.open(url)) as VideoFrameSourceLike | null;
+      },
       getUnits: _options.getUnits,
       getTimelineInfo: () => {
         const timeline = _bridge.workspaceTimeline?.timeline;
@@ -248,11 +314,18 @@ export class PlaybackCanvasController {
     this._canvasRenderer = new CanvasRenderer(this._context, `canvas|${this._playback.id}`, createCanvasRendererOptions({}, null, null));
     this._canvasRenderer.create();
     this._canvasRenderer.markAsReady();
-    this._subscriptions.add(connectPlaybackToEngine(this._playback, this.engine, this.animations, () => {
-      this._updateAnnotationVisibility();
-      this._updatePlayerTracks();
-      this._updateFieldCalibration();
-    }));
+    this._subscriptions.add(connectPlaybackToEngine(
+      this._playback,
+      this.engine,
+      this.animations,
+      () => {
+        this._updateAnnotationVisibility();
+        this._updatePlayerTracks();
+      },
+      // La cámara calibrada (que sigue al zoom y al desplazamiento) va antes de actualizar
+      // los dibujos: los que siguen jugadores la usan para llevar los pies al césped.
+      () => this._updateFieldCalibration(),
+    ));
     this._subscriptions.add(this._bridge.workspaceTimeline$.subscribe((workspaceTimeline) => this._onWorkspaceTimeline(workspaceTimeline)));
     if ('addEventListener' in canvas) this.input.attach(canvas as HTMLCanvasElement);
     // Con zoom, arrastrar el video (no un dibujo) con el boton izquierdo mueve la vista.
@@ -329,7 +402,11 @@ export class PlaybackCanvasController {
       this._preview(null, polygon.source._id);
       return false;
     }
-    const next = polygonFromPoints(polygon.source, polygon.points);
+    const next = this._withFieldPoints(polygonFromPoints(polygon.source, polygon.points));
+    if (!next) {
+      this._rejectFieldDrawing(polygon.source._id);
+      return false;
+    }
     this._preview(next);
     this._saveAnnotation(next);
     this.input.setSelection([next._id]);
@@ -342,21 +419,88 @@ export class PlaybackCanvasController {
     this._options.onDrawingFinished?.();
   }
 
-  private _saveAnnotation(document: AnnotationDocument): void {
-    this._options.saveAnnotation?.(this._withFieldPosition(document));
+  /**
+   * Guarda un dibujo. `creating`: es nuevo (recién dibujado o puesto con un clic); solo
+   * entonces se rechaza si necesita la cancha y el cuadro no está calibrado. Al editar
+   * uno existente (moverlo, cambiar un punto) nunca se descarta ni se quita de pantalla.
+   */
+  private _saveAnnotation(document: AnnotationDocument, creating = false): void {
+    const next = this._withFieldPosition(document, creating);
+    if (!next) {
+      this._rejectFieldDrawing(document._id);
+      return;
+    }
+    this._options.saveAnnotation?.(next);
   }
 
-  /** Convierte el punto elegido sobre el video a una posición estable de cancha. */
-  private _withFieldPosition(document: AnnotationDocument): AnnotationDocument {
-    if (document.innerType !== VideoComponentType.Shape3d || document.parentId) return document;
+  private _rejectFieldDrawing(id: string): void {
+    this._preview(null, id);
+    this._options.onDrawingRejected?.('field-calibration-required');
+    this._finishDrawingTool();
+  }
+
+  /**
+   * Convierte el punto elegido sobre el video a una posición estable de cancha.
+   * Con `creating`, devuelve null si el dibujo necesita la cancha y el cuadro actual
+   * no tiene calibración (se guardaría invisible). Al editar, sin calibración queda
+   * como estaba (no se descarta).
+   */
+  private _withFieldPosition(document: AnnotationDocument, creating = false): AnnotationDocument | null {
+    if (document.parentId) return document;
+    // Las formas planas 3D también viven en coordenadas del césped. Sin una cámara
+    // calibrada su gesto usa la cámara genérica y termina guardado fuera del vídeo.
+    if (document.innerType === VideoComponentType.ShapePlanar && document.options?.['is3d']?.checked) {
+      return !creating || this._hasActiveFieldCalibration() ? document : null;
+    }
+    if (document.innerType !== VideoComponentType.Shape3d) return document;
     const position = document.options?.['position'] as { x?: { value?: number }; y?: { value?: number } } | undefined;
     const x = position?.x?.value;
     const y = position?.y?.value;
-    if (typeof x !== 'number' || typeof y !== 'number') return document;
+    if (typeof x !== 'number' || typeof y !== 'number') return creating ? null : document;
+    // Siempre desde la posición actual: al moverlo, el punto de la cancha cambia con él.
     const field = this._fieldPointAtCanvas(x, y);
+    if (!field) return creating ? null : document;
     const next = structuredClone(document);
     next.options!['fieldPosition'] = field;
     return next;
+  }
+
+  /**
+   * Mueve un dibujo como lo arrastra el ratón. Un dibujo 3D (forma plana, línea, polígono,
+   * mano alzada...) tiene posición en unidades de cancha: el desplazamiento de pantalla se
+   * lleva al césped desde donde se ve el dibujo (antes se sumaba tal cual y saltaba; en una
+   * línea con jugador, unos 35 m por un arrastre corto). Si sigue a un jugador, su posición
+   * es un desplazamiento desde los pies y se le suma lo mismo. Sin cámara calibrada, se
+   * mueve en pantalla.
+   */
+  private _translateForDrag(original: AnnotationDocument, dx: number, dy: number): AnnotationDocument {
+    const options = original.options;
+    if (original.parentId || original.innerType === VideoComponentType.Shape3d || !options?.['is3d']?.checked || !this._hasActiveFieldCalibration()) {
+      return translateAnnotation(original, dx, dy);
+    }
+    const position = options['position'] as { x: { value: number }; y: { value: number }; z?: { value: number } } | undefined;
+    if (!position) return original;
+    const anchor = this._dragAnchor ?? new THREE.Vector3(position.x.value, position.y.value, 0);
+    const onScreen = this.engine.canvasPointOfGround(anchor.x, anchor.y);
+    const moved = onScreen ? this.engine.groundPointAtCanvas(onScreen.x + dx, onScreen.y + dy) : null;
+    if (!moved) return original;
+    const next = structuredClone(original);
+    next.options!['position'] = { ...position, x: { value: position.x.value + moved.x - anchor.x }, y: { value: position.y.value + moved.y - anchor.y } };
+    return next;
+  }
+
+  /** Lugar del mundo del dibujo que se arrastra, al empezar el arrastre. */
+  private _dragAnchor: THREE.Vector3 | null = null;
+
+  /** Tiempo del archivo de video (ms) que se ve en ese momento de la secuencia (descuenta las pausas). */
+  private _videoTimeMs(timelineMs: number, media: TimelineMedia): number {
+    return mediaTimeAt(timelineMs, this._options.pauses?.() ?? []) + (media.video.fromTime ?? 0);
+  }
+
+  private _hasActiveFieldCalibration(): boolean {
+    const player = this._fieldCalibrationPlayer;
+    const media = this._bridge.workspaceTimeline?.timeline.medias[0];
+    return !!player && !!media && !!player.frameAt(this._videoTimeMs(this._playback.time, media));
   }
 
   private _fieldPointAtCanvas(x: number, y: number): { x: number; y: number } | null {
@@ -365,9 +509,32 @@ export class PlaybackCanvasController {
     const media = this._bridge.workspaceTimeline?.timeline.medias[0];
     if (!player || !video || !media) return null;
     const uv = video.canvasToUv(x, y);
-    const timeMs = this._playback.time + (media.video.fromTime ?? 0);
+    const timeMs = this._videoTimeMs(this._playback.time, media);
     const field = uv ? player.unproject(uv[0] * player.file.videoWidth, uv[1] * player.file.videoHeight, timeMs) : null;
     return field ? { x: field.x / player.file.fieldLengthM, y: field.y / player.file.fieldLengthM } : null;
+  }
+
+  /**
+   * Líneas 3D (línea, polígono, mano alzada, como la «Distancia»): el gesto da puntos del
+   * lienzo y en 3D se guardan en coordenadas de cancha (como la referencia). Cada punto se
+   * lleva al césped que se ve ahí. Antes se guardaban tal cual y se leían como de cancha:
+   * la línea aparecía en otro lugar, a veces fuera de la cancha. `null` si un punto no cae
+   * sobre el césped.
+   */
+  private _withFieldPoints(document: AnnotationDocument): AnnotationDocument | null {
+    const options = document.options;
+    if (document.parentId || !options?.['is3d']?.checked || !FieldLineTypes.includes(document.innerType)) return document;
+    const position = options['position'] as { x?: { value?: number }; y?: { value?: number } } | undefined;
+    const points = (options['points'] ?? []) as { x: { value: number }; y: { value: number } }[];
+    const px = position?.x?.value ?? 0;
+    const py = position?.y?.value ?? 0;
+    const origin = this.engine.groundPointAtCanvas(px, py);
+    const ground = points.map((p) => this.engine.groundPointAtCanvas(px + p.x.value, py + p.y.value));
+    if (!origin || ground.some((g) => !g)) return null;
+    const next = structuredClone(document);
+    next.options!['position'] = { ...(options['position'] ?? {}), x: { value: origin.x }, y: { value: origin.y } };
+    next.options!['points'] = ground.map((g, i) => ({ ...points[i], x: { value: g!.x - origin.x }, y: { value: g!.y - origin.y } }));
+    return next;
   }
 
   /** Convierte el radio dibujado en pantalla a metros normalizados de cancha. */
@@ -463,6 +630,10 @@ export class PlaybackCanvasController {
       const inner = !!event.inner || this._selected.includes(item._id);
       const id = this._pointIndex === null && this._resizeCorner === null ? this.selectionTarget(item._id, inner) : item._id;
       this._drag = structuredClone(this._annotations.get(id ?? item._id) ?? item);
+      // Dónde está el dibujo en el mundo al empezar (en 3D, sobre el césped; si sigue a un
+      // jugador, sus pies más el desplazamiento): desde ahí se mide lo que se mueve.
+      const dragged = this._drawing.getRenderer(this._drag._id, this._drag.innerType);
+      this._dragAnchor = dragged ? dragged.rootGroupObject.getWorldPosition(new THREE.Vector3()) : null;
     }
     // Un clic sobre el video no reproduce ni pausa: eso queda sólo para los botones del reproductor.
     if (!this._drag) return;
@@ -502,7 +673,7 @@ export class PlaybackCanvasController {
         return;
       }
       this.input.setGestureCursor(null);
-      next = translateAnnotation(original, delta.x, delta.y);
+      next = this._translateForDrag(original, delta.x, delta.y);
     }
     this._preview(this._withFieldPosition(next));
     if (event.kind === 'dragend') {
@@ -528,8 +699,10 @@ export class PlaybackCanvasController {
       const renderer = this._drawing.getRenderer(line._id, line.innerType);
       const parent = renderer?.rootGroupObject.parent ?? null;
       parent?.updateWorldMatrix(true, false);
-      const start = new THREE.Vector3(event.world.x - event.delta.x, event.world.y - event.delta.y, 0);
-      this._lineDraw = { source: structuredClone(line), start: parent ? parent.worldToLocal(start) : start, parent };
+      const is3d = !!line.options?.['is3d']?.checked;
+      const start = this._gesturePoint(event.world.x - event.delta.x, event.world.y - event.delta.y, is3d);
+      if (!start) return true;
+      this._lineDraw = { source: structuredClone(line), start: parent ? parent.worldToLocal(start) : start, parent, is3d };
     }
     const draw = this._lineDraw;
     if (!draw) return false;
@@ -539,7 +712,8 @@ export class PlaybackCanvasController {
       return true;
     }
     if (event.kind !== 'drag' && event.kind !== 'dragend') return true;
-    const end = new THREE.Vector3(event.world.x, event.world.y, 0);
+    const end = this._gesturePoint(event.world.x, event.world.y, draw.is3d);
+    if (!end) return true;
     if (draw.parent) draw.parent.worldToLocal(end);
     const next = structuredClone(draw.source);
     const z = next.options!['position']?.z ?? { value: 0 };
@@ -548,10 +722,23 @@ export class PlaybackCanvasController {
     this._preview(next);
     if (event.kind === 'dragend') {
       this._lineDraw = null;
-      if (Math.hypot(end.x - draw.start.x, end.y - draw.start.y) >= 0.01) this._saveAnnotation(next);
+      // El largo mínimo se mide en pantalla (en 3D las unidades son de cancha).
+      const moved = Math.hypot(event.delta.x, event.delta.y) >= 0.01 || Math.hypot(end.x - draw.start.x, end.y - draw.start.y) >= (draw.is3d ? 0.002 : 0.01);
+      if (moved) this._saveAnnotation(next);
       else this._preview(draw.source);
     }
     return true;
+  }
+
+  /**
+   * Punto del gesto en el mundo del dibujo: en 2D, el del lienzo; en 3D, el punto del
+   * césped que se ve ahí (como la referencia, las líneas 3D guardan coordenadas de
+   * cancha). `null` si en 3D el punto no cae sobre el césped.
+   */
+  private _gesturePoint(x: number, y: number, is3d: boolean): THREE.Vector3 | null {
+    if (!is3d) return new THREE.Vector3(x, y, 0);
+    const ground = this.engine.groundPointAtCanvas(x, y);
+    return ground ? new THREE.Vector3(ground.x, ground.y, 0) : null;
   }
 
   /** Una línea sin dibujar (los dos puntos iguales) entre lo seleccionado y lo que cuelga de ello. */
@@ -586,7 +773,7 @@ export class PlaybackCanvasController {
           this._polygon = { source, points: [] };
         }
         this._polygon.points.push({ ...event.world });
-        this._preview(polygonFromPoints(this._polygon.source, this._polygon.points));
+        this._preview(this._withFieldPoints(polygonFromPoints(this._polygon.source, this._polygon.points)), this._polygon.source._id);
         this._options.onPolygonChange?.(this._polygon.points.length);
       } else if (event.kind === 'doubleclick') {
         this.finishPolygon();
@@ -605,9 +792,13 @@ export class PlaybackCanvasController {
       const source = this._options.newAnnotation?.(tool);
       if (!source || !ClickPlacedTypes.includes(source.innerType)) return;
       this._playback.pause();
-      const next = this._withFieldPosition(placeAt(source, event.world));
+      const next = this._withFieldPosition(placeAt(source, event.world), true);
+      if (!next) {
+        this._rejectFieldDrawing(source._id);
+        return;
+      }
       this._preview(next);
-      this._saveAnnotation(next);
+      this._saveAnnotation(next, true);
       this.input.setSelection([next._id]);
       this._finishDrawingTool();
       return;
@@ -621,15 +812,21 @@ export class PlaybackCanvasController {
     }
     if ((event.kind === 'drag' || event.kind === 'dragend') && this._creation) {
       this._creation.path.push({ ...event.world });
-      const next = this._withFieldPosition(this._withFieldGestureSize(
+      const shaped = this._withFieldPoints(this._withFieldGestureSize(
         shapeFromGesture(this._creation.source, this._creation.start, event.world, this._creation.path, event.kind === 'dragend'),
         this._creation.start,
         event.world,
       ));
-      this._preview(next);
+      const next = shaped ? this._withFieldPosition(shaped, true) : null;
+      this._preview(next, this._creation.source._id);
       if (event.kind === 'dragend') {
+        const id = this._creation.source._id;
         this._creation = null;
-        this._saveAnnotation(next);
+        if (!next) {
+          this._rejectFieldDrawing(id);
+          return;
+        }
+        this._saveAnnotation(next, true);
         this.input.setSelection([next._id]);
         this._finishDrawingTool();
       }
@@ -673,10 +870,29 @@ export class PlaybackCanvasController {
    */
   setPlayerPositionSource(source: PlayerTrackSource | null): void {
     this._playerPositionSource = source;
+    this._trackingMetricCache.clear();
     this._reloadTrackingTrails();
+    this._reloadRadarTracks();
     this.engine.markUpdateAsDirty();
     this.engine.update(this._playback.timeCode);
     this.engine.render();
+  }
+
+  /** Jugadores disponibles para el radar, conservando equipo, dorsal y orden estable. */
+  private _radarTracks(): readonly import('./fields/field-radar.renderer').RadarTrack[] {
+    const mediaId = this._videoRenderers[0]?.media?.id ?? null;
+    const source = this._playerPositionSource;
+    if (!mediaId || !source?.players) return [];
+    return source.players(mediaId).map((player, order) => {
+      const name = source.playerName?.(mediaId, player.id) ?? '';
+      const number = Number(name.match(/\d+/)?.[0] ?? player.id);
+      return {
+        trackId: String(player.id),
+        teamIndex: player.role === 'team0' ? 0 : player.role === 'team1' ? 1 : 2,
+        number: Number.isFinite(number) ? number : player.id,
+        order,
+      };
+    });
   }
 
   /**
@@ -730,7 +946,7 @@ export class PlaybackCanvasController {
     const player = this._fieldCalibrationPlayer;
     const media = this._bridge.workspaceTimeline?.timeline.medias.find((item) => item.id === mediaId);
     if (!source?.boxOf || !player || !media) return null;
-    const videoTimeMs = timelineTimeMs + (media.video.fromTime ?? 0);
+    const videoTimeMs = this._videoTimeMs(timelineTimeMs, media);
     const box = source.boxOf(mediaId, videoTimeMs / 1000, trackId);
     if (!box) return null;
     const point = player.unproject(
@@ -741,34 +957,134 @@ export class PlaybackCanvasController {
     return point ? { x: point.x / player.file.fieldLengthM, y: point.y / player.file.fieldLengthM } : null;
   }
 
+  private _trackedBallPoint(mediaId: string, timelineTimeMs: number): { x: number; y: number } | null {
+    const source = this._playerPositionSource;
+    const player = this._fieldCalibrationPlayer;
+    const media = this._bridge.workspaceTimeline?.timeline.medias.find((item) => item.id === mediaId);
+    if (!source?.ballAt || !player || !media) return null;
+    const videoTimeMs = this._videoTimeMs(timelineTimeMs, media);
+    const ball = source.ballAt(mediaId, videoTimeMs / 1000);
+    if (!ball) return null;
+    const point = player.unproject(ball.u * player.file.videoWidth, ball.v * player.file.videoHeight, videoTimeMs);
+    return point ? { x: point.x / player.file.fieldLengthM, y: point.y / player.file.fieldLengthM } : null;
+  }
+
+  private _fieldDistanceMeters(a: { x: number; y: number }, b: { x: number; y: number }): number | null {
+    const length = this._fieldCalibrationPlayer?.file.fieldLengthM;
+    if (!length) return null;
+    return Math.hypot(a.x - b.x, a.y - b.y) * length;
+  }
+
+  /**
+   * Velocidad (m/s) como la referencia (TrackHandler.getSpeed): promedio de lo recorrido
+   * cuadro a cuadro en ±1 s alrededor del momento, contando sólo pares de cuadros en los
+   * que se ve al jugador (no se unen huecos). Se memoriza por cuadro.
+   */
+  private _playerSpeed(mediaId: string | null, trackId: string, timeMs: number): number | null {
+    const id = Number(trackId);
+    if (!mediaId || !Number.isFinite(id)) return null;
+    const frameMs = 1000 / Math.max(1, this._playback.fps || 25);
+    const frame = Math.round(timeMs / frameMs);
+    const key = `speed|${mediaId}|${id}|${frame}`;
+    if (this._trackingMetricCache.has(key)) return this._trackingMetricCache.get(key) ?? null;
+    const window = Math.round(1000 / frameMs);
+    let total = 0;
+    let steps = 0;
+    let previous: { x: number; y: number } | null = null;
+    for (let f = frame - window; f <= frame + window; f++) {
+      const point = this._trackedFieldPoint(mediaId, f * frameMs, id);
+      if (point && previous) {
+        total += this._fieldDistanceMeters(previous, point) ?? 0;
+        steps += 1;
+      }
+      previous = point;
+    }
+    const value = steps ? total / steps / (frameMs / 1000) : null;
+    if (this._trackingMetricCache.size > 2000) this._trackingMetricCache.clear();
+    this._trackingMetricCache.set(key, value);
+    return value;
+  }
+
+  private _playerDistance(mediaId: string | null, fromTrackId: string, toTrackId: string, timeMs: number): number | null {
+    const fromId = Number(fromTrackId);
+    const toId = Number(toTrackId);
+    if (!mediaId || !Number.isFinite(fromId) || !Number.isFinite(toId)) return null;
+    const from = this._trackedFieldPoint(mediaId, timeMs, fromId);
+    const to = this._trackedFieldPoint(mediaId, timeMs, toId);
+    return from && to ? this._fieldDistanceMeters(from, to) : null;
+  }
+
+  /** Integra la trayectoria sin atravesar pérdidas; se memoriza por décimas de segundo. */
+  private _playerDistanceCovered(mediaId: string | null, trackId: string, startMs: number, endMs: number): number | null {
+    const id = Number(trackId);
+    if (!mediaId || !Number.isFinite(id) || endMs < startMs) return null;
+    const bucketEnd = Math.max(startMs, Math.floor(endMs / 100) * 100);
+    const key = `${mediaId}|${id}|${Math.round(startMs)}|${bucketEnd}`;
+    if (this._trackingMetricCache.has(key)) return this._trackingMetricCache.get(key) ?? null;
+    const step = Math.max(40, Math.ceil(Math.max(1, bucketEnd - startMs) / 1500));
+    let previous: { x: number; y: number } | null = null;
+    let total = 0;
+    let samples = 0;
+    for (let at = startMs; at <= bucketEnd; at += step) {
+      const point = this._trackedFieldPoint(mediaId, at, id);
+      if (!point) {
+        previous = null;
+        continue;
+      }
+      if (previous) total += this._fieldDistanceMeters(previous, point) ?? 0;
+      previous = point;
+      samples += 1;
+    }
+    const value = samples ? total : null;
+    if (this._trackingMetricCache.size > 2000) this._trackingMetricCache.clear();
+    this._trackingMetricCache.set(key, value);
+    return value;
+  }
+
   /** Recorrido del primer jugador asignado al dibujo, limitado para no crear miles de muestras. */
   private _trackedTrail(rendererId: string, mediaId: string | null, start: number, end: number): readonly TrailSample[] | null {
     if (!mediaId || !(end >= start)) return null;
     const item = this._annotations.get(trackCopySource(rendererId));
     const id = Number(item?.options?.['trackIds']?.values?.[0]);
     if (!Number.isFinite(id)) return null;
-    const step = Math.max(40, Math.ceil(Math.max(1, end - start) / 1500));
+    // Como la referencia (BaseTrailRenderer + getAverageFieldPosition): un punto por cuadro,
+    // promedio de 200 ms alrededor, y sólo cuadros en los que se detectó al jugador (los
+    // rellenados por el seguimiento no cuentan).
+    const frameMs = 1000 / Math.max(1, this._playback.fps || 25);
+    const step = Math.max(frameMs, (end - start) / 1500);
+    const half = Math.max(1, Math.round(TrailAverageMs / 2 / frameMs));
     const samples: TrailSample[] = [];
-    for (let time = start; time <= end; time += step) {
-      const point = this._trackedFieldPoint(mediaId, time, id);
-      if (point) samples.push({ time, ...point, z: 0 });
-    }
-    if (!samples.length || samples[samples.length - 1].time < end) {
-      const point = this._trackedFieldPoint(mediaId, end, id);
-      if (point) samples.push({ time: end, ...point, z: 0 });
+    for (let time = start; time <= end + 1e-6; time += step) {
+      const center = this._detectedFieldPoint(mediaId, time, id);
+      if (!center) continue;
+      let sx = 0;
+      let sy = 0;
+      let n = 0;
+      for (let k = -half; k <= half; k++) {
+        const p = k === 0 ? center : this._detectedFieldPoint(mediaId, time + k * frameMs, id);
+        if (!p) continue;
+        sx += p.x;
+        sy += p.y;
+        n += 1;
+      }
+      samples.push({ time, x: sx / n, y: sy / n, z: 0 });
     }
     return samples.length ? samples : null;
   }
 
+  /** Punto de la cancha del jugador sólo si en ese cuadro fue detectado (no relleno). */
+  private _detectedFieldPoint(mediaId: string, timelineTimeMs: number, trackId: number): { x: number; y: number } | null {
+    const source = this._playerPositionSource;
+    const media = this._bridge.workspaceTimeline?.timeline.medias.find((m) => m.id === mediaId);
+    if (!source?.boxOf || !media) return null;
+    const box = source.boxOf(mediaId, this._videoTimeMs(timelineTimeMs, media) / 1000, trackId);
+    if (!box || box.interpolated) return null;
+    return this._trackedFieldPoint(mediaId, timelineTimeMs, trackId);
+  }
+
   /** Extremos de un equipo en el plano calibrado para fuera de juego y tamaño. */
   private _teamBounds(mediaId: string | null, team: 0 | 1, time: number): TeamBounds | null {
-    const source = this._playerPositionSource;
-    if (!mediaId || !source?.players) return null;
-    const role = team === 0 ? 'team0' : 'team1';
-    const points = source.players(mediaId)
-      .filter((player) => player.role === role)
-      .map((player) => this._trackedFieldPoint(mediaId, time, player.id))
-      .filter((point): point is { x: number; y: number } => !!point);
+    const points = this._teamPlayers(mediaId, team, time) ?? [];
     if (!points.length) return null;
     return {
       left: Math.min(...points.map((point) => point.x)),
@@ -776,6 +1092,19 @@ export class PlaybackCanvasController {
       bottom: Math.min(...points.map((point) => point.y)),
       top: Math.max(...points.map((point) => point.y)),
     };
+  }
+
+  private _teamPlayers(mediaId: string | null, team: 0 | 1, time: number): readonly { id: number; x: number; y: number }[] | null {
+    const source = this._playerPositionSource;
+    if (!mediaId || !source?.players) return null;
+    const role = team === 0 ? 'team0' : 'team1';
+    return source.players(mediaId)
+      .filter((player) => player.role === role)
+      .map((player) => {
+        const point = this._trackedFieldPoint(mediaId, time, player.id);
+        return point ? { id: player.id, ...point } : null;
+      })
+      .filter((point): point is { id: number; x: number; y: number } => !!point);
   }
 
   /** Punto de la imagen del video (0..1) bajo ese punto de la pantalla, o null si cae fuera. */
@@ -889,6 +1218,7 @@ export class PlaybackCanvasController {
 
   setFieldCalibrationPlayer(player: FieldCalibrationPlayer | null, showOverlay = true): void {
     this._fieldCalibrationPlayer = player;
+    this._trackingMetricCache.clear();
     this._showFieldCalibrationOverlay = showOverlay;
     this._fieldCalibrationFrame = -1;
     this._reloadTrackingTrails();
@@ -896,8 +1226,40 @@ export class PlaybackCanvasController {
     this.engine.markRenderAsDirty('field-calibration');
   }
 
+  /**
+   * Superficie del media (por id; si no está, por índice como la referencia).
+   * La primera vez devuelve null y la lee: al terminar, las superficies se
+   * vuelven a dibujar.
+   */
+  private _surface(mediaId: string, surfaceId: string, index: number): SurfaceFrames | null {
+    const media = this._medias.getMedia(mediaId);
+    const workspace = this._bridge.workspaceTimeline?.workspace;
+    const surfaces = media?.surfaces ?? [];
+    if (!media || !workspace || surfaces.length === 0) return null;
+    const surface = surfaces.find((s) => s.id === surfaceId) ?? surfaces[index >= 0 && index < surfaces.length ? index : 0];
+    if (!surface?.filePath) return null;
+    const frameOffset = media.video.videoFirstFrame || 0;
+    const key = [mediaId, surface.id, surface.filePath, surface.dateUpdate, frameOffset].join('|');
+    if (this._surfaceHandlers.has(key)) return this._surfaceHandlers.get(key) ?? null;
+    this._surfaceHandlers.set(key, null);
+    void this._surfaceLibrary.load(getAbsolutePath(workspace, surface), String(surface.dateUpdate)).then((file) => {
+      if (!file || !this._surfaceHandlers.has(key)) return;
+      this._surfaceHandlers.set(key, new SurfaceHandler(file.header, file.data, frameOffset));
+      for (const renderer of this.engine.renderers) if (renderer instanceof SurfaceRenderer) renderer.markUpdateAsDirty();
+      this.engine.markRenderAsDirty('surface');
+    });
+    return null;
+  }
+
   private _reloadTrackingTrails(): void {
     for (const renderer of this.engine.renderers) if (renderer instanceof TrailRenderer) renderer.reloadSamples();
+  }
+
+  /** Reconstruye los iconos cuando cambia el resultado o la identidad de los jugadores. */
+  private _reloadRadarTracks(): void {
+    for (const renderer of this.engine.renderers) {
+      if (renderer instanceof FieldRadarRenderer) renderer.setTrackSource(this._radarTrackSource);
+    }
   }
 
   private _updateFieldCalibration(): void {
@@ -906,18 +1268,22 @@ export class PlaybackCanvasController {
     const media = this._bridge.workspaceTimeline?.timeline.medias[0];
     if (!player || !video || !media) {
       this._fieldCameraKey = '';
+      this.engine.setCalibrationGap(false);
       this.engine.setCalibratedCamera3d(null);
       this._clearFieldCalibrationOverlay();
       return;
     }
-    const timeMs = this._playback.time + (media.video.fromTime ?? 0);
+    const timeMs = this._videoTimeMs(this._playback.time, media);
     const frame = player.frameAt(timeMs);
     if (!frame) {
       this._fieldCameraKey = '';
+      // Video calibrado, cuadro sin calibración: lo 3D no se dibuja (ver setCalibrationGap).
+      this.engine.setCalibrationGap(true);
       this.engine.setCalibratedCamera3d(null);
       this._clearFieldCalibrationOverlay();
       return;
     }
+    this.engine.setCalibrationGap(false);
     const projection = frame.camera?.projection_matrix;
     const rect = video.getVideoRect();
     // La cámara solo depende del cuadro de calibración, del lugar del video y de la
@@ -1149,7 +1515,11 @@ export class PlaybackCanvasController {
     if (!renderer) return;
     // Un grupo estándar no tiene transformación propia (como la referencia): sin esquinas.
     // Como la referencia, también una pieza elegida dentro de un grupo (Ctrl+clic o grupo estándar).
-    if (!NoCornerTypes.has(item.innerType) && item.type !== AnnotationType.Group) {
+    // Las esquinas calculan en el plano 2D del lienzo. En un dibujo 3D (cubo, Tercios...)
+    // quedaban en unidades de cancha: manijas de 1,26 m que tapaban el dibujo, el clic
+    // tomaba una y lo redimensionaba con cuentas 2D hasta dejarlo invisible. En 3D se
+    // mueve arrastrándolo y el tamaño se cambia en sus ajustes.
+    if (!NoCornerTypes.has(item.innerType) && item.type !== AnnotationType.Group && !item.options?.['is3d']?.checked) {
       this._addCornerHandles(renderer);
       return;
     }
@@ -1253,6 +1623,7 @@ export class PlaybackCanvasController {
         this._videoRenderers.push(this._createVideoRenderer(media));
       }
     }
+    this._reloadRadarTracks();
     this._ensureChromaKey();
     this._updateCameraBounds();
     this.engine.seek(this._playback.timeCode);
@@ -1350,6 +1721,8 @@ export function resizeByCorner(
 
 /** Separador del id de la copia de un dibujo para su jugador número k (k ≥ 1). */
 const TrackCopySeparator = '~jugador~';
+/** Ventana con la que se promedia cada punto de una estela (como la referencia: TimeToCollectOnPlay). */
+const TrailAverageMs = 200;
 
 /** Dibujos de un solo punto: con varios jugadores, uno por jugador (los que unen jugadores no se copian). */
 const SinglePointTypes: ReadonlySet<string> = new Set([

@@ -280,7 +280,8 @@ export class ExportVideoService {
         await renderTimelineFrames({
           playerPositions: this._playerTracking,
           fieldCalibration: this._fieldTracking.player(media?.id),
-          openFrameSource: async (videoPath, fps) => FrameSourceClient.open(await invoke<FrameSourceInfo>('export_frames_open', { request: { videoPath, fps } })),
+          // Con el tamaño de salida, Rust entrega el video ya achicado (menos datos por el canal y al subir la textura).
+          openFrameSource: async (videoPath, fps) => FrameSourceClient.open(await invoke<FrameSourceInfo>('export_frames_open', { request: { videoPath, fps, maxWidth: plan.width, maxHeight: plan.height } })),
           getUnits: () => ({ speedUnit: this._canvas.speedUnit(), distanceUnit: this._canvas.distanceUnit() }),
           workspaceTimeline,
           annotations: this._editor.items(drawingsOf),

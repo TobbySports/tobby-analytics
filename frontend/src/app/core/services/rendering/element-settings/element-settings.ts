@@ -113,6 +113,11 @@ function buildGroup(group: SettingsGroup, data: AnnotationDocument, ctx: Setting
   // Sin el dato, las transiciones cuentan como activadas (como el motor).
   const checked = group.showCheckbox ? !!(getAt(options, group.id)?.checked ?? group.checked ?? group.id.startsWith('hasTransition')) : undefined;
   const disabled = !!group.disabled || evaluatePredicate(group.isDisabled?.rule, ctx);
+  // Con la sección fija en «activado» (ej. el tracking de Rastro o de Fuera de juego)
+  // sólo se bloquea su casilla, como la referencia: lo de adentro se sigue usando.
+  // Antes se bloqueaba todo y a un Rastro nunca se le podía elegir el jugador.
+  const lockedOn = checked === true && !group.disabled && !data.parentId && !!getAt(options, `${group.id}Locked`)?.checked && (group.id !== 'isTracking' || ctx.hasTracking);
+  const controlsDisabled = disabled && !lockedOn;
   const favorites = ctx.favorites?.(data) ?? favoriteIds(data);
   const controls = group.components.map((def) => {
     const path = resolveAlias(def.alias?.rule, def.id, ctx);
@@ -124,7 +129,7 @@ function buildGroup(group: SettingsGroup, data: AnnotationDocument, ctx: Setting
       values: fillValues(def.fillValues?.rule, def.values, ctx),
       hidden: evaluatePredicate(def.isHidden?.rule, ctx),
       // Como la referencia: con el check de la sección apagado, sus controles quedan deshabilitados.
-      disabled: disabled || checked === false || evaluatePredicate(def.isDisabled?.rule, ctx),
+      disabled: controlsDisabled || checked === false || evaluatePredicate(def.isDisabled?.rule, ctx),
       favorite: favorites.includes(def.id) || favorites.includes(path),
     } satisfies BuiltControl;
   });
