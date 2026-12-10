@@ -1,6 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { FieldTrackingService, fieldCalibrationTimestamp, nearestEditableFieldFrame } from './field-tracking.service';
+import {
+  FieldCalibrationMarginMs, FieldTrackingService, LongFieldCalibrationMs, fieldCalibrationRange, fieldCalibrationSequenceMs,
+  fieldCalibrationTimestamp, nearestEditableFieldFrame,
+} from './field-tracking.service';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
 import type { FieldCalibrationFrame, LocalFieldCalibration } from './rendering/binary-data/local-field-calibration.model';
 
@@ -73,5 +76,38 @@ describe('Líneas de calibración en el reproductor', () => {
     service.requestManual({} as WorkspaceTimeline, 1_000);
     expect(service.shouldDrawLines({ editingPlayer: true, presenting: true })).toBe(false);
     expect(service.shouldDrawLines({ editingPlayer: false, presenting: false })).toBe(false);
+  });
+});
+
+describe('Tramo que se calibra (como la referencia)', () => {
+  function secuencia(start: number, end: number, opciones: { fromTime?: number; length?: number; startOffset?: number; endOffset?: number } = {}) {
+    return {
+      timeline: {
+        start, end, startOffset: opciones.startOffset ?? 0, endOffset: opciones.endOffset ?? 0,
+        medias: [{ video: { fromTime: opciones.fromTime ?? 0, length: opciones.length ?? 6_000_000 } }],
+      },
+    } as unknown as Pick<WorkspaceTimeline, 'timeline'>;
+  }
+
+  it('añade 10 s antes y después de la secuencia', () => {
+    expect(FieldCalibrationMarginMs).toBe(10_000);
+    expect(fieldCalibrationRange(secuencia(60_000, 90_000))).toEqual({ startMs: 50_000, endMs: 100_000 });
+  });
+
+  it('respeta los recortes de la secuencia y el inicio del medio en el archivo', () => {
+    expect(fieldCalibrationRange(secuencia(60_000, 90_000, { startOffset: 5_000, endOffset: 5_000, fromTime: 1_000_000 })))
+      .toEqual({ startMs: 1_055_000, endMs: 1_095_000 });
+  });
+
+  it('no se sale del video por el principio ni por el final', () => {
+    expect(fieldCalibrationRange(secuencia(3_000, 20_000)).startMs).toBe(0);
+    expect(fieldCalibrationRange(secuencia(5_790_000, 5_805_000, { length: 5_810_080 })).endMs).toBe(5_810_080);
+  });
+
+  it('una secuencia de más de 3 minutos (sin contar el margen) es una tarea larga', () => {
+    expect(LongFieldCalibrationMs).toBe(180_000);
+    expect(fieldCalibrationSequenceMs(secuencia(0, 180_000))).toBe(180_000);
+    expect(fieldCalibrationSequenceMs(secuencia(0, 180_000)) > LongFieldCalibrationMs).toBe(false);
+    expect(fieldCalibrationSequenceMs(secuencia(0, 5_810_080)) > LongFieldCalibrationMs).toBe(true);
   });
 });

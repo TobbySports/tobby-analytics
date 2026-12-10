@@ -291,6 +291,192 @@ fn open_detector(
     ))
 }
 
+/// Camara 3D de cada cuadro a partir de su homografia (alineada si ya tenia una).
+fn finish_cameras(frames: &mut [CalibrationFrame], geometry: &FootballFieldGeometry, video_size: ImageSize) {
+    for frame in frames {
+        let Some(homography) = frame.field_to_video_homography else {
+            frame.camera = None;
+            continue;
+        };
+        frame.camera = frame
+            .camera
+            .map(|camera| align_camera_projection_to_homography(camera, homography))
+            .or_else(|| {
+                let confidence = frame
+                    .quality
+                    .as_ref()
+                    .map_or(0.5, |quality| quality.inlier_ratio);
+                camera_from_homography(homography, video_size, geometry.dimensions(), confidence)
+            });
+    }
+}
+
+const MOTION_VERSION: u32 = 1;
+
+/// Movimiento de camara, tiempo y escena de cada cuadro de una calibracion terminada
+/// (archivo `<salida>.motion.json`). Unos pocos MB en un partido completo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MotionSidecar {
+    version: u32,
+    video_bytes: u64,
+    video_modified_ms: u128,
+    maximum_chain: usize,
+    motions: Vec<CachedMotion>,
+    timestamps: Vec<u32>,
+    scene_ids: Vec<u32>,
+}
+
+fn motion_path(output: &Path) -> PathBuf {
+    let mut name = output.as_os_str().to_owned();
+    name.push(".motion.json");
+    PathBuf::from(name)
+}
+
+fn persist_motions(output: &Path, sidecar: &MotionSidecar) -> Result<(), String> {
+    let file = std::fs::File::create(motion_path(output)).map_err(|error| error.to_string())?;
+    serde_json::to_writer(std::io::BufWriter::new(file), sidecar).map_err(|error| error.to_string())
+}
+
+/// Los movimientos guardados, si siguen correspondiendo al mismo archivo de video.
+fn read_motions(output: &Path, video_path: &Path) -> Option<MotionSidecar> {
+    let file = std::fs::File::open(motion_path(output)).ok()?;
+    let sidecar: MotionSidecar = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
+    let metadata = std::fs::metadata(video_path).ok()?;
+    let lengths_match = sidecar.motions.len() == sidecar.timestamps.len()
+        && sidecar.timestamps.len() == sidecar.scene_ids.len();
+    (sidecar.version == MOTION_VERSION
+        && lengths_match
+        && sidecar.video_bytes == metadata.len()
+        && sidecar.video_modified_ms == modified_millis(&metadata))
+    .then_some(sidecar)
+}
+
+/// Rehace la calibracion solo entre las anclas confirmadas vecinas de `frame_index`
+/// (dentro de su escena), con las mismas etapas que la calibracion completa:
+/// propagacion hacia adelante, relleno hacia atras, reparto de la correccion entre
+/// anclas, suavizado y camara. Devuelve el tramo rehecho (primer y ultimo cuadro).
+fn repropagate_around(
+    file: &mut FieldCalibrationFile,
+    sidecar: &MotionSidecar,
+    frame_index: usize,
+) -> Result<(usize, usize), String> {
+    let total = sidecar.motions.len();
+    if frame_index >= total {
+        return Err("el cuadro esta fuera de los movimientos guardados".into());
+    }
+    let geometry = FootballFieldGeometry::new(file.field_length_m, file.field_width_m)
+        .map_err(|error| error.to_string())?;
+    let video_size =
+        ImageSize::new(file.video_width, file.video_height).map_err(|error| error.to_string())?;
+    let policy = PropagationPolicy::default();
+    let all_motions: Vec<FrameMotion> = sidecar.motions.iter().copied().map(FrameMotion::from).collect();
+    let scene = sidecar.scene_ids[frame_index];
+    let is_anchor = |frame: &CalibrationFrame| frame.state == CalibrationFrameState::Confirmed;
+    let anchors: HashMap<usize, CalibrationFrame> = file
+        .frames
+        .iter()
+        .filter(|frame| is_anchor(frame))
+        .map(|frame| (frame.frame_index as usize, frame.clone()))
+        .collect();
+    if !anchors.contains_key(&frame_index) {
+        return Err("el cuadro corregido no es un ancla confirmada".into());
+    }
+    // Tramo: desde el ancla anterior hasta la siguiente (o el borde de la escena).
+    let mut low = frame_index;
+    while low > 0 && sidecar.scene_ids[low - 1] == scene {
+        low -= 1;
+        if anchors.contains_key(&low) {
+            break;
+        }
+    }
+    let mut high = frame_index;
+    while high + 1 < total && sidecar.scene_ids[high + 1] == scene {
+        high += 1;
+        if anchors.contains_key(&high) {
+            break;
+        }
+    }
+    // Solo las anclas quedan; lo demas del tramo se vuelve a calcular.
+    let mut slots: Vec<Option<CalibrationFrame>> =
+        (low..=high).map(|index| anchors.get(&index).cloned()).collect();
+    let motions = &all_motions[low..=high];
+    let timestamps = &sidecar.timestamps[low..=high];
+    let scene_ids = &sidecar.scene_ids[low..=high];
+    let mut previous: Option<CalibrationFrame> = None;
+    let mut since_anchor = sidecar.maximum_chain;
+    for offset in 0..slots.len() {
+        if let Some(anchor) = slots[offset].as_ref() {
+            previous = Some(anchor.clone());
+            since_anchor = 0;
+            continue;
+        }
+        let propagated = previous
+            .as_ref()
+            .filter(|_| since_anchor < sidecar.maximum_chain)
+            .and_then(|source| {
+                propagate_frame(
+                    source,
+                    PropagationInput {
+                        previous_to_current: motions[offset].camera,
+                        scene_change: motions[offset].scene_change,
+                        motion_reliable: motions[offset].reliable,
+                    },
+                    (low + offset) as u32,
+                    timestamps[offset],
+                    scene_ids[offset],
+                    policy,
+                )
+                .ok()
+            });
+        match propagated {
+            Some(mut frame) => {
+                frame.observations.clear();
+                previous = Some(frame.clone());
+                since_anchor += 1;
+                slots[offset] = Some(frame);
+            }
+            None => {
+                previous = None;
+                since_anchor = sidecar.maximum_chain;
+            }
+        }
+    }
+    fill_backward(&mut slots, motions, timestamps, scene_ids, policy, sidecar.maximum_chain);
+    reconcile_anchor_transitions(&mut slots, motions, timestamps, scene_ids, &geometry, video_size, policy);
+    let mut rebuilt: Vec<CalibrationFrame> = slots
+        .into_iter()
+        .enumerate()
+        .filter_map(|(offset, frame)| {
+            frame.map(|mut frame| {
+                // Las etapas trabajan con indices relativos al tramo.
+                frame.frame_index = (low + offset) as u32;
+                frame
+            })
+        })
+        .collect();
+    smooth_projected_homographies(&mut rebuilt, &geometry, video_size, 2);
+    finish_cameras(&mut rebuilt, &geometry, video_size);
+    file.frames
+        .retain(|frame| !(low..=high).contains(&(frame.frame_index as usize)));
+    file.frames.extend(rebuilt);
+    file.frames.sort_by_key(|frame| frame.frame_index);
+    refresh_counts(file);
+    Ok((low, high))
+}
+
+/// Propaga una correccion manual o una mejora W18 solo entre sus anclas vecinas.
+/// Si no hay movimientos guardados (calibraciones anteriores), falla con
+/// `sin-movimientos` y el frontend recalibra el clip entero como antes.
+#[tauri::command(async)]
+pub fn field_calibration_repropagate(output_path: String, frame_index: u32) -> Result<(), String> {
+    let path = Path::new(&output_path);
+    let mut file = read_existing(path)?.ok_or("primero debe existir una calibracion del clip")?;
+    let sidecar = read_motions(path, Path::new(&file.video_path)).ok_or("sin-movimientos")?;
+    repropagate_around(&mut file, &sidecar, frame_index as usize)?;
+    persist(path, &file)
+}
+
 /// Cuadros a esperar antes de volver a buscar la cancha tras `streak` fallos
 /// seguidos: los 3 primeros, enseguida; despues cada 5; luego cada ~1 s. Los
 /// cuadros saltados los completa la pasada hacia atras desde la siguiente ancla.
@@ -507,11 +693,16 @@ fn persist(path: &Path, file: &FieldCalibrationFile) -> Result<(), String> {
             .and_then(|value| value.to_str())
             .unwrap_or("json")
     ));
-    std::fs::write(
-        &temporary,
-        serde_json::to_vec(file).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
+    {
+        // Directo al disco, sin armar antes una copia entera en memoria (un partido
+        // completo son decenas de MB de JSON).
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(
+            std::fs::File::create(&temporary).map_err(|error| error.to_string())?,
+        );
+        serde_json::to_writer(&mut out, file).map_err(|error| error.to_string())?;
+        out.flush().map_err(|error| error.to_string())?;
+    }
     if path.exists() {
         std::fs::remove_file(path).map_err(|error| error.to_string())?;
     }
@@ -1098,21 +1289,22 @@ fn run<R: Runtime>(
 
     let mut frames: Vec<_> = frame_slots.into_iter().flatten().collect();
     smooth_projected_homographies(&mut frames, &geometry, video_size, 2);
-    for frame in &mut frames {
-        let Some(homography) = frame.field_to_video_homography else {
-            frame.camera = None;
-            continue;
-        };
-        frame.camera = frame
-            .camera
-            .map(|camera| align_camera_projection_to_homography(camera, homography))
-            .or_else(|| {
-                let confidence = frame
-                    .quality
-                    .as_ref()
-                    .map_or(0.5, |quality| quality.inlier_ratio);
-                camera_from_homography(homography, video_size, geometry.dimensions(), confidence)
-            });
+    finish_cameras(&mut frames, &geometry, video_size);
+    // Movimientos de camara por cuadro: con ellos una correccion manual se propaga
+    // solo entre sus anclas vecinas, sin volver a decodificar ni inferir.
+    if let Err(error) = persist_motions(
+        output_path,
+        &MotionSidecar {
+            version: MOTION_VERSION,
+            video_bytes: key.video_bytes,
+            video_modified_ms: key.video_modified_ms,
+            maximum_chain: maximum_propagation_chain,
+            motions: motions.iter().copied().map(CachedMotion::from).collect(),
+            timestamps: timestamps.clone(),
+            scene_ids: scene_ids.clone(),
+        },
+    ) {
+        log::warn!("calibracion de campo: no se guardaron los movimientos: {error}");
     }
     let confirmed_anchors = frames
         .iter()
@@ -1778,6 +1970,99 @@ mod tests {
                 .unwrap()[2],
             0.0
         );
+    }
+
+    #[test]
+    fn repropaga_solo_entre_las_anclas_vecinas() {
+        let frame = |index: u32, tx: f64, state: CalibrationFrameState, scene: u32| {
+            shared_types::models::field_calibration::CalibrationFrame {
+                frame_index: index,
+                timestamp_ms: index * 40,
+                scene_id: scene,
+                state,
+                source: if state == CalibrationFrameState::Confirmed {
+                    CalibrationSource::Manual
+                } else {
+                    CalibrationSource::Propagated
+                },
+                observations: vec![],
+                field_to_video_homography: Some([10.0, 0.0, tx, 0.0, 10.0, 20.0, 0.0, 0.0, 1.0]),
+                camera: None,
+                quality: None,
+            }
+        };
+        // Escena 0: cuadros 0..=14 con anclas en 0, 6 y 12; escena 1: 15..=20.
+        // Lo propagado viejo tiene tx = 99 para ver que se rehizo.
+        let mut frames = Vec::new();
+        for index in 0..=20_u32 {
+            let scene = if index <= 14 { 0 } else { 1 };
+            let state = if [0, 6, 12].contains(&index) {
+                CalibrationFrameState::Confirmed
+            } else {
+                CalibrationFrameState::Propagated
+            };
+            let tx = if index == 6 { 5.0 } else if state == CalibrationFrameState::Confirmed { 0.0 } else { 99.0 };
+            frames.push(frame(index, tx, state, scene));
+        }
+        let mut file = FieldCalibrationFile {
+            version: 2,
+            video_path: "video.mp4".into(),
+            start_ms: 0.0,
+            end_ms: 840.0,
+            fps: 25.0,
+            video_width: 1_920,
+            video_height: 1_080,
+            video_bytes: 0,
+            video_modified_ms: 0,
+            field_length_m: 105.0,
+            field_width_m: 68.0,
+            proposal_model: "small".into(),
+            refinement_model: "w18".into(),
+            device: "CPU".into(),
+            resumed_frames: 0,
+            seconds: 0.0,
+            confirmed_anchors: 3,
+            candidate_frames: 0,
+            propagated_frames: 18,
+            gaps: 0,
+            frames,
+        };
+        let motion = super::CachedMotion {
+            matrix: CameraMotion::IDENTITY.m,
+            scene_change: 0.0,
+            reliable: true,
+        };
+        let sidecar = super::MotionSidecar {
+            version: super::MOTION_VERSION,
+            video_bytes: 0,
+            video_modified_ms: 0,
+            maximum_chain: 25,
+            motions: vec![motion; 21],
+            timestamps: (0..=20).map(|index| index * 40).collect(),
+            scene_ids: (0..=20).map(|index| if index <= 14 { 0 } else { 1 }).collect(),
+        };
+        let (low, high) = super::repropagate_around(&mut file, &sidecar, 6).unwrap();
+        assert_eq!((low, high), (0, 12));
+        let tx = |index: u32| {
+            file.frames
+                .iter()
+                .find(|frame| frame.frame_index == index)
+                .unwrap()
+                .field_to_video_homography
+                .unwrap()[2]
+        };
+        // Dentro del tramo: rehecho a partir de las anclas (ya no 99).
+        for index in [1, 3, 5, 7, 9, 11] {
+            assert!(tx(index) < 10.0, "cuadro {index}: tx = {}", tx(index));
+        }
+        // Las anclas no cambian; fuera del tramo y en otra escena, nada se toca.
+        assert_eq!(tx(6), 5.0);
+        assert_eq!(tx(13), 99.0);
+        assert_eq!(tx(20), 99.0);
+        assert_eq!(file.frames.len(), 21);
+        assert!(file.frames.windows(2).all(|pair| pair[0].frame_index < pair[1].frame_index));
+        // Sin el ancla corregida no hay tramo que rehacer.
+        assert!(super::repropagate_around(&mut file, &sidecar, 3).is_err());
     }
 
     /// Prueba de punta a punta con un video local (no corre por defecto):

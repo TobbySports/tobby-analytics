@@ -87,9 +87,7 @@ export class FieldTrackingService {
   async start(target: WorkspaceTimeline): Promise<LocalFieldCalibration | null> {
     const media = target.timeline.medias[0];
     if (!media) throw new Error('La secuencia no tiene video');
-    const from = media.video.fromTime ?? 0;
-    const startMs = Math.max(0, target.timeline.start + (target.timeline.startOffset ?? 0) + from);
-    const endMs = Math.max(startMs + 1, target.timeline.end - (target.timeline.endOffset ?? 0) + from);
+    const { startMs, endMs } = fieldCalibrationRange(target);
     const dimensions = fieldDimensions(media);
     const outputPath = this.calibrationPath(target, media);
     const interruptedCache = await invoke<boolean>('path_exists', { path: `${outputPath}.cache.json` }).catch(() => false);
@@ -171,10 +169,9 @@ export class FieldTrackingService {
     const frame = nearestFrame(file.frames, timestampMs);
     const saved = await this.saveManual(target, frameIndex, timestampMs, frame?.scene_id ?? 0, points);
     // Una ancla confirmada debe afectar el clip, no quedarse aislada en un
-    // solo cuadro. El nuevo proceso conserva la ancla manual (máxima
-    // prioridad) y vuelve a propagar hacia delante y atrás en segundo plano.
+    // solo cuadro: se vuelve a propagar entre sus anclas vecinas.
     if (saved.state === 'confirmed') {
-      void this.start(target).catch((error) => console.warn('No se pudo propagar la corrección manual', error));
+      void this._propagateCorrection(target, media, frameIndex).catch((error) => console.warn('No se pudo propagar la corrección manual', error));
     }
     return saved;
   }
@@ -195,9 +192,26 @@ export class FieldTrackingService {
     });
     await this.load(target);
     if (frame.state === 'confirmed') {
-      void this.start(target).catch((error) => console.warn('No se pudo propagar la mejora W18', error));
+      void this._propagateCorrection(target, media, frameIndex).catch((error) => console.warn('No se pudo propagar la mejora W18', error));
     }
     return frame;
+  }
+
+  /**
+   * Rehace la calibración solo entre las anclas vecinas del cuadro corregido (Rust usa
+   * los movimientos de cámara guardados: menos de un segundo, sin decodificar ni usar
+   * los modelos). Antes cada corrección recalibraba el clip entero. Si no hay
+   * movimientos guardados (calibraciones anteriores) se recalibra todo como antes.
+   */
+  private async _propagateCorrection(target: WorkspaceTimeline, media: TimelineMedia, frameIndex: number): Promise<void> {
+    try {
+      await invoke('field_calibration_repropagate', { outputPath: this.calibrationPath(target, media), frameIndex });
+    } catch (error) {
+      console.info('Sin propagación local; se recalibra el clip entero', error);
+      await this.start(target);
+      return;
+    }
+    await this.load(target);
   }
 
   private jobId(mediaId: string): string {
@@ -209,6 +223,35 @@ export class FieldTrackingService {
     if (value) results.set(mediaId, value); else results.delete(mediaId);
     this._results.set(results);
   }
+}
+
+/** Margen antes y después de la secuencia, como la referencia (`DefaultOffset`): 10 s. */
+export const FieldCalibrationMarginMs = 10_000;
+/** Como la referencia: una secuencia de más de 3 minutos se confirma antes de calibrar. */
+export const LongFieldCalibrationMs = 3 * 60 * 1000;
+/**
+ * Segundos de cálculo por segundo de video, para el aviso. Medido en una laptop sin GPU
+ * dedicada (Ryzen 3500U, DirectML) con el build final: 20 s de video en unos 13 s.
+ */
+export const FieldCalibrationSecondsPerVideoSecond = 0.65;
+
+/** Duración de la secuencia sin el margen (lo que la referencia compara con 3 minutos). */
+export function fieldCalibrationSequenceMs(target: Pick<WorkspaceTimeline, 'timeline'>): number {
+  const timeline = target.timeline;
+  return Math.max(0, timeline.end - (timeline.endOffset ?? 0) - timeline.start - (timeline.startOffset ?? 0));
+}
+
+/** Tramo del video que se calibra: la secuencia más 10 s a cada lado, sin salirse del archivo. */
+export function fieldCalibrationRange(target: Pick<WorkspaceTimeline, 'timeline'>): { startMs: number; endMs: number } {
+  const timeline = target.timeline;
+  const video = timeline.medias[0]?.video;
+  const from = video?.fromTime ?? 0;
+  const sequenceStart = timeline.start + (timeline.startOffset ?? 0) + from;
+  const sequenceEnd = timeline.end - (timeline.endOffset ?? 0) + from;
+  const videoEnd = video && video.length > 0 ? video.length : Number.POSITIVE_INFINITY;
+  const startMs = Math.max(0, sequenceStart - FieldCalibrationMarginMs);
+  const endMs = Math.max(startMs + 1, Math.min(videoEnd, sequenceEnd + FieldCalibrationMarginMs));
+  return { startMs, endMs };
 }
 
 export function fieldCalibrationTimestamp(
