@@ -49,7 +49,7 @@ export function dominantColor(rgba: Uint8ClampedArray): [number, number, number]
     const g = rgba[i + 1];
     const b = rgba[i + 2];
     const [hue, , lightness] = byteHsl(r, g, b);
-    const luma = ~~(r * 0.2126 + g * 0.7152 + b * 0.0722);
+    const luma = Math.trunc(r * 0.2126 + g * 0.7152 + b * 0.0722);
     const box = ((luma & 192) >> 2) + ((hue & 192) >> 4) + ((lightness & 192) >> 6);
     sums[box * 4] += r;
     sums[box * 4 + 1] += g;
@@ -62,7 +62,7 @@ export function dominantColor(rgba: Uint8ClampedArray): [number, number, number]
   }
   if (best < 0) return null;
   const count = sums[best * 4 + 3];
-  return [~~(sums[best * 4] / count) / 255, ~~(sums[best * 4 + 1] / count) / 255, ~~(sums[best * 4 + 2] / count) / 255];
+  return [Math.trunc(sums[best * 4] / count) / 255, Math.trunc(sums[best * 4 + 1] / count) / 255, Math.trunc(sums[best * 4 + 2] / count) / 255];
 }
 
 /** Tono y saturacion en 0..255 y luminosidad en 0..255 (enteros), como la referencia. */

@@ -764,7 +764,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
           return void done(tracking.split(target, trackId, seconds).then((created) => tracking.select(created)));
         case 'merge': {
           const answer = window.prompt(`¿Con qué número unir al jugador ${trackId}? El otro número desaparece.`, '');
-          const other = answer ? Number(answer.trim()) : NaN;
+          const other = answer ? Number(answer.trim()) : Number.NaN;
           if (Number.isInteger(other)) void done(tracking.merge(target, trackId, other));
           return;
         }
@@ -1083,7 +1083,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     });
     effect(() => {
       this._workspaceTimeline();
-      this.setDrawingTool(null);
+      this.setDrawingTool(null).catch((error) => console.warn('No se pudo soltar la herramienta de dibujo', error));
     });
     // Opciones del lienzo.
     effect(() => {
@@ -1543,7 +1543,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         await setWindowFullscreen(true);
         this.showcaseFullscreen.set(true);
         this.showcasePanelsVisible.set(true);
-        this.setDrawingTool(null);
+        this.setDrawingTool(null).catch((error) => console.warn('No se pudo soltar la herramienta de dibujo', error));
         this.showcase.start(target, this.playback());
       }
     } finally { this._settingFullscreen = false; }

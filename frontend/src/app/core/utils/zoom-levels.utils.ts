@@ -15,10 +15,12 @@ const percent = (value: number) => `${Math.round(value * 1000) / 10}%`;
  */
 export function zoomPercentageLevels(minZoom: number, maxZoom: number, currentZoom: number): ZoomLevel[] {
   const levels: ZoomLevel[] = [];
-  for (let i = minZoom; i <= maxZoom; i += 1) {
-    levels.push({ id: i.toString(), label: percent(i), value: i });
+  const level = (value: number): ZoomLevel => ({ id: value.toString(), label: percent(value), value });
+  if (minZoom <= maxZoom) {
+    levels.push(level(minZoom));
     // Después del mínimo se sigue desde el entero siguiente (100 %, 200 %...).
-    if (i === minZoom && levels.length === 1 && !Number.isInteger(i)) i = Math.ceil(i) - 1;
+    const next = Number.isInteger(minZoom) ? minZoom + 1 : Math.ceil(minZoom);
+    for (let value = next; value <= maxZoom; value += 1) levels.push(level(value));
   }
   if (!levels.some((v) => v.value === maxZoom)) levels.push({ id: maxZoom.toString(), label: percent(maxZoom), value: maxZoom });
   const current = levels.find((v) => v.value === currentZoom);

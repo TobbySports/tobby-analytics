@@ -281,14 +281,11 @@ export class ShortcutService {
       // Los de NonThrottledShortcuts (avanzar frame, zoom...) se repiten al
       // mantener la tecla; el resto se dispara una vez por pulsacion.
       const allowRepeat = (NonThrottledShortcuts as string[]).includes(descriptor.shortcut);
-      const handler = (event: KeyboardEvent) => {
-        if (!allowRepeat && event?.repeat) {
-          return true;
-        }
-        descriptor.handler(event);
-        return true;
+      // La tecla se consume siempre (también la repetición que se ignora).
+      const handler = (event: KeyboardEvent): void => {
+        if (allowRepeat || !event?.repeat) descriptor.handler(event);
       };
-      return (shortcuts[descriptor.shortcut] ?? []).map((shortcut) => ({ shortcut: generateShortcutSequence(shortcut), handler }));
+      return (shortcuts[descriptor.shortcut] ?? []).map((shortcut) => ({ shortcut: generateShortcutSequence(shortcut), handler, consume: true }));
     });
   }
 

@@ -74,7 +74,7 @@ export function buildCodingXml(data: CodingExportData, fallbackName = 'Untitled'
     const rgb = hex ? /^#([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex) : null;
     return element('row', 2, [
       element('code', 3, code.name || fallbackName),
-      ...(rgb ? ['R', 'G', 'B'].map((channel, i) => element(channel, 3, parseInt(rgb[i + 1], 16) / 255 * 65535)) : []),
+      ...(rgb ? ['R', 'G', 'B'].map((channel, i) => element(channel, 3, Number.parseInt(rgb[i + 1], 16) / 255 * 65535)) : []),
     ]);
   });
   return element('file', 0, [element('ALL_INSTANCES', 1, instances), element('ROWS', 1, rows)]);

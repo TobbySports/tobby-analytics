@@ -39,4 +39,23 @@ describe('libs/path', () => {
     expect(parsePath('C:\\p\\Final.tobbyworkspace', true)).toEqual({ root: 'C:\\', dir: 'C:\\p', base: 'Final.tobbyworkspace', ext: '.tobbyworkspace', name: 'Final' });
     expect(parsePath('/home/p/F.x', false)).toEqual({ root: '/', dir: '/home/p', base: 'F.x', ext: '.x', name: 'F' });
   });
+
+  // Resultados de las expresiones regulares originales de path-parse (comprobados contra
+  // 200 000 rutas al azar al quitarlas): la versión sin expresiones regulares debe igualarlos.
+  it('parsePath conserva los casos límite de path-parse', () => {
+    expect(parsePath('\\\\srv\\share\\x.y', true)).toEqual({ root: '\\\\srv\\share\\', dir: '\\\\srv\\share\\', base: 'x.y', ext: '.y', name: 'x' });
+    expect(parsePath('C:file', true)).toEqual({ root: 'C:', dir: 'C:', base: 'file', ext: '', name: 'file' });
+    expect(parsePath('a/b/', false)).toEqual({ root: '', dir: 'a/b', base: '', ext: '', name: '' });
+    expect(parsePath('.bashrc', false)).toEqual({ root: '', dir: '', base: '.bashrc', ext: '', name: '.bashrc' });
+    expect(parsePath('..x', false)).toEqual({ root: '', dir: '', base: '..x', ext: '.x', name: '.' });
+    expect(parsePath('a.b.c', false)).toEqual({ root: '', dir: '', base: 'a.b.c', ext: '.c', name: 'a.b' });
+    expect(parsePath('a..', false)).toEqual({ root: '', dir: '', base: 'a..', ext: '.', name: 'a.' });
+  });
+
+  it('parsePath es lineal con rutas muy largas', () => {
+    const start = performance.now();
+    parsePath(`${'a'.repeat(50_000)}${'/'.repeat(50_000)}x`, false);
+    parsePath(`C:${'\\'.repeat(50_000)}${'.'.repeat(50_000)}`, true);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
 });

@@ -111,7 +111,11 @@ export class SlideRenderer extends BaseObjectRenderer<SlideOptions> {
     this.image.mesh.position.z = 0.0001;
     this._updateSize();
     this.setColor();
-    void this.setImagePath(options.image.path);
+  }
+
+  /** La imagen se carga al crearse (no en el constructor, que no debe lanzar trabajo asíncrono). */
+  protected override onCreate(): void {
+    void this.setImagePath(this.options.image.path);
   }
 
   setColor(): void {
@@ -292,7 +296,11 @@ export class SpriteRenderer extends BaseObjectRenderer<SpriteOptions> {
     this.addMesh(this.billboard, 'sprite', false, false, this.groupObject);
     this.addMesh(this.plane, 'mesh', false, false, this.groupObject);
     this._updateSize();
-    void this.setImagePath(options.sprite?.path ?? '');
+  }
+
+  /** La imagen se carga al crearse (no en el constructor, que no debe lanzar trabajo asíncrono). */
+  protected override onCreate(): void {
+    void this.setImagePath(this.options.sprite?.path ?? '');
   }
 
   get frameCount(): number {

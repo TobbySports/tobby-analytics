@@ -1,5 +1,6 @@
 import type { ByteReader } from './byte-reader';
 import { av1CodecString, avcCodecString, hevcCodecString, vp9CodecStringFromFrame, type EncodedVideoPacket, type VideoDemuxer } from './video-demuxer';
+import { trimEndChars } from '../../../../utils/trim-chars.utils';
 
 /** IDs de Matroska/WebM que se usan (con los bits de marca, como se escriben). */
 const Id = {
@@ -204,7 +205,7 @@ export class MatroskaDemuxer implements VideoDemuxer {
       for (const field of children(tracks, entry.dataStart, entry.dataEnd)) {
         if (field.id === Id.TrackNumber) t.number = readUint(tracks, field.dataStart, field.dataEnd);
         else if (field.id === Id.TrackType) t.type = readUint(tracks, field.dataStart, field.dataEnd);
-        else if (field.id === Id.CodecId) t.codecId = new TextDecoder().decode(tracks.subarray(field.dataStart, field.dataEnd)).replace(/\0+$/, '');
+        else if (field.id === Id.CodecId) t.codecId = trimEndChars(new TextDecoder().decode(tracks.subarray(field.dataStart, field.dataEnd)), '\0');
         else if (field.id === Id.CodecPrivate) t.codecPrivate = tracks.slice(field.dataStart, field.dataEnd);
         else if (field.id === Id.ContentEncodings) t.encoded = true;
         else if (field.id === Id.Video) {

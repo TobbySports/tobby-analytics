@@ -20,6 +20,7 @@ import type { WorkspaceTimeline } from '../organizer/organizer-bridges';
 import { AnnotationEditorService } from '../rendering/annotation-editor.service';
 import { MediaProcessService } from './media-process.service';
 import { trimRange } from './video-conversion.service';
+import { trimChars } from '../../utils/trim-chars.utils';
 
 export { ContainerExtension } from '../../constants/app.constants';
 
@@ -67,7 +68,7 @@ export function buildContainerElement(timeline: TimelineDocument, order: number,
 
 export function containerVideoName(input: string, id: string): string {
   const base = basenamePath(input).replace(/\.[^.]+$/, '');
-  const safe = base.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'video';
+  const safe = trimChars(base.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._-]+/g, '-'), '-').slice(0, 60) || 'video';
   return `${safe}-${id}.mp4`;
 }
 

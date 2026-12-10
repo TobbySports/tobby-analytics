@@ -26,7 +26,7 @@ export function f16ToNumber(half: number): number {
   const exp = (half >> 10) & 0x1f;
   const mantissa = half & 0x3ff;
   if (exp === 0) return sign * mantissa * 2 ** -24;
-  if (exp === 0x1f) return mantissa ? NaN : sign * Infinity;
+  if (exp === 0x1f) return mantissa ? Number.NaN : sign * Infinity;
   return sign * (1 + mantissa / 1024) * 2 ** (exp - 15);
 }
 

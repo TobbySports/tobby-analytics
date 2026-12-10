@@ -15,6 +15,7 @@ import { BlockingPopupService } from '../blocking-popup.service';
 import { FileDialogService } from '../file-dialog.service';
 import { OrganizerService } from '../organizer/organizer.service';
 import type { OrganizerElement } from '../../utils/organizer/organizer-item.utils';
+import { trimEndChars } from '../../utils/trim-chars.utils';
 
 /** Una conversión en curso. */
 export interface VideoConversion {
@@ -72,7 +73,7 @@ export function trimRange(timeline: TimelineDocument): { from: number; to: numbe
 /** `C:/proyecto` + `partido.mp4` → `C:/proyecto/videos/partido-recortado-<id>.mp4`. */
 export function trimmedPath(workspaceFolder: string, input: string, id: string): string {
   const name = input.slice(Math.max(input.lastIndexOf('\\'), input.lastIndexOf('/')) + 1).replace(/\.[^.]+$/, '');
-  return `${workspaceFolder.replace(/[\\/]+$/, '')}/${VideosPath}/${name}-recortado-${id}.mp4`;
+  return `${trimEndChars(workspaceFolder, '\\/')}/${VideosPath}/${name}-recortado-${id}.mp4`;
 }
 
 /** El video elegido para enlazar no corresponde al original (otros cuadros por segundo o duración). */
@@ -150,7 +151,7 @@ export class VideoConversionService {
     const conversion: VideoConversion = { id, inputPath, outputPath: trimmedPath(target.workspace.folderPath, inputPath, id), progress: 0, preparing: true, kind: 'trim' };
     this._active.update((list) => [...list, conversion]);
     try {
-      await invoke('ensure_dir', { path: `${target.workspace.folderPath.replace(/[\\/]+$/, '')}/${VideosPath}` });
+      await invoke('ensure_dir', { path: `${trimEndChars(target.workspace.folderPath, '\\/')}/${VideosPath}` });
       const result = await this._processes.run(
         id,
         () => invoke('trim_video_start', { id, input: inputPath, output: conversion.outputPath, fromMs: range.fileFrom, toMs: range.fileTo }),

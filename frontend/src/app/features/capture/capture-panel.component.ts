@@ -12,6 +12,7 @@ import { DatabaseService } from '../../core/services/database/database-service/d
 import { BlockingPopupService } from '../../core/services/blocking-popup.service';
 import { ActionPopupType } from '../../core/models/blocking-popup/blocking-popup.model';
 import { CodingService } from '../../core/services/coding/coding.service';
+import { trimEndChars } from '../../core/utils/trim-chars.utils';
 
 /** Carpeta del proyecto donde se proponen las grabaciones (como `captures` en la referencia) y nombre base. */
 const CapturesFolder = 'capturas';
@@ -600,7 +601,7 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
   private async suggestedRecordingPath(workspaceId: string): Promise<string> {
     const folder = this.databases.get(workspaceId)?.folderPath;
     if (!folder) return `${RecordingBaseName}.mp4`;
-    const dir = `${folder.replace(/[\\/]+$/, '')}/${CapturesFolder}`;
+    const dir = `${trimEndChars(folder, '\\/')}/${CapturesFolder}`;
     try {
       await invoke('ensure_dir', { path: dir });
     } catch {

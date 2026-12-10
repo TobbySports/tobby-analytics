@@ -31,8 +31,8 @@ export function getMaxZIndex(container: Element = document.body, excludeNode?: E
     if (child === excludeNode || !(child instanceof HTMLElement)) {
       continue;
     }
-    const inline = parseInt(child.style.zIndex, 10);
-    const value = Number.isNaN(inline) ? parseInt(window.getComputedStyle(child).zIndex, 10) : inline;
+    const inline = Number.parseInt(child.style.zIndex, 10);
+    const value = Number.isNaN(inline) ? Number.parseInt(window.getComputedStyle(child).zIndex, 10) : inline;
     if (!Number.isNaN(value) && value > max) {
       max = value;
     }

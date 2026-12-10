@@ -8,6 +8,8 @@ export interface ShortcutDescriptor {
   shortcut: string;
   /** Devolver true = manejado: no se prueban mas atajos y se corta la propagacion. */
   handler: (event: KeyboardEvent) => boolean | void;
+  /** Si es true, el atajo siempre se da por manejado, devuelva lo que devuelva el manejador. */
+  consume?: boolean;
 }
 
 export interface ShortcutsOptions {
@@ -144,7 +146,8 @@ export class Shortcuts {
       if (!shortcutMatches(this._parsed.get(descriptor)!, event, this._isMac)) {
         continue;
       }
-      if (descriptor.handler(event) === true) {
+      const handled = descriptor.handler(event) === true;
+      if (handled || descriptor.consume) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return true;
