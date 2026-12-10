@@ -25,7 +25,9 @@ type Filter = 'all' | 'favorites' | 'showcase' | 'mine' | VisualizationGroupType
     <section class="catalog" aria-label="Visualizaciones">
       <div class="catalog-header">
         <label class="search-label" for="visualization-search">Buscar visualización</label>
-        <input id="visualization-search" class="search" type="search" placeholder="Buscar visualización" [ngModel]="query()" (ngModelChange)="query.set($event)">
+        <!-- Escape y la «x» del campo lo vacían sin pasar por ngModel: se sigue al valor real. -->
+        <input id="visualization-search" class="search" type="search" placeholder="Buscar visualización" [ngModel]="query()" (ngModelChange)="query.set($event)"
+          (search)="query.set($any($event.target).value ?? '')" (keyup.escape)="query.set($any($event.target).value ?? '')">
       </div>
       <nav class="sidebar" aria-label="Categorías">
         <button [attr.aria-pressed]="filter() === 'all'" (click)="filter.set('all')">Todo</button>
@@ -246,7 +248,7 @@ export class VisualizationPanelComponent {
 
   /** Por qué no se puede usar (calibración o seguimiento que falta), o null. */
   protected unavailable(preset: VisualizationPreset): string | null {
-    return this.visualizations.unavailableReason(preset.id, this.session.target());
+    return this.visualizations.unavailableReason(preset.id, this.session.target(), this.session.currentTime());
   }
 
   protected isTracking(preset: VisualizationPreset): boolean {

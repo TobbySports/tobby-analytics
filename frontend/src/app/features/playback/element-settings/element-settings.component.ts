@@ -237,11 +237,12 @@ export class ElementSettingsComponent {
   });
 
   private readonly _env = computed(() => ({
-    ...this._visualizations.sceneContext(this.session.target()),
+    ...this._visualizations.sceneContext(this.session.target(), this.session.currentTime()),
     // Con tracking de jugadores del video, los dibujos se pueden anclar a ellos.
     hasTracking: !!this._playerTracking.result(this._mediaId()),
     hasBall: false,
     aspect: this.session.aspect(),
+    surfaces: this.session.target()?.timeline.medias[0]?.surfaces ?? [],
     favorites: (item: AnnotationDocument) => this._visualizations.favoritesOf(this.session.items(), item),
   }));
 

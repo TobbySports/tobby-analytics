@@ -5,3 +5,4 @@ pub mod binary_data;
 pub mod field_calibration;
 pub mod field_tracking;
 pub mod player_tracking;
+pub mod surface;

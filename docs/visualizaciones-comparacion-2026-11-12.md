@@ -1,5 +1,7 @@
 # Visualizaciones: Metrica vs Tobby (12/11/2026)
 
+> **Documento histórico.** La revisión funcional y física más reciente, que incluye tracking real, calibración, Superficie y las diferencias detectadas después de esta fecha, está en [visualizaciones-paridad-metrica-2026-11-30.md](visualizaciones-paridad-metrica-2026-11-30.md).
+
 Comparación hecha sobre los datos, no a ojo:
 - **Metrica:** los 9 catálogos de `features/visualizations/models/group-layouts` (75 entradas; algunas aparecen en dos categorías) y los paneles de ajustes de `features/options/models/*-layout.model.ts`.
 - **Tobby:** `core/services/visualization-catalog.ts` y `core/services/rendering/drawing-option-fields.ts`.

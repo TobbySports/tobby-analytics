@@ -53,7 +53,9 @@ import { StatusBarService } from '../../core/services/status-bar.service';
 import { AutomatedTrackingDataService } from '../../core/services/automated-tracking-data.service';
 import { trackIdsOf } from '../../core/services/rendering/element-settings/track-list';
 import type { WorkspaceTimeline } from '../../core/services/organizer/organizer-bridges';
-import { FieldTrackingService } from '../../core/services/field-tracking.service';
+import {
+  FieldCalibrationSecondsPerVideoSecond, FieldTrackingService, LongFieldCalibrationMs, fieldCalibrationRange, fieldCalibrationSequenceMs,
+} from '../../core/services/field-tracking.service';
 import { DuplicateCodingImportError } from '../../core/services/coding/coding-import';
 import { FileDialogService } from '../../core/services/file-dialog.service';
 import { CodingTemplateExtension } from '../../core/services/coding/coding-export';
@@ -1113,7 +1115,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       if (id === 'stop') void this.playerTracking.cancelFollow(target);
       else if (id === 'hint') this.playerTracking.toggleHint();
       else if (id === 'auto' && item) {
-        void this.playerTracking.startFollow(target, ids, this.playerTracking.mediaSecondsAt(target, this.time()), item._id)
+        void this.playerTracking.startFollow(target, ids, this.playerTracking.mediaSecondsAt(target, this.time(), this.editor.sequencePauses(target)), item._id)
           .then(({ skipped }) => { if (skipped.length) this.statusBar.setMessage('player-follow', `Sin caja en este cuadro (no se siguen): ${skipped.join(', ')}`); })
           .catch((error) => this.statusBar.setMessage('player-follow', `No se pudo iniciar: ${error instanceof Error ? error.message : error}`));
       }
@@ -1139,13 +1141,36 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     ];
     this.contextMenu.open(x, y, { id: strip.id, label: strip.label, children }, (id) => {
       if (!target) return;
-      if (id === 'process') void this.fieldTracking.start(target).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo iniciar la calibración: ${error}`));
+      if (id === 'process') void this.startFieldCalibration(target);
       else if (id === 'cancel') void this.fieldTracking.cancel(target);
       else if (id === 'manual') this.fieldTracking.requestManual(target, this.time());
       else if (id === 'improve') void this.fieldTracking.improveAt(target, this.time()).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo mejorar el cuadro: ${error}`));
       else if (id === 'lines') this.fieldTracking.setLinesVisible(!this.fieldTracking.linesVisible());
       else if (id === 'delete') void this.fieldTracking.remove(target);
     });
+  }
+
+  /**
+   * Como la referencia: se calibra la secuencia abierta (más 10 s a cada lado) y, si dura más
+   * de 3 minutos, se pide confirmación antes, con la duración y un tiempo estimado.
+   */
+  private async startFieldCalibration(target: WorkspaceTimeline): Promise<void> {
+    const sequenceMs = fieldCalibrationSequenceMs(target);
+    if (sequenceMs > LongFieldCalibrationMs) {
+      const { startMs, endMs } = fieldCalibrationRange(target);
+      const minutes = Math.round(sequenceMs / 60_000);
+      const estimate = Math.max(1, Math.round(((endMs - startMs) * FieldCalibrationSecondsPerVideoSecond) / 60_000));
+      const answer = await this.popups.showActionPopup(ActionPopupType.ConfirmLongTask, {
+        title: 'Calibración larga',
+        descriptions: [
+          `Esta secuencia dura ${minutes} min. Calibrar el campo de toda la secuencia puede tardar unos ${estimate} min o más, y ocupa el procesador mientras tanto.`,
+          'Para analizar una jugada, abre antes su clip: así se calibra solo ese tramo.',
+        ],
+        buttons: [{ id: 'cancel', label: 'Cancelar', isDefault: true }, { id: 'ok', label: 'Calibrar igualmente' }],
+      });
+      if (answer.actionType !== 'ok') return;
+    }
+    await this.fieldTracking.start(target).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo iniciar la calibración: ${error}`));
   }
 
   /** Como la referencia («Tracking de Clip Completo»): procesar o cancelar, ver las cajas y borrar el resultado. */
@@ -1171,7 +1196,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       switch (id) {
         case 'process': return void this.processClipTracking(target, !!result);
         case 'segment':
-          return void this.playerTracking.startSegment(target, this.playerTracking.mediaSecondsAt(target, this.time()))
+          return void this.playerTracking.startSegment(target, this.playerTracking.mediaSecondsAt(target, this.time(), this.editor.sequencePauses(target)))
             .catch((error) => this.statusBar.setMessage('clip-tracking', `No se pudo iniciar el tramo: ${error}`));
         case 'cancel': return void this.playerTracking.cancel(target);
         case 'hint': return this.playerTracking.toggleHint();

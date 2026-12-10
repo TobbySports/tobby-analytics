@@ -32,8 +32,10 @@ pub fn ensure_dir(path: String) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(err)
 }
 
-/// Tope de lo que se lee de un archivo de texto (plantillas, exportaciones).
-const MAX_TEXT_FILE: u64 = 64 * 1024 * 1024;
+/// Tope de lo que se lee de un archivo de texto (plantillas, exportaciones, calibracion
+/// y tracking). Con 64 MB no cargaban la calibracion ni el tracking de un partido
+/// completo; la solucion de fondo es un formato binario (ver docs/optimizacion-rendimiento).
+const MAX_TEXT_FILE: u64 = 384 * 1024 * 1024;
 const MAX_PRESET_ASSET: u64 = 24 * 1024 * 1024;
 
 /// Metrica: `Fs.writeFile(path, data, 'utf8')`. Escribe en un temporal y lo renombra:

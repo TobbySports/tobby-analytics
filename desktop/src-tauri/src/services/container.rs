@@ -354,7 +354,10 @@ pub fn import_container(
     let mut random = [0_u8; 6];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut random);
     let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let tmp = std::env::temp_dir().join(format!("tobby-importar-{suffix}"));
+    // Dentro del proyecto (mismo disco): mover cada archivo a su carpeta es un
+    // renombrado. En %TEMP% (disco C:) con el proyecto en otro disco, cada video
+    // se escribia dos veces y hacia falta espacio libre en C: para todo el contenedor.
+    let tmp = workspace.join(format!(".tobby-importar-{suffix}"));
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let result = (|| -> Result<ImportedContainer, String> {
         extract_tar(input, &tmp).map_err(|e| format!("no se pudo leer el contenedor: {e}"))?;

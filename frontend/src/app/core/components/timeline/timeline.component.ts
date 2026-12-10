@@ -391,7 +391,7 @@ const WheelZoomStep = 0.1;
                   <span [attr.title]="state.label" [attr.aria-label]="state.label" style="flex:none;padding:0 2px;font-size:10px;font-weight:700;line-height:16px">{{ state.text }}</span>
                 }
                 <span class="bar-label">{{ item.label }}</span>
-                <span class="handle" role="button" tabindex="0" [attr.aria-label]="'Editar fin de ' + item.label"
+                <span class="handle end" role="button" tabindex="0" [attr.aria-label]="'Editar fin de ' + item.label"
                   (pointerdown)="beginDrag($event, item, 'end')" (keydown.arrowleft)="nudge($event, item, 'end', -1)" (keydown.arrowright)="nudge($event, item, 'end', 1)"></span>
               </div>
               }
@@ -458,9 +458,11 @@ const WheelZoomStep = 0.1;
     .content { position: relative; min-width: 100%; }
     /* La regla queda encima de la columna de códigos (que se desplaza por debajo al bajar). */
     .ruler { position: sticky; top: 0; height: 2rem; background: var(--tl-bg); border-bottom: 1px solid var(--tl-line); cursor: crosshair; user-select: none; z-index: 9; }
-    .tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid #3a4a66; padding: .45rem 0 0 .25rem; font-size: .8rem; color: var(--tl-muted); white-space: nowrap; }
-    .minor { position: absolute; top: 0; bottom: 0; border-left: 1px solid #253350; }
-    .focus-band { position: absolute; top: 0; bottom: 0; background: #22d3ee14; pointer-events: none; }
+    /* Piezas que ocupan todo el alto de su fila (una sola regla: el CSS de la línea de tiempo roza el límite de 8 kB). */
+    .tick, .minor, .focus-band, .recording-overlay, .playhead, .playhead::before, .handle { position: absolute; top: 0; bottom: 0; }
+    .tick { border-left: 1px solid #3a4a66; padding: .45rem 0 0 .25rem; font-size: .8rem; color: var(--tl-muted); white-space: nowrap; }
+    .minor { border-left: 1px solid #253350; }
+    .focus-band { background: #22d3ee14; pointer-events: none; }
     .focus-grip { position: absolute; top: 0; height: 5px; background: #22d3ee88; cursor: grab; touch-action: none; z-index: 5; }
     .focus-grip:active { cursor: grabbing; }
     /* Marcadores del tramo: ▶ al inicio y ◀ al final, celestes. */
@@ -468,11 +470,11 @@ const WheelZoomStep = 0.1;
       clip-path: polygon(0 0, 100% 50%, 0 100%); }
     .focus-handle.end { transform: translateX(-100%); clip-path: polygon(100% 0, 0 50%, 100% 100%); }
     .focus-handle:focus-visible { outline: 2px solid #fff; }
-    .recording-overlay { position: absolute; top: 0; bottom: 0; background: #ff2d2d33; border-left: 2px solid #ff2d2d; z-index: 4; pointer-events: none; }
+    .recording-overlay { background: #ff2d2d33; border-left: 2px solid #ff2d2d; z-index: 4; pointer-events: none; }
     .playhead.recording { background: #ff2d2d; }
-    .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--tl-needle); z-index: 10; cursor: ew-resize; touch-action: none; }
+    .playhead { width: 2px; margin-left: -1px; background: var(--tl-needle); z-index: 10; cursor: ew-resize; touch-action: none; }
     /* Zona más ancha para agarrar la aguja sin tener que apuntar al píxel. */
-    .playhead::before { content: ''; position: absolute; top: 0; bottom: 0; left: -5px; right: -5px; }
+    .playhead::before { content: ''; left: -5px; right: -5px; }
     /* Agarradera arriba (en la regla) y círculo abajo, como la aguja de Metrica. */
     .needle-cap { position: absolute; top: 0; left: -6px; width: 14px; height: 16px; background: #dfe7f5; border: 1px solid #6b7a94;
       clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); }
@@ -498,7 +500,7 @@ const WheelZoomStep = 0.1;
     .expand { flex: 0 0 auto; border: 0; background: transparent; color: inherit; padding: 0 .2rem; font-size: .8rem; cursor: pointer; }
     .group-heading { position: absolute; left: 0; right: 0; height: 2rem; padding: .35rem .5rem; box-sizing: border-box; background: var(--tl-panel);
       color: var(--tl-muted); font-size: .8rem; font-weight: 700; border-top: 1px solid var(--tl-line); }
-    .bar { position: absolute; top: .25rem; height: 1.5rem; min-width: 4px; border-radius: .25rem; color: #fff;
+    .bar { position: absolute; top: .25rem; height: 1.5rem; min-width: 4px; border-radius: .25rem; color: #fff; box-sizing: border-box; padding: 0 7px;
       background: var(--bar-color); display: flex; align-items: center; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
     .bar.selected { outline: 2px solid var(--tl-accent); }
     .bar.dimmed { opacity: .35; filter: grayscale(.8); }
@@ -522,7 +524,11 @@ const WheelZoomStep = 0.1;
     .no-sequence { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
     .bar.locked { opacity: .6; cursor: default; }
     .bar-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; }
-    .handle { flex: 0 0 7px; align-self: stretch; cursor: ew-resize; background: #ffffff33; }
+    /* Las asas van pegadas a cada borde y por encima del contenido: en una barra corta
+       (una visualización de 1 s) el botón y las marcas ya no empujan el asa del final
+       fuera de la barra, donde quedaba recortada y no se podía alargar. */
+    .handle { left: 0; width: 7px; z-index: 2; cursor: ew-resize; background: #ffffff33; }
+    .handle.end { left: auto; right: 0; }
     .handle:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
     .zoombar { position: relative; height: 14px; border-top: 1px solid var(--tl-line); background: var(--tl-bg); user-select: none; }
     .zoom-thumb { position: absolute; top: 3px; height: 8px; min-width: 16px; background: #2f4f8f; border-radius: 4px; cursor: grab; touch-action: none; }

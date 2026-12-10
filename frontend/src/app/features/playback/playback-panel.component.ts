@@ -32,6 +32,7 @@ import { AnnotationEditorService, DrawingTool } from '../../core/services/render
 import { DrawingSessionService } from '../../core/services/rendering/drawing-session.service';
 import { toggleTrack, trackIdsOf } from '../../core/services/rendering/element-settings/track-list';
 import { PlaybackCanvasController, type PlayerPick } from '../../core/services/rendering/playback-canvas.controller';
+import { canvasDisplayScale, canvasPixelSize } from '../../core/services/rendering/display-scale';
 import { RenderingCanvasType } from '../../core/services/rendering/rendering.model';
 import { ShowcaseService } from '../../core/services/showcase.service';
 import { toolName, VisualizationService, VisualizationToolGroups } from '../../core/services/visualization.service';
@@ -43,7 +44,7 @@ import { LiveCaptureService } from '../../core/services/capture/live-capture.ser
 import { LiveClockService } from '../../core/services/capture/live-clock.service';
 import { liveSnapshotUrl, shouldReloadLiveSnapshot } from './live-snapshot.utils';
 import { LayoutPosition } from '../../core/models/showcase.model';
-import type { SequencePause } from '../../core/services/playback/pauses';
+import { mediaTimeAt, timelineTimeAt, type SequencePause } from '../../core/services/playback/pauses';
 import { OrganizerService } from '../../core/services/organizer/organizer.service';
 import { isDisabled, isTimelineElement, isVisible } from '../../core/utils/organizer/organizer-item.utils';
 import { TimelineType } from '../../core/models/database/timeline.model';
@@ -56,6 +57,8 @@ import { ShowcaseControlsComponent, type ShowcasePresetItem } from './showcase/s
 import { ShowcaseGestures, type ShowcaseSide } from './showcase/showcase-gestures';
 import { VisualizationThumbnailService } from '../../core/services/visualization-thumbnail.service';
 import type { AnnotationDocument } from '../../core/services/database/annotation-database';
+import { NotificationsCenterService } from '../../core/services/notifications-center.service';
+import { NotificationType } from '../../core/components/notifications-center/notification-center.model';
 
 /** En Showcase los dibujos del proyecto se ven pero no se mueven (la presentación no cambia el proyecto). */
 export function lockedForShowcase(item: AnnotationDocument): AnnotationDocument {
@@ -196,7 +199,7 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
           <canvas #canvas [class.hidden]="!canvasActive()" aria-label="Lienzo de vídeo"
             title="Rueda: zoom · Con zoom, arrastrar el vídeo (o botón central, o espacio y arrastrar): desplazar · Doble clic: encuadrar · Supr, Ctrl+C, Ctrl+V, Ctrl+D: editar dibujos"></canvas>
           @if (videoUrl()) {
-            <video #video [src]="videoUrl()" crossorigin="anonymous" preload="auto" [class.hidden]="canvasActive()"
+            <video #video [src]="videoUrl()" crossorigin="anonymous" preload="auto" [class.source]="canvasActive()"
               (loadedmetadata)="attach()" (error)="onVideoError()"></video>
           } @else if (!canvasActive() && !livePreview()) {
             <div class="empty">{{ hasTimeline() ? 'Secuencia sin vídeo' : 'Sin secuencia abierta' }}</div>
@@ -360,7 +363,12 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
      * "max-height" y "width: 100%" el navegador ignora "aspect-ratio": el
      * límite de alto se aplica achicando el ancho.
      */
-    .stage { position: relative; width: min(100%, calc(50vh * 16 / 9)); aspect-ratio: 16 / 9; margin-inline: auto; background: #000; }
+    .stage { position: relative; width: min(100%, calc(50vh * 16 / 9)); aspect-ratio: 16 / 9; margin-inline: auto; background: #000; isolation: isolate; }
+    /* El <video> que alimenta al lienzo tiene que componerse: oculto (visibility) o tapado por
+       algo opaco, el navegador elige sus cuadros a menor ritmo y se perdían 15–36 % (medido
+       2026-12-01; así, 0 %). Debajo del lienzo, mínimo y casi transparente para que no se vea
+       por los bordes con el zoom alejado. El lienzo no debe tener fondo opaco. */
+    video.source { z-index: -1; width: 2px; height: 2px; opacity: .01; pointer-events: none; }
     /* Showcase: el video sobre el degradado azul de la referencia; los paneles flotan a los lados. */
     .showcase { position: fixed; inset: 0; z-index: 1100; display: flex; flex-direction: column; color: #e8eef0; padding: 3vh 4% 15vh; box-sizing: border-box; overflow: hidden;
       background: linear-gradient(to bottom, rgb(12 18 33) 0%, rgb(14 21 38) 40%, rgb(30 45 80) 80%, rgb(49 74 135) 100%); }
@@ -459,6 +467,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   protected readonly editor = inject(AnnotationEditorService);
   protected readonly session = inject(DrawingSessionService);
   private readonly _statusBar = inject(StatusBarService);
+  private readonly _notifications = inject(NotificationsCenterService);
   protected readonly showcase = inject(ShowcaseService);
   protected readonly layout = LayoutPosition;
   private readonly _visualizations = inject(VisualizationService);
@@ -681,7 +690,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private _extendDrawing(target: WorkspaceTimeline, itemId: string, mediaSeconds: number): void {
     const item = this.session.items().find((v) => v._id === itemId);
     if (!item) return;
-    const ms = mediaSeconds * 1000 - (target.timeline.medias[0]?.video.fromTime ?? 0);
+    const ms = timelineTimeAt(mediaSeconds * 1000 - (target.timeline.medias[0]?.video.fromTime ?? 0), this._pauses());
     if (ms >= item.startTime && ms <= item.endTime) return;
     this.editor.updateInterval(target, itemId, Math.min(item.startTime, ms), Math.max(item.endTime, ms));
   }
@@ -956,7 +965,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       const key = `${media.id}|${edit.timelineTimeMs}`;
       if (key === this._fieldEditKey) return;
       this._fieldEditKey = key;
-      const timestamp = fieldCalibrationTimestamp(file, edit.timelineTimeMs, media.video.fromTime ?? 0);
+      const timestamp = fieldCalibrationTimestamp(file, mediaTimeAt(edit.timelineTimeMs, this._pauses()), media.video.fromTime ?? 0);
       const frame = nearestEditableFieldFrame(file, timestamp);
       untracked(() => {
         this.playback()?.pause();
@@ -1122,7 +1131,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       untracked(() => {
         if (done.itemId) this._extendDrawing(target, done.itemId, done.reachedSeconds);
         const fromTime = target.timeline.medias[0]?.video.fromTime ?? 0;
-        this.playback()?.seekTime(done.stopSeconds * 1000 - fromTime);
+        this.playback()?.seekTime(timelineTimeAt(done.stopSeconds * 1000 - fromTime, this._pauses()));
         this._statusBar.setMessage(FollowStatusId, describeFollow(done, (id) => this._playerTracking.playerName(done.mediaId, id) ?? `Jugador ${id}`));
       });
     });
@@ -1755,6 +1764,8 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       canvasType,
       directGpuRendering: this._canvasOptions.isDirectGpuRenderingEnabled(isCoding ? 'Coding' : 'Annotation'),
       allowEdition: !this.preview(),
+      // Las mismas pausas que congelan el video: la calibración y el tracking se leen en el tiempo del video.
+      pauses: () => this._pauses(),
       newAnnotation: (tool) => {
         const target = this._workspaceTimeline();
         const presetId = this.session.presetDrawing();
@@ -1783,14 +1794,27 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         this.session.tool.set(null);
         this.session.presetDrawing.set(null);
       },
+      onDrawingRejected: (reason) => {
+        if (reason === 'field-calibration-required') {
+          this._notifications.addNotification({
+            type: NotificationType.Warning,
+            title: 'Visualización 3D no creada',
+            description: ['Este vídeo no tiene una calibración de cancha válida en el cuadro actual. Calibra el vídeo o abre el clip calibrado antes de crearla.'],
+          });
+        }
+      },
       resolveFileUrl: (path) => this._sources.getFileUrl(path),
       getUnits: () => ({ speedUnit: this._canvasOptions.speedUnit(), distanceUnit: this._canvasOptions.distanceUnit() }),
     });
     const size = stage.getBoundingClientRect();
     this._stageWidth.set(size.width);
     controller.engine.on('zoom', () => this._cameraZoom.set(controller.engine.getCamera2dZoom()));
-    canvas.width = Math.max(1, Math.round(size.width));
-    canvas.height = Math.max(1, Math.round(size.height));
+    // Como la referencia: el lienzo mide en píxeles de pantalla (con la escala de Windows), no de interfaz.
+    const scale = canvasDisplayScale(window.devicePixelRatio);
+    const pixels = canvasPixelSize(size.width, size.height, scale);
+    controller.engine.setDisplayScale(scale);
+    canvas.width = pixels.width;
+    canvas.height = pixels.height;
     let ok = false;
     try {
       ok = controller.setup(canvas);
@@ -1817,11 +1841,21 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     this._resizeObserver = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
       this._stageWidth.set(width);
-      canvas.width = Math.max(1, Math.round(width));
-      canvas.height = Math.max(1, Math.round(height));
-      controller.resize(width, height);
+      const ratio = window.devicePixelRatio;
+      const scale = canvasDisplayScale(ratio);
+      const box = entry.devicePixelContentBoxSize?.[0];
+      const pixels = canvasPixelSize(width, height, scale, box ? { width: box.inlineSize, height: box.blockSize } : null, ratio);
+      controller.engine.setDisplayScale(scale);
+      canvas.width = pixels.width;
+      canvas.height = pixels.height;
+      controller.resize(pixels.width, pixels.height);
     });
-    this._resizeObserver.observe(stage);
+    // En píxeles de pantalla: también avisa si la ventana pasa a un monitor con otra escala.
+    try {
+      this._resizeObserver.observe(stage, { box: 'device-pixel-content-box' });
+    } catch {
+      this._resizeObserver.observe(stage);
+    }
   }
 
   private _from<T>(select: (p: Playback) => Observable<T>): Observable<T> {
