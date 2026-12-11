@@ -42,19 +42,19 @@ CAMERA_PREFIXES = {
 }
 
 
-def _ruta_segura(valor):
+def _ruta_segura(valor) -> Path:
     """Acepta sólo rutas dentro de la carpeta que contiene el repositorio o de la temporal del sistema."""
+    import os
     import tempfile
-    from pathlib import Path as _P
-    bases = (_P(__file__).resolve().parents[3], _P(tempfile.gettempdir()).resolve())
-    ruta = _P(valor).resolve()
-    if not any(ruta.is_relative_to(base) for base in bases):
-        raise SystemExit(f"La ruta {valor} queda fuera de las carpetas permitidas: {', '.join(map(str, bases))}")
-    return ruta
+    ruta = os.path.realpath(os.fspath(valor))
+    for base in (os.path.realpath(Path(__file__).parents[3]), os.path.realpath(tempfile.gettempdir())):
+        if os.path.commonpath([base, ruta]) == base:
+            return Path(ruta)
+    raise SystemExit(f"La ruta {valor} queda fuera de las carpetas permitidas.")
 
 
 def read_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(_ruta_segura(path).read_text(encoding="utf-8"))
 
 
 def percentile(values: Iterable[float], fraction: float) -> float | None:
@@ -229,7 +229,7 @@ def main() -> None:
     summary["checks"] = verdict(summary)
     rendered = json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
     if args.output:
-        args.output.write_text(rendered, encoding="utf-8")
+        _ruta_segura(args.output).write_text(rendered, encoding="utf-8")
     else:
         print(rendered, end="")
 
