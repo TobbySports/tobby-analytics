@@ -3,4 +3,9 @@
 /**
  * Parametros de una camara para un cuadro.
  */
-export type CameraCalibration = { translation: [number, number, number], rotation_rodrigues: [number, number, number], focal: [number, number], principal_point: [number, number], distortion: [number, number, number, number, number], projection_matrix: [number, number, number, number, number, number, number, number, number, number, number, number] | null, confidence: number, };
+export type CameraCalibration = { translation: [number, number, number], rotation_rodrigues: [number, number, number], focal: [number, number], principal_point: [number, number], distortion: [number, number, number, number, number], 
+/**
+ * Matriz proyectiva 3 x 4, por filas. Conserva exactamente la proyeccion
+ * del plano durante la propagacion temporal.
+ */
+projection_matrix: [number, number, number, number, number, number, number, number, number, number, number, number] | null, confidence: number, };

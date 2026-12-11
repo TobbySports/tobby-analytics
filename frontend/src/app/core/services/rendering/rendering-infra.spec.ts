@@ -529,8 +529,8 @@ describe('controladores', () => {
     rendering.markAsReady('f', VideoComponentType.Field3d);
     const field = rendering.getRenderer('f', VideoComponentType.Field3d) as Field3dRenderer;
     expect(field).toBeInstanceOf(Field3dRenderer);
-    rendering.updateRenderer('f', VideoComponentType.Field3d, options, { ...options, ...defaultFieldSettings('padel'), lineColor: { color: '#00ff00' } } as any);
-    expect(field.fieldModel.fieldType).toBe('padel');
+    rendering.updateRenderer('f', VideoComponentType.Field3d, options, { ...options, ...defaultFieldSettings('custom-grid'), lineColor: { color: '#00ff00' } } as any);
+    expect(field.fieldModel.fieldType).toBe('custom-grid');
     expect(rendering.addRenderer('x', VideoComponentType.ColorPicker, options)).toEqual([]);
     rendering.removeRenderer('f', VideoComponentType.Field3d);
     expect(rendering.getRenderer('f', VideoComponentType.Field3d)).toBeNull();

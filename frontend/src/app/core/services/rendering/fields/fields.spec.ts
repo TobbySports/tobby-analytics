@@ -62,9 +62,15 @@ function ready<T extends BaseObjectRenderer<any>>(renderer: T): T {
 }
 
 describe('modelos de cancha', () => {
-  it('estan todos los deportes con nombre en espanol', () => {
-    expect(AllTypes).toHaveLength(21);
+  it('sólo fútbol y la cuadrícula libre, con nombre en español', () => {
+    expect([...AllTypes].sort()).toEqual(['custom-grid', 'football']);
     expect(FieldLabels.map((v) => v.type).sort()).toEqual([...AllTypes].sort());
+  });
+
+  it('un proyecto antiguo con otro deporte se dibuja como fútbol', () => {
+    const old = 'basketball-nba' as FieldType;
+    expect(getFieldModel(old).fieldType).toBe('football');
+    expect(defaultFieldSettings(old)).toEqual(defaultFieldSettings('football'));
   });
 
   it.each(AllTypes)('%s: lineas validas dentro de la cancha', (type) => {
@@ -119,20 +125,7 @@ describe('modelos de cancha', () => {
     expect(model.keypointsArray).toHaveLength(15);
   });
 
-  it('futbol americano: numeros de yardas que suben hasta 50 y bajan', () => {
-    for (const type of ['american-football-nfl', 'american-football-ncaa'] as FieldType[]) {
-      const labels = getFieldModel(type).getDrawing().labels;
-      expect(labels).toHaveLength(18);
-      expect(labels.slice(0, 9).map((v) => v.text)).toEqual(['10', '20', '30', '40', '50', '40', '30', '20', '10']);
-      expect(labels.slice(0, 9).every((v) => v.upsideDown)).toBe(true);
-      expect(labels.slice(9).every((v) => !v.upsideDown)).toBe(true);
-    }
-  });
 
-  it('balonmano tiene la linea de 9 m punteada', () => {
-    const paths = getFieldModel('handball').getDrawing().paths;
-    expect(paths.some((v) => v.name.startsWith('line-9m') && v.style === 'dashed')).toBe(true);
-  });
 });
 
 describe('geometria de trazos', () => {
@@ -179,12 +172,10 @@ describe('geometria de trazos', () => {
       translate: () => {},
       rotate: () => {},
     };
-    const drawing = getFieldModel('basketball-nba').getDrawing();
+    const drawing = getFieldModel('football').getDrawing();
     drawFieldOnCanvas2d(ctx, drawing);
     expect(calls.filter((c) => c === 'stroke')).toHaveLength(drawing.paths.length);
     expect(calls.filter((c) => c === 'dash')).toHaveLength(drawing.paths.filter((p) => p.style === 'dashed').length);
-    calls.length = 0;
-    drawFieldOnCanvas2d(ctx, getFieldModel('football').getDrawing());
     expect(calls.filter((c) => c === 'point')).toHaveLength(2);
   });
 });
@@ -210,8 +201,8 @@ describe('Field3dRenderer', () => {
     expect(lines.length).toBeGreaterThan(5);
     expect(field.isEdition).toBe(true);
     expect(field.setField(defaultFieldSettings('football'))).toBe(false);
-    expect(field.setField(defaultFieldSettings('tennis'))).toBe(true);
-    expect(field.fieldModel.fieldType).toBe('tennis');
+    expect(field.setField(defaultFieldSettings('custom-grid'))).toBe(true);
+    expect(field.fieldModel.fieldType).toBe('custom-grid');
     expect(lines.every((v) => v.parent === null)).toBe(true);
     field.setOpacity(0.5);
     const material = (field.fieldObjects.find((v) => v instanceof Line2) as Line2).material;
@@ -225,26 +216,6 @@ describe('Field3dRenderer', () => {
   });
 });
 
-describe('numeros de la cancha con texto SDF', () => {
-  it('las yardas son textos del color de las lineas, los de arriba girados', () => {
-    const engine = createEngine();
-    const field = ready(new Field3dRenderer(createContext(engine), 'f', createField3dOptions({ lineColor: { color: '#00ff00' } }, null, defaultFieldSettings('american-football-nfl'), 'f', 'db')));
-    expect(field.labels).toHaveLength(18);
-    expect(field.labels.map((v) => v.text).slice(0, 5)).toEqual(['10', '20', '30', '40', '50']);
-    expect(new THREE.Color(field.labels[0].color).getHexString()).toBe('00ff00');
-    expect(field.labels[0].rotation.z).toBeCloseTo(Math.PI);
-    expect(field.labels[10].rotation.z).toBe(0);
-    expect(field.labels.every((v) => v.scale.y === -1)).toBe(true);
-    field.setLineColor('#ff0000');
-    expect(new THREE.Color(field.labels[3].color).getHexString()).toBe('ff0000');
-    field.setOpacity(0.4);
-    expect(field.labels[0].fillOpacity).toBeCloseTo(0.4);
-    const old = [...field.labels] as (TextMeshLike & { disposed: boolean })[];
-    field.setField(defaultFieldSettings('football'));
-    expect(field.labels).toHaveLength(0);
-    expect(old.every((v) => v.disposed)).toBe(true);
-  });
-});
 
 describe('FieldRadarRenderer', () => {
   const source: RadarTrackSource = {
