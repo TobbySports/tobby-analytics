@@ -42,22 +42,12 @@ export interface FieldPointDrawing {
   y: number;
 }
 
-export interface FieldLabelDrawing {
-  name: string;
-  text: string;
-  x: number;
-  y: number;
-  /** Girado 180 grados (los numeros del lado de enfrente). */
-  upsideDown: boolean;
-}
-
 export interface FieldDrawing {
   /** Largo y ancho normalizados (largo = 1). */
   length: number;
   width: number;
   paths: FieldPathDrawing[];
   points: FieldPointDrawing[];
-  labels: FieldLabelDrawing[];
 }
 
 /**
@@ -127,11 +117,6 @@ export interface FieldCanvas2d {
   setLineDash(segments: number[]): void;
   stroke(): void;
   fillRect(x: number, y: number, width: number, height: number): void;
-  fillText(text: string, x: number, y: number): void;
-  save(): void;
-  restore(): void;
-  translate(x: number, y: number): void;
-  rotate(angle: number): void;
 }
 
 /**
@@ -157,14 +142,5 @@ export function drawFieldOnCanvas2d(ctx: FieldCanvas2d, drawing: FieldDrawing, d
   const size = ctx.lineWidth;
   for (const point of drawing.points) {
     ctx.fillRect(point.x - size * 0.5, point.y - size * 0.5, size, size);
-  }
-  for (const label of drawing.labels) {
-    ctx.save();
-    ctx.translate(label.x, label.y);
-    if (label.upsideDown) {
-      ctx.rotate(Math.PI);
-    }
-    ctx.fillText(label.text, 0, 0);
-    ctx.restore();
   }
 }

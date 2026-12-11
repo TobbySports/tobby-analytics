@@ -166,11 +166,6 @@ describe('geometria de trazos', () => {
       setLineDash: (d) => calls.push(d.length ? 'dash' : 'solid'),
       stroke: () => calls.push('stroke'),
       fillRect: () => calls.push('point'),
-      fillText: (t) => calls.push(`text:${t}`),
-      save: () => {},
-      restore: () => {},
-      translate: () => {},
-      rotate: () => {},
     };
     const drawing = getFieldModel('football').getDrawing();
     drawFieldOnCanvas2d(ctx, drawing);

@@ -124,7 +124,7 @@ export abstract class BaseFieldModel {
     this._keypointsMap = {};
     this._keypointsArray = [];
     this.computeField();
-    const drawing: FieldDrawing = { length: this.length, width: this.width, paths: [], points: [], labels: [] };
+    const drawing: FieldDrawing = { length: this.length, width: this.width, paths: [], points: [] };
     this.drawField(
       () => new FieldPath(),
       (name, path, style = 'line') => drawing.paths.push({ name, style, path }),
