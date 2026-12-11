@@ -19,7 +19,7 @@ export function cssToColorValue(css: string | undefined): ColorValue {
 /** Color y opacidad → lo que se guarda (hex si es opaco, como los dibujos nuevos). */
 export function colorValueToCss({ color, opacity }: ColorValue): string {
   if (opacity >= 100) return color;
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) || 0);
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16) || 0);
   return `rgba(${r}, ${g}, ${b}, ${Math.max(0, opacity) / 100})`;
 }
 

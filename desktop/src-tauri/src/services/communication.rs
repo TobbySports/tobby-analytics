@@ -465,12 +465,18 @@ impl LocalRoom {
             .first()
             .map(|ip| ip.to_string())
             .unwrap_or_else(|| "127.0.0.1".into());
-        let trusted: HashMap<String, TrustedDevice> = options
-            .trusted_path
-            .as_ref()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        // Leer el archivo de celulares de confianza bloquea: fuera del hilo de la app.
+        let trusted_path = options.trusted_path.clone();
+        let trusted: HashMap<String, TrustedDevice> = tokio::task::spawn_blocking(move || {
+            trusted_path
+                .as_ref()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|text| serde_json::from_str(&text).ok())
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
         let (frames, _) = watch::channel(None);
         let (shutdown, _) = watch::channel(false);
         let shared = Arc::new(Shared {
@@ -1386,8 +1392,15 @@ async fn serve_http(shared: Arc<Shared>, mut stream: TcpStream) {
                 .filter(|video| same_secret(&video.token, token))?;
             Some((video.dir.join(file), file.to_string()))
         })
-        .flatten()
-        .and_then(|(path, file)| std::fs::read(path).ok().map(|bytes| (bytes, file)));
+        .flatten();
+    // Leer el segmento del disco bloquea: fuera del hilo de la sala.
+    let found = match found {
+        Some((path, file)) => tokio::task::spawn_blocking(move || std::fs::read(path).ok().map(|bytes| (bytes, file)))
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
     let response = match found {
         Some((bytes, file)) => {
             let (kind, cache) = if file.ends_with(".m3u8") {

@@ -40,6 +40,6 @@ export interface PositionValue {
 
 /** `#rrggbb` + opacidad → `rgba(...)` para dibujar la muestra. */
 export function colorToCss({ color, opacity }: ColorValue): string {
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) || 0);
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16) || 0);
   return `rgba(${r}, ${g}, ${b}, ${Math.min(100, Math.max(0, opacity)) / 100})`;
 }

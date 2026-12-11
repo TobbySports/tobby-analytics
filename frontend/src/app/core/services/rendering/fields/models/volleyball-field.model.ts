@@ -28,7 +28,6 @@ export class VolleyballFieldModel extends BaseFieldModel {
 
   protected drawField(createMesh: CreateFieldPath, renderMesh: AddFieldPath): void {
     const keypoints = this.keypointsArray;
-    keypoints[1].x;
     // Exterior lines.
     const exteriorLines = createMesh();
     exteriorLines.moveTo(keypoints[0].x, keypoints[0].y);

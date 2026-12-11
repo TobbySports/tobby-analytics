@@ -32,7 +32,7 @@ export class HttpRangeReader implements ByteReader {
   static async open(url: string, fetchFn: FetchLike = (u, init) => fetch(u, init)): Promise<HttpRangeReader> {
     const response = await fetchFn(url, { headers: { Range: 'bytes=0-0' } });
     const range = response.headers.get('content-range');
-    const total = range ? Number(range.split('/')[1]) : NaN;
+    const total = range ? Number(range.split('/')[1]) : Number.NaN;
     if (response.status !== 206 || !Number.isFinite(total) || total <= 0) {
       throw new Error('El archivo no se puede leer por tramos');
     }

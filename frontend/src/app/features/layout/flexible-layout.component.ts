@@ -6,7 +6,7 @@ import { FlexibleLayoutService } from '../../core/services/flexible-layout.servi
 @Directive({ selector: 'ng-template[appLayoutPanel]' })
 export class LayoutPanelDirective {
   readonly id = input.required<string>({ alias: 'appLayoutPanel' });
-  readonly title = input.required<string>({ alias: 'panelTitle' });
+  readonly panelTitle = input.required<string>();
   readonly template = inject(TemplateRef);
 }
 
@@ -116,7 +116,7 @@ export class FlexibleLayoutComponent {
   );
 
   constructor() {
-    effect(() => this.layout.setPanels(this._panels().map((p) => ({ id: p.id(), title: p.title() }))));
+    effect(() => this.layout.setPanels(this._panels().map((p) => ({ id: p.id(), title: p.panelTitle() }))));
   }
 
   protected isDropBefore(column: number, index: number): boolean {

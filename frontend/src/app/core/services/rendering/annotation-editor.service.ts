@@ -461,7 +461,7 @@ export class AnnotationEditorService {
     options['position'].y.value = value.y;
     const fields = drawingStyleFields(item.innerType);
     const withAlpha = (key: string, hex: string, opacity: number) => {
-      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+      const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
       options[key] = { ...(options[key] ?? {}), color: opacity < 100 ? `rgba(${r}, ${g}, ${b}, ${opacity / 100})` : hex };
     };
     if (fields.color && (toHexColor(options[fields.color]?.color) !== value.color.toLowerCase() || colorOpacity(options[fields.color]?.color) !== value.opacity)) withAlpha(fields.color, value.color, value.opacity);

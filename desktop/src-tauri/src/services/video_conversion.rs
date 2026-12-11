@@ -1,7 +1,7 @@
 // Conversion de videos que el reproductor no puede abrir (codec o contenedor
 // raro) a MP4 H.264/AAC, y miniaturas de un cuadro. Ambas con FFmpeg.
 use super::ffmpeg::{self, seconds};
-use super::media::{probe, probe_with_codecs, verify_video_tail, SourceCodecs};
+use super::media::{probe_with_codecs, verify_video_tail, SourceCodecs};
 use super::media_process::MediaProcesses;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -248,6 +248,7 @@ pub async fn media_thumbnail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::media::probe;
     use crate::state::test_support::temp_dir;
 
     #[test]

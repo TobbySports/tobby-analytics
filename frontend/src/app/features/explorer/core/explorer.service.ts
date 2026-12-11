@@ -13,6 +13,7 @@ import type { SearchExpression } from '../../coding-search/utils/event-matcher.u
 import { buildAggregateData, executeExplorerSearch, type ExplorerSource } from './explorer-data';
 import { ExplorerResults } from './explorer-results';
 import { ExplorerSearchQuery } from './search-query';
+import { trimEndChars } from '../../../core/utils/trim-chars.utils';
 
 /** Las dos pantallas del Explorador, como la referencia. */
 export enum ExplorerView {
@@ -39,8 +40,8 @@ const EmptyState: ExplorerSessionState = { workspacesState: [], query: { express
 
 /** Mismo contenido sin importar el orden en que se cargaron los proyectos. */
 function normalizeState(state: ExplorerSessionState): string {
-  const workspaces = [...state.workspacesState].map((w) => ({ path: w.path, selectedTimelineIds: [...w.selectedTimelineIds].sort() })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return JSON.stringify({ workspaces, query: state.query, selected: [...state.selectedEventIds].sort() });
+  const workspaces = [...state.workspacesState].map((w) => ({ path: w.path, selectedTimelineIds: [...w.selectedTimelineIds].sort((a, b) => a.localeCompare(b)) })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return JSON.stringify({ workspaces, query: state.query, selected: [...state.selectedEventIds].sort((a, b) => a.localeCompare(b)) });
 }
 
 /**
@@ -50,7 +51,7 @@ function normalizeState(state: ExplorerSessionState): string {
  */
 /** Ruta de proyecto comparable: barras iguales y sin distinguir mayúsculas (Windows). */
 export function normalizeWorkspacePath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return trimEndChars(path.replace(/\\/g, '/'), '/').toLowerCase();
 }
 
 @Injectable({ providedIn: 'root' })
@@ -300,9 +301,9 @@ export class ExplorerService {
 
   serializeState(): ExplorerSessionState {
     return {
-      workspacesState: this.loadedWorkspaces().map((w) => ({ path: w.path, selectedTimelineIds: [...this.selectedIn(w.id)].sort() })),
+      workspacesState: this.loadedWorkspaces().map((w) => ({ path: w.path, selectedTimelineIds: [...this.selectedIn(w.id)].sort((a, b) => a.localeCompare(b)) })),
       query: { expression: this.query.expression() },
-      selectedEventIds: [...this.results.selection()].sort(),
+      selectedEventIds: [...this.results.selection()].sort((a, b) => a.localeCompare(b)),
     };
   }
 

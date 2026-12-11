@@ -550,12 +550,12 @@ export class ElementSettingsComponent {
     event.preventDefault();
     event.stopPropagation();
     const toElement = (item: SettingsMenuItem, i: number): ContextMenuElement =>
-      item.separator ? { id: ContextMenuSeparator, label: '' } : { id: item.id ?? `item-${i}`, label: item.label ?? '', checked: item.checked, children: item.children?.filter((c) => !c.hide).map(toElement) };
+      item.separator ? { id: ContextMenuSeparator, label: '' } : { id: item.id ?? `item-${i}`, label: item.label ?? '', checked: item.checked, children: item.children?.filter((c) => !c.hide).map((child, index) => toElement(child, index)) };
     const visible = items.filter((item) => !item.hide);
     // Sin separadores sueltos al principio, al final ni repetidos.
     const clean = visible.filter((item, i) => !item.separator || (i > 0 && i < visible.length - 1 && !visible[i - 1].separator));
     if (!clean.length) return;
-    this._menu.open(event.clientX, event.clientY, { id: 'menu', label: 'Menú', children: clean.map(toElement) }, (id) => handle(id));
+    this._menu.open(event.clientX, event.clientY, { id: 'menu', label: 'Menú', children: clean.map((item, index) => toElement(item, index)) }, (id) => handle(id));
   }
 
   /** Menú común + favoritos + el del control (si el suyo no empieza con separador, lo reemplaza), como la referencia. */

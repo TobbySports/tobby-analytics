@@ -8,7 +8,18 @@ que el tiempo bloqueado/esperando no cuenta como trabajo.
 import bisect, gzip, json, sys
 from collections import Counter, defaultdict
 
-prof_path, syms_path, out_path = sys.argv[1:4]
+def _ruta_segura(valor):
+    """Acepta sólo rutas dentro de la carpeta que contiene el repositorio o de la temporal del sistema."""
+    import tempfile
+    from pathlib import Path as _P
+    bases = (_P(__file__).resolve().parents[3], _P(tempfile.gettempdir()).resolve())
+    ruta = _P(valor).resolve()
+    if not any(ruta.is_relative_to(base) for base in bases):
+        raise SystemExit(f"La ruta {valor} queda fuera de las carpetas permitidas: {', '.join(map(str, bases))}")
+    return ruta
+
+
+prof_path, syms_path, out_path = (str(_ruta_segura(v)) for v in sys.argv[1:4])
 p = json.load(gzip.open(prof_path))
 s = json.load(open(syms_path))
 strs = s["string_table"]

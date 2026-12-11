@@ -4,6 +4,7 @@ import { getAbsolutePath, type WorkspaceInfo } from '../../utils/workspace.utils
 import type { TimelineDocument } from '../database/timeline-database';
 import type { ExportVideoSettings } from '../local-storage/settings-local-storages';
 import { mediaChunks, type SequencePause } from '../playback/pauses';
+import { trimEndChars } from '../../utils/trim-chars.utils';
 
 /** Un tramo de archivo para FFmpeg (lo que recibe Rust). */
 export interface ExportSegment {
@@ -132,7 +133,7 @@ function clock(ms: number): string {
 
 /** Quita lo que Windows no acepta en un nombre de archivo. */
 export function sanitizeFileName(name: string): string {
-  const clean = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
+  const clean = trimEndChars(name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim(), '. ');
   return clean || 'video';
 }
 

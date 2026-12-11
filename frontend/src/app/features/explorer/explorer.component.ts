@@ -25,7 +25,7 @@ import { ExplorerWorkspacesComponent } from './explorer-workspaces.component';
         </div>
         <div class="content">
           @if (explorer.view() === view.WorkspaceSelection) {
-            <app-explorer-workspaces (cancel)="flows.requestClose()" />
+            <app-explorer-workspaces (cancelled)="flows.requestClose()" />
           } @else {
             <app-explorer-search />
           }

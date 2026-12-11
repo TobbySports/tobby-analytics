@@ -79,8 +79,8 @@ const HintId = 'timeline-hint';
     <app-timeline [items]="items()" [start]="range().start" [end]="range().end" [time]="time()" [fps]="playback().fps" [playing]="playing()"
       [focusStart]="focus().start" [focusEnd]="focus().end" [focusMax]="baseRange().end"
       [showMedia]="!!media()" [recordingStart]="clips.state()?.recordingStartTime ?? null" [lanes]="lanes()" (laneChoose)="chooseLane($event)" (laneMenu)="openLaneMenu($event)"
-      (seek)="seek($event)" (scrub)="seek($event)" (focusEdit)="editFocus($event)" (choose)="choose($event)" (toggle)="toggle($event)"
-      (clearSelection)="clearSelection()" (toggleExpand)="toggleExpand($event)" (menu)="openMenu($event)" (command)="runCommand($event)" [strips]="strips()" (stripMenu)="openStripMenu($event)" [mediaLabel]="mediaLabel()" [mediaTitle]="drawings.target()?.timeline?.name ?? ''" [codingTitle]="codingTitle()" [tabMenus]="tabMenus()" (tabMenuAction)="tabMenuAction($event)" (edit)="edit($event)" (editMany)="editMany($event)" (viewChange)="view.set($event)"
+      (seek)="seek($event)" (scrub)="seek($event)" (focusEdit)="editFocus($event)" (choose)="choose($event)" (itemToggle)="toggle($event)"
+      (clearSelection)="clearSelection()" (toggleExpand)="toggleExpand($event)" (menu)="openMenu($event)" (shortcutCommand)="runCommand($event)" [strips]="strips()" (stripMenu)="openStripMenu($event)" [mediaLabel]="mediaLabel()" [mediaTitle]="drawings.target()?.timeline?.name ?? ''" [codingTitle]="codingTitle()" [tabMenus]="tabMenus()" (tabMenuAction)="tabMenuAction($event)" (edit)="edit($event)" (editMany)="editMany($event)" (viewChange)="view.set($event)"
       [activeTab]="activeWorkspace()" [workspaceTabs]="workspaceTabs()" [contextKey]="contextKey()" (workspaceTab)="openWorkspace($event)"
       (trackChange)="selectTrack($event)" (hint)="showHint($event)"
       (activate)="onActivate($event)" [codingActive]="!!coding.timeline()" [laneTools]="laneTools()" (laneTool)="onLaneTool($event)" (laneMove)="onLaneMove($event)" />

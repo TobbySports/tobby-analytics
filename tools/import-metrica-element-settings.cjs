@@ -8,8 +8,11 @@
 // Escribe frontend/src/app/core/services/rendering/element-settings/element-settings.data.ts
 const fs = require('fs');
 const path = require('path');
+const { rutaDentroDe, ejecutarAislado } = require('./lib/seguro.cjs');
 
-const research = process.argv[2] ?? 'C:/Users/eyner/Documents/metrica-nexus-research';
+// La investigación de la referencia vive junto al repositorio; sólo se aceptan carpetas dentro de esa misma carpeta padre.
+const carpetaPadre = path.resolve(__dirname, '..', '..');
+const research = rutaDentroDe(carpetaPadre, process.argv[2] ?? 'metrica-nexus-research');
 const models = path.join(research, 'reconstructed/src/app/features/options/models');
 const constants = path.join(research, 'reconstructed/src/app/features/options/constants/options.constants.ts');
 const es = JSON.parse(fs.readFileSync(path.join(research, 'extraction/app-source/app/assets/languages/es.json'), 'utf8'));
@@ -78,14 +81,14 @@ function load(file) {
       || local.startsWith(path.resolve(research, 'reconstructed/src/app/core/models/field-calibration'))
     );
     for (const spec of names) {
-      const [orig, alias] = spec.split(/\s+as\s+/).map((s) => s.trim());
+      const [orig, , alias] = spec.trim().split(/\s/).filter(Boolean);
       if (isLayout) scope[alias ?? orig] = load(local)[orig];
       else scope[alias ?? orig] = Stubs[orig] ?? (/^[A-Z]/.test(orig) ? (/Component$/.test(orig) ? orig : enumStub(orig)) : () => undefined);
     }
   }
   // Nombres exportados con «export { a, b }» (se agregan al final, como los «export const»).
   const exportedVarsEarly = [...src.matchAll(/^export (?:var|function) (\w+)/gm)].map((m) => m[1]);
-  const listed = [...src.matchAll(/^export\s*\{([^}]*)\};?/gm)].flatMap((m) => m[1].split(',').map((x) => x.trim().split(/\s+as\s+/)[0]).filter(Boolean));
+  const listed = [...src.matchAll(/^export\s*\{([^}]*)\};?/gm)].flatMap((m) => m[1].split(',').map((x) => x.trim().split(/\s/)[0]).filter(Boolean));
   src = src.replace(/^import[^\n]*$/gm, '')
     .replace(/^export\s*\{[^}]*\};?/gm, '')
     .replace(/^export const (\w+)/gm, 'exports.$1 = exports.$1 || {}; const $1')
@@ -97,7 +100,7 @@ function load(file) {
   const names = [...new Set([...[...src.matchAll(/^exports\.(\w+) = /gm)].map((m) => m[1]), ...exportedVars, ...listed.filter((n) => new RegExp(`^(?:const|function|let|var) ${n}\\b`, 'm').test(src))])];
   src = src.replace(/^exports\.(\w+) = exports\.\1 \|\| \{\}; /gm, '');
   src += `\n${names.map((n) => `exports.${n} = ${n};`).join('\n')}`;
-  new Function('exports', ...Object.keys(scope), src)(exportsObj, ...Object.values(scope));
+  ejecutarAislado(src, { ...scope, exports: exportsObj }, file);
   cache.set(file, exportsObj);
   return exportsObj;
 }
@@ -206,9 +209,9 @@ export const TransitionEditorData: Readonly<Record<string, readonly SettingsCont
 const rules = new Set();
 JSON.stringify(layouts, (k, v) => { if (v && v.rule) rules.add(v.rule); return v; });
 console.log(`${Object.keys(layouts).length} tipos → ${path.relative(process.cwd(), out)} (${Math.round(fs.statSync(out).size / 1024)} KB)`);
-console.log('reglas:', [...rules].sort().join(' '));
+console.log('reglas:', [...rules].sort((a, b) => a.localeCompare(b)).join(' '));
 if (process.env.DUMP_RULES) {
-  for (const [k, variants] of [...dumped].sort()) {
+  for (const [k, variants] of [...dumped].sort(([a], [b]) => a.localeCompare(b))) {
     if (variants.size < 2 && !process.env.DUMP_ALL) continue;
     console.log(`\n=== ${k}`);
     for (const [source, types] of variants) console.log(`  [${[...new Set(types)].join(', ')}] ${source}`);

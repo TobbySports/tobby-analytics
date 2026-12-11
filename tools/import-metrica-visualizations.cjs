@@ -9,8 +9,11 @@
 // en frontend/public/visualizations.
 const fs = require('fs');
 const path = require('path');
+const { rutaDentroDe, ejecutarAislado } = require('./lib/seguro.cjs');
 
-const research = process.argv[2] ?? 'C:/Users/eyner/Documents/metrica-nexus-research';
+// La investigación de la referencia vive junto al repositorio; sólo se aceptan carpetas dentro de esa misma carpeta padre.
+const carpetaPadre = path.resolve(__dirname, '..', '..');
+const research = rutaDentroDe(carpetaPadre, process.argv[2] ?? 'metrica-nexus-research');
 const layouts = path.join(research, 'reconstructed/src/app/features/visualizations/models/group-layouts');
 const es = JSON.parse(fs.readFileSync(path.join(research, 'extraction/app-source/app/assets/languages/es.json'), 'utf8'));
 const en = JSON.parse(fs.readFileSync(path.join(research, 'extraction/app-source/app/assets/languages/en.json'), 'utf8'));
@@ -67,7 +70,7 @@ const presets = new Map();
 for (const file of fs.readdirSync(layouts).filter((f) => f.endsWith('-visualizations-layout.model.ts')).sort()) {
   const source = fs.readFileSync(path.join(layouts, file), 'utf8').replace(/^export \{[^}]*\};?/m, '').replace(/^const (\w+) =/m, 'module.exports =');
   const mod = {};
-  new Function('module', source)(mod);
+  ejecutarAislado(source, { module: mod }, file);
   mod.exports.forEach((viz, position) => {
     const id = viz.id.replace(/^default-/, '');
     const existing = presets.get(id);

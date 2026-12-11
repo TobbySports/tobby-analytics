@@ -42,6 +42,17 @@ CAMERA_PREFIXES = {
 }
 
 
+def _ruta_segura(valor):
+    """Acepta sólo rutas dentro de la carpeta que contiene el repositorio o de la temporal del sistema."""
+    import tempfile
+    from pathlib import Path as _P
+    bases = (_P(__file__).resolve().parents[3], _P(tempfile.gettempdir()).resolve())
+    ruta = _P(valor).resolve()
+    if not any(ruta.is_relative_to(base) for base in bases):
+        raise SystemExit(f"La ruta {valor} queda fuera de las carpetas permitidas: {', '.join(map(str, bases))}")
+    return ruta
+
+
 def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -195,10 +206,10 @@ def verdict(summary: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--truth", type=Path, required=True)
-    parser.add_argument("--videos", type=Path, required=True)
-    parser.add_argument("--temporal", type=Path, required=True)
-    parser.add_argument("--output", type=Path)
+    parser.add_argument("--truth", type=_ruta_segura, required=True)
+    parser.add_argument("--videos", type=_ruta_segura, required=True)
+    parser.add_argument("--temporal", type=_ruta_segura, required=True)
+    parser.add_argument("--output", type=_ruta_segura)
     args = parser.parse_args()
 
     truth = read_json(args.truth)

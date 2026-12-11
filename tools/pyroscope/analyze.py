@@ -1,5 +1,16 @@
 import csv,json,sys,collections
-d=sys.argv[1]
+
+def _ruta_segura(valor):
+    """Acepta sólo rutas dentro de la carpeta que contiene el repositorio o de la temporal del sistema."""
+    import tempfile
+    from pathlib import Path as _P
+    bases = (_P(__file__).resolve().parents[3], _P(tempfile.gettempdir()).resolve())
+    ruta = _P(valor).resolve()
+    if not any(ruta.is_relative_to(base) for base in bases):
+        raise SystemExit(f"La ruta {valor} queda fuera de las carpetas permitidas: {', '.join(map(str, bases))}")
+    return ruta
+
+d=str(_ruta_segura(sys.argv[1]))
 rows=list(csv.DictReader(open(d+'/procesos.csv')))
 T=sorted({float(r['t']) for r in rows}); dur=(T[-1]-T[0]) or 1
 g=collections.defaultdict(lambda:{'cpu':[], 'rss':[]})

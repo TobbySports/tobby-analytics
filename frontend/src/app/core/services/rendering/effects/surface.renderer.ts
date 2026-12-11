@@ -246,7 +246,7 @@ export class SurfaceRenderer extends BaseObjectRenderer<SurfaceOptions> {
     const frame = this._mediaFrame(timeCode);
     const source = this.context.surfaceSource;
     if (!mediaId || frame === null || !source) return;
-    const index = parseInt(this.options.surfaceIndex?.selected ?? '0', 10) || 0;
+    const index = Number.parseInt(this.options.surfaceIndex?.selected ?? '0', 10) || 0;
     const surface = source.getSurface(mediaId, this.options.surfaceId, index);
     if (!surface || !surface.isValid(frame)) return;
     const data = surface.getFrameData(frame);

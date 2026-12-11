@@ -94,7 +94,7 @@ import { formatClock, relativeDay } from './explorer-format';
       </aside>
     </div>
     <footer class="foot">
-      <button type="button" class="ghost" (click)="cancel.emit()">Cancelar</button>
+      <button type="button" class="ghost" (click)="cancelled.emit()">Cancelar</button>
       <button type="button" class="primary" [disabled]="!explorer.canSearch()" (click)="explorer.setView(view.Search)">Continuar al Explorador de Eventos ›</button>
     </footer>
   `,
@@ -105,7 +105,7 @@ export class ExplorerWorkspacesComponent {
   protected readonly explorer = inject(ExplorerService);
   protected readonly importer = inject(ExplorerImportService);
   private readonly _storage = inject(LocalStorageService);
-  readonly cancel = output<void>();
+  readonly cancelled = output<void>();
   protected readonly view = ExplorerView;
   protected readonly dragOver = signal(false);
   protected readonly clock = formatClock;

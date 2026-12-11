@@ -212,7 +212,7 @@ describe('línea de tiempo: ratón y selección (como Metrica)', () => {
     const c = fixture.componentInstance;
     const out = { choose: [] as string[], toggle: [] as string[], clear: 0, seek: [] as number[], scrub: [] as number[], edit: [] as TimelineIntervalEdit[], many: [] as TimelineIntervalEdit[][] };
     c.choose.subscribe(v => out.choose.push(v.id));
-    c.toggle.subscribe(v => out.toggle.push(v.id));
+    c.itemToggle.subscribe(v => out.toggle.push(v.id));
     c.clearSelection.subscribe(() => out.clear++);
     c.seek.subscribe(v => out.seek.push(v));
     c.scrub.subscribe(v => out.scrub.push(v));
@@ -421,7 +421,7 @@ describe('línea de tiempo: clic derecho y atajos (como Metrica)', () => {
     const fixture = TestBed.createComponent(TimelineComponent);
     fixture.detectChanges();
     const commands: string[] = [];
-    fixture.componentInstance.command.subscribe(v => commands.push(v));
+    fixture.componentInstance.shortcutCommand.subscribe(v => commands.push(v));
     const root = fixture.nativeElement as HTMLElement;
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }));
     expect(commands).toEqual([]);

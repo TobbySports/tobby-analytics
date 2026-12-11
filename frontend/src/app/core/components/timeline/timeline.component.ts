@@ -576,7 +576,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   readonly edit = output<TimelineIntervalEdit>();
   readonly choose = output<TimelineItem>();
   /** Shift+clic: sumar o quitar de la selección. */
-  readonly toggle = output<TimelineItem>();
+  readonly itemToggle = output<TimelineItem>();
   /** Clic en un espacio vacío con algo seleccionado. */
   readonly clearSelection = output<void>();
   /** Mover varias barras a la vez (se guarda en un solo paso). */
@@ -584,7 +584,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   /** Clic derecho sobre una barra o en un espacio vacío. */
   readonly menu = output<TimelineMenuEvent>();
   /** Atajo de teclado con el ratón sobre la línea de tiempo (o con el foco adentro). */
-  readonly command = output<TimelineCommand>();
+  readonly shortcutCommand = output<TimelineCommand>();
   readonly strips = input<readonly TimelineStrip[]>([]);
   /** Botón ≡ de una franja. */
   readonly stripMenu = output<{ strip: TimelineStrip; x: number; y: number }>();
@@ -897,7 +897,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const shortcut = TimelineShortcuts.find(s => s.key === key && !!s.ctrl === ctrl && !!s.shift === event.shiftKey && !!s.alt === event.altKey);
     if (!shortcut) return false;
     event.preventDefault();
-    this.command.emit(shortcut.command);
+    this.shortcutCommand.emit(shortcut.command);
     return true;
   }
 
@@ -1245,11 +1245,11 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     // Ctrl/Cmd+clic hace lo del doble clic (sirve cuando hay barras superpuestas), después de elegir.
     const activate = event.ctrlKey || event.metaKey;
     if (additive && selected) {
-      this.toggle.emit(item);
+      this.itemToggle.emit(item);
       if (activate) this.activateItem(item);
       return;
     }
-    if (additive) this.toggle.emit(item);
+    if (additive) this.itemToggle.emit(item);
     else if (!selected) this.choose.emit(item);
     if (activate) this.activateItem(item);
     if (item.locked) return;

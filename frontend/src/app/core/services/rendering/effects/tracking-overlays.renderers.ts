@@ -456,7 +456,7 @@ export class TeamSizeRenderer extends BaseObjectRenderer<TeamSizeOptions> {
     const toData = (b: TeamBounds | null): TeamSizeData | null => (b ? { left: b.left, bottom: b.bottom, length: b.right - b.left, width: b.top - b.bottom } : null);
     this._data = [toData(source?.getTeamBounds?.(this.mediaId, 0, time) ?? null), toData(source?.getTeamBounds?.(this.mediaId, 1, time) ?? null)];
     const teamOrder = this.options.team.selected === 'away' ? 1 : 0;
-    const area = (d: TeamSizeData | null) => (d ? d.length * d.width : NaN);
+    const area = (d: TeamSizeData | null) => (d ? d.length * d.width : Number.NaN);
     for (const group of childPieces(this, this.objectId)) {
       const i = metadataOf(group).teamType === 'away' ? 1 : 0;
       const team = this._data[(i + teamOrder) % 2];
