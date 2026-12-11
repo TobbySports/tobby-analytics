@@ -15,7 +15,9 @@ export interface FieldSettings {
   columns: number;
 }
 
-export function defaultFieldSettings(type: FieldType = 'football'): FieldSettings {
+export function defaultFieldSettings(requested: FieldType = 'football'): FieldSettings {
+  // Un proyecto antiguo puede traer un deporte que ya no existe: se toma fútbol.
+  const type: FieldType = requested in FieldSizes ? requested : 'football';
   const [length, width] = FieldSizes[type].default;
   return { type, length, width, rows: 3, columns: 3 };
 }
