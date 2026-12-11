@@ -19,7 +19,11 @@ function rutaDentroDe(base, valor) {
 
 function ejecutarAislado(codigo, globales, nombre = 'definicion.js') {
   const contexto = vm.createContext({ ...globales });
-  vm.runInContext(codigo, contexto, { filename: nombre, timeout: 10_000 });
+  // Excepción revisada (S1523): los generadores necesitan ejecutar las definiciones reales de la
+  // referencia, que incluyen funciones. Es una herramienta local de desarrollo (no viaja con la app),
+  // el código sale de la carpeta de investigación del propio desarrollador y corre sin require,
+  // process ni archivos, con tiempo límite.
+  vm.runInContext(codigo, contexto, { filename: nombre, timeout: 10_000 }); // NOSONAR
   return contexto;
 }
 
