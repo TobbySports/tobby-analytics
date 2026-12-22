@@ -26,12 +26,12 @@ pub use football_geometry::{
 pub use heatmap_decoder::{DecodeError, DecodedLandmark, HeatmapTensor, decode_heatmaps};
 pub use homography::{
     Correspondence, Homography, HomographyError, HomographyEstimate, RansacConfig,
-    estimate_homography_ransac,
+    estimate_homography_ransac, estimate_homography_ransac_where,
 };
 pub use inference::{CalibrationDevice, FieldDetector, FieldDetectorError};
 pub use model_manifest::{
     CalibrationModelManifest, ChannelLandmark, ColorOrder, ManifestError, ModelRole, ResizeMode,
-    TensorNormalization, legacy_small_v2_manifest, legacy_w18_manifest,
+    TensorNormalization, small_v2_manifest, w18_manifest,
 };
 pub use pipeline::{
     CalibrationAttempt, CalibrationPipelineError, calibrate_heatmaps, calibrate_landmarks,

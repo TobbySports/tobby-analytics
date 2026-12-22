@@ -9,7 +9,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use tracking_engine::calibration::{
-    calibrate_landmarks, legacy_small_v2_manifest, legacy_w18_manifest, CalibrationDevice,
+    calibrate_landmarks, small_v2_manifest, w18_manifest, CalibrationDevice,
     CalibrationPolicy, FieldDetector, FootballFieldGeometry, ImageSize, RansacConfig,
 };
 use tracking_engine::player_tracking::detector::init_runtime;
@@ -31,8 +31,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rgb = extract_rgb_frame(video, second, dimensions)?;
     init_runtime(runtime)?;
     let manifest = match kind {
-        "small" => legacy_small_v2_manifest(),
-        "w18" => legacy_w18_manifest(),
+        "small" => small_v2_manifest(),
+        "w18" => w18_manifest(),
         _ => return Err("el tipo debe ser small o w18".into()),
     };
     let start = Instant::now();

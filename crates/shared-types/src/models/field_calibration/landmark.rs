@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Las 32 referencias semanticas verificadas del dataset de cancha.
+/// Las 40 referencias semánticas del contrato propio de cancha de Tobby.
 ///
-/// El discriminante es parte del contrato entre COCO, los modelos ONNX, Rust
-/// y la interfaz. Sigue exactamente la numeracion `01`..`32` del dataset; no se
-/// debe reordenar. Un modelo diferente tiene que declarar su relacion de
-/// canales en el manifiesto, no cambiar estos indices.
+/// Los discriminantes `0..31` conservan exactamente la numeración del dataset
+/// legacy. Los puntos `32..39` forman `tobby-football-landmarks-v2-40`. Ningún
+/// modelo debe asumir que todos los puntos son canales de su tensor: esa
+/// relación se declara en su manifiesto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(export)]
@@ -44,12 +44,21 @@ pub enum FootballLandmark {
     RightGoalAreaGoalLineBottom = 29,
     RightPenaltyAreaGoalLineBottom = 30,
     BottomRightCorner = 31,
+    LeftPenaltyAreaTopExtension = 32,
+    CenterCircleLeftTopExtension = 33,
+    CenterCircleRightTopExtension = 34,
+    RightPenaltyAreaTopExtension = 35,
+    LeftPenaltyAreaBottomExtension = 36,
+    CenterCircleLeftBottomExtension = 37,
+    CenterCircleRightBottomExtension = 38,
+    RightPenaltyAreaBottomExtension = 39,
 }
 
 impl FootballLandmark {
-    pub const COUNT: usize = 32;
+    pub const LEGACY_COUNT: usize = 32;
+    pub const COUNT: usize = 40;
 
-    pub const ALL: [Self; Self::COUNT] = [
+    pub const LEGACY_32: [Self; Self::LEGACY_COUNT] = [
         Self::TopLeftCorner,
         Self::LeftPenaltyAreaGoalLineTop,
         Self::LeftGoalAreaGoalLineTop,
@@ -84,6 +93,49 @@ impl FootballLandmark {
         Self::BottomRightCorner,
     ];
 
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::TopLeftCorner,
+        Self::LeftPenaltyAreaGoalLineTop,
+        Self::LeftGoalAreaGoalLineTop,
+        Self::LeftGoalAreaGoalLineBottom,
+        Self::LeftPenaltyAreaGoalLineBottom,
+        Self::BottomLeftCorner,
+        Self::LeftGoalAreaFrontTop,
+        Self::LeftGoalAreaFrontBottom,
+        Self::LeftPenaltySpot,
+        Self::LeftPenaltyAreaFrontTop,
+        Self::LeftPenaltyArcTop,
+        Self::LeftPenaltyArcBottom,
+        Self::LeftPenaltyAreaFrontBottom,
+        Self::CenterCircleLeft,
+        Self::HalfwayTop,
+        Self::CenterCircleTop,
+        Self::CenterCircleBottom,
+        Self::HalfwayBottom,
+        Self::CenterCircleRight,
+        Self::RightPenaltyAreaFrontTop,
+        Self::RightPenaltyArcTop,
+        Self::RightPenaltyArcBottom,
+        Self::RightPenaltyAreaFrontBottom,
+        Self::RightPenaltySpot,
+        Self::RightGoalAreaFrontTop,
+        Self::RightGoalAreaFrontBottom,
+        Self::TopRightCorner,
+        Self::RightPenaltyAreaGoalLineTop,
+        Self::RightGoalAreaGoalLineTop,
+        Self::RightGoalAreaGoalLineBottom,
+        Self::RightPenaltyAreaGoalLineBottom,
+        Self::BottomRightCorner,
+        Self::LeftPenaltyAreaTopExtension,
+        Self::CenterCircleLeftTopExtension,
+        Self::CenterCircleRightTopExtension,
+        Self::RightPenaltyAreaTopExtension,
+        Self::LeftPenaltyAreaBottomExtension,
+        Self::CenterCircleLeftBottomExtension,
+        Self::CenterCircleRightBottomExtension,
+        Self::RightPenaltyAreaBottomExtension,
+    ];
+
     pub const fn index(self) -> usize {
         self as usize
     }
@@ -97,8 +149,9 @@ mod tests {
     use super::FootballLandmark;
 
     #[test]
-    fn indices_match_the_verified_coco_numbering() {
-        assert_eq!(FootballLandmark::ALL.len(), 32);
+    fn legacy_indices_remain_stable_and_v2_extends_them() {
+        assert_eq!(FootballLandmark::LEGACY_32.len(), 32);
+        assert_eq!(FootballLandmark::ALL.len(), 40);
         for (index, landmark) in FootballLandmark::ALL.into_iter().enumerate() {
             assert_eq!(landmark.index(), index);
             assert_eq!(landmark.dataset_number(), index as u8 + 1);
@@ -106,5 +159,13 @@ mod tests {
         assert_eq!(FootballLandmark::LeftPenaltySpot.dataset_number(), 9);
         assert_eq!(FootballLandmark::CenterCircleLeft.dataset_number(), 14);
         assert_eq!(FootballLandmark::RightPenaltySpot.dataset_number(), 24);
+        assert_eq!(
+            FootballLandmark::LeftPenaltyAreaTopExtension.dataset_number(),
+            33
+        );
+        assert_eq!(
+            FootballLandmark::RightPenaltyAreaBottomExtension.dataset_number(),
+            40
+        );
     }
 }
