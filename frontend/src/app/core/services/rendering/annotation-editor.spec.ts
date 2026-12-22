@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import { drawingComponents, drawingProperties, isEditableDrawing } from './annotation-editor.service';
+import { drawingComponents, drawingProperties, isEditableDrawing, followInterval } from './annotation-editor.service';
 import { drawingOptionFields, drawingOptionValue, setDrawingOption } from './drawing-option-fields';
 import { DrawingSessionService } from './drawing-session.service';
 import { AnnotationEditorService } from './annotation-editor.service';
@@ -704,6 +704,36 @@ describe('ajustes comunes y transiciones', () => {
 });
 
 describe('ajustar y alinear tiempos', () => {
+  const times = () => new Map(editor.items(target).map((i) => [i._id, [i.startTime, i.endTime, i.options!['startTime'], i.options!['endTime']]]));
+
+  it('al alargar o mover un grupo, sus piezas lo acompañan en un solo paso de deshacer', async () => {
+    const a = editor.create(target, 'circle', 1000, 16 / 9);
+    const b = editor.create(target, 'text', 1000, 16 / 9);
+    const group = editor.group(target, [a._id, b._id]);
+    const [start, end] = times().get(group)!;
+    // Antes sólo cambiaba el grupo: la etiqueta y el anillo desaparecían a mitad del dibujo.
+    editor.updateIntervals(target, [{ id: group, startTime: start, endTime: end + 5000 }], true);
+    for (const id of [group, a._id, b._id]) expect(times().get(id)).toEqual([start, end + 5000, start, end + 5000]);
+    editor.updateIntervals(target, [{ id: group, startTime: start + 2000, endTime: end + 7000 }], true);
+    for (const id of [group, a._id, b._id]) expect(times().get(id)).toEqual([start + 2000, end + 7000, start + 2000, end + 7000]);
+    await TestBed.inject(UndoRedoService).undo();
+    for (const id of [group, a._id, b._id]) expect(times().get(id)!.slice(0, 2)).toEqual([start, end + 5000]);
+    // Una pieza suelta sigue pudiendo tener su propio tiempo sin tocar a las demás.
+    editor.updateIntervals(target, [{ id: b._id, startTime: start + 500, endTime: start + 900 }], true);
+    expect(times().get(a._id)!.slice(0, 2)).toEqual([start, end + 5000]);
+    expect(times().get(group)!.slice(0, 2)).toEqual([start, end + 5000]);
+  });
+
+  it('una pieza con tiempos propios se mueve con el grupo y sólo sigue el borde que compartía', () => {
+    const from = { startTime: 1000, endTime: 5000 };
+    expect(followInterval({ startTime: 2000, endTime: 3000 }, from, { startTime: 1500, endTime: 5500 })).toEqual({ startTime: 2500, endTime: 3500 });
+    expect(followInterval({ startTime: 2000, endTime: 3000 }, from, { startTime: 1000, endTime: 9000 })).toEqual({ startTime: 2000, endTime: 3000 });
+    expect(followInterval({ startTime: 2000, endTime: 5000 }, from, { startTime: 1000, endTime: 9000 })).toEqual({ startTime: 2000, endTime: 9000 });
+    // Recortar por delante del inicio de la pieza no la deja al revés.
+    expect(followInterval({ startTime: 4000, endTime: 5000 }, from, { startTime: 1000, endTime: 3000 })).toEqual({ startTime: 2000, endTime: 3000 });
+    expect(followInterval({ startTime: 1000, endTime: 2000 }, from, { startTime: 3000, endTime: 5000 })).toEqual({ startTime: 3000, endTime: 4000 });
+  });
+
   it('lleva inicios o fines a un tiempo en un paso, y no cambia nada si alguno queda al revés', async () => {
     const a = editor.create(target, 'circle', 0, 16 / 9);
     const b = editor.create(target, 'ring', 2000, 16 / 9);

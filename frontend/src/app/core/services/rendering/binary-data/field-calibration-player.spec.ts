@@ -57,5 +57,33 @@ describe('FieldCalibrationPlayer', () => {
     expect(player.project3d(5, 7, 0, 410)).toEqual(player.project(5, 7, 410));
     expect(player.project3d(5, 7, 2, 410)).toEqual({ x: 28, y: 37 });
   });
-});
 
+  describe('entre dos mediciones', () => {
+    const pan = (timestamp_ms: number, x: number, scene_id = 0, scale = 1): FieldCalibrationFrame => ({
+      ...frame(timestamp_ms, scene_id),
+      field_to_video_homography: ([2, 0, x, 0, 3, 20, 0, 0, 1] as const).map((v) => v * scale) as any,
+      camera: { projection_matrix: [2, 0, 4, x, 0, 3, -2, 20, 0, 0, 0, 1].map((v) => v * scale) } as any,
+    });
+
+    it('la cancha acompaña a la cámara en vez de avanzar a saltos', () => {
+      const player = new FieldCalibrationPlayer(file([pan(400, 10), pan(440, 30)]));
+      expect([400, 410, 420, 430, 440].map((t) => player.project(0, 0, t)!.x)).toEqual([10, 15, 20, 25, 30]);
+      expect(player.project3d(5, 7, 0, 430)!.x).toBeCloseTo(player.project(5, 7, 430)!.x, 9);
+      expect(player.project3d(5, 7, 2, 430)!.y).toBeCloseTo(37, 9);
+      const back = player.unproject(25, 20, 430)!;
+      expect(back.x).toBeCloseTo(0, 9);
+    });
+
+    it('da igual la escala o el signo con que venga guardada cada matriz', () => {
+      const player = new FieldCalibrationPlayer(file([pan(400, 10), pan(440, 30, 0, -4)]));
+      expect(player.project(0, 0, 420)!.x).toBeCloseTo(20, 9);
+      expect(player.project3d(0, 0, 0, 420)!.x).toBeCloseTo(20, 9);
+      expect(player.project3d(0, 0, 2, 420)!.x).toBeCloseTo(28, 9);
+    });
+
+    it('no mezcla dos planos distintos ni cruza un hueco', () => {
+      expect(new FieldCalibrationPlayer(file([pan(400, 10), pan(440, 500, 1)])).project(0, 0, 420)!.x).toBe(10);
+      expect(new FieldCalibrationPlayer(file([pan(400, 10), pan(520, 500)])).project(0, 0, 420)!.x).toBe(10);
+    });
+  });
+});

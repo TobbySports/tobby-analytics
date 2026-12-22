@@ -25,6 +25,15 @@ function drawn(boxes: PlayerTrackBox[]): { vertices: number; positions: Float32A
 }
 
 describe('cajas del tracking', () => {
+  it('usa el tiempo del cuadro que se ve, no el reloj del <video> (al arrancar va atrasado)', () => {
+    const asked: number[] = [];
+    const overlay = new PlayerTracksOverlay({ boxesAt: (_id, seconds) => (asked.push(seconds), []) }, fakeText);
+    const mesh = new THREE.Mesh();
+    new THREE.Group().add(mesh);
+    overlay.update({ mesh, displayedSeconds: 10.8 } as unknown as VideoRenderer, 'm', { currentTime: 10 } as HTMLVideoElement);
+    expect(asked).toEqual([10.8]);
+  });
+
   it('una caja detectada es un rectángulo (4 lados)', () => {
     expect(drawn([box(1, false)]).vertices).toBe(8);
   });

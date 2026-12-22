@@ -4,7 +4,7 @@ import type { ColorField, SelectedField } from '../../../factories/rendering/con
 import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import type { ReadonlyTimeCode } from '../../playback/playback.class';
 import { BaseObjectRenderer, RenderingContext } from '../base-object.renderer';
-import { smoothThroughPoints, Vec3 } from '../geometry/curve.utils';
+import { cumulativeLengths, smoothThroughPoints, Vec3 } from '../geometry/curve.utils';
 import { BaseLineRenderer, LineLikeOptions } from '../lines/base-line.renderer';
 import { RenderingType } from '../rendering.model';
 import { TextRenderer } from '../text/text.renderer';
@@ -138,6 +138,20 @@ export interface TrailOptions extends LineLikeOptions {
 
 /** Cuanto se simplifica el recorrido (unidades de la cancha). */
 const TrailSimplifyTolerance = 0.001;
+/** Cuánto sigue la flecha después del último punto (unidades de la cancha, unos 3 m), como la referencia. */
+const TrailArrowExtension = 0.03;
+
+/** Alarga el recorrido en su última dirección para que la punta no tape el final. */
+function extendForArrow(points: Vec3[]): Vec3[] {
+  const last = points.at(-1);
+  const previous = points.at(-2);
+  if (!last || !previous) return points;
+  const dx = last[0] - previous[0];
+  const dy = last[1] - previous[1];
+  const length = Math.hypot(dx, dy);
+  if (!(length > 0)) return points;
+  return [...points, [last[0] + (dx / length) * TrailArrowExtension, last[1] + (dy / length) * TrailArrowExtension, last[2]]];
+}
 
 /**
  * Lugar del momento `time` a lo largo del recorrido, como fraccion de su
@@ -158,6 +172,54 @@ export function trailProgress(samples: readonly TrailSample[], time: number): nu
   return total > 0 ? done / total : null;
 }
 
+export interface ClosestCurvePosition {
+  /** Fracción del largo de la curva donde cae la proyección. */
+  progress: number;
+  /** Segmento de la polilínea suavizada que contiene la proyección. */
+  segment: number;
+  /** Distancia al cuadrado entre la posición y la curva. */
+  distance2: number;
+}
+
+/**
+ * Proyecta un punto sobre una curva y devuelve su avance por distancia real.
+ * `firstSegment`/`lastSegment` permiten buscar cerca del resultado anterior:
+ * eso evita saltar a otra rama cuando el recorrido se cruza consigo mismo.
+ */
+export function closestCurvePosition(
+  points: readonly Vec3[],
+  point: Vec3,
+  firstSegment = 0,
+  lastSegment = points.length - 2,
+): ClosestCurvePosition | null {
+  if (points.length < 2) return null;
+  const lengths = cumulativeLengths(points);
+  const total = lengths[lengths.length - 1];
+  if (!(total > 0)) return null;
+  const first = Math.max(0, Math.min(points.length - 2, Math.floor(firstSegment)));
+  const last = Math.max(first, Math.min(points.length - 2, Math.ceil(lastSegment)));
+  let best: ClosestCurvePosition | null = null;
+  for (let i = first; i <= last; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const dz = b[2] - a[2];
+    const length2 = dx * dx + dy * dy + dz * dz;
+    if (!(length2 > 0)) continue;
+    const t = Math.min(1, Math.max(0, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy + (point[2] - a[2]) * dz) / length2));
+    const ex = a[0] + dx * t - point[0];
+    const ey = a[1] + dy * t - point[1];
+    const ez = a[2] + dz * t - point[2];
+    const distance2 = ex * ex + ey * ey + ez * ez;
+    if (!best || distance2 < best.distance2) {
+      const along = lengths[i] + Math.sqrt(length2) * t;
+      best = { progress: along / total, segment: i, distance2 };
+    }
+  }
+  return best;
+}
+
 /**
  * Estela de un jugador o del balon, como la referencia: se dibuja todo el
  * recorrido del tiempo de la estela y se esconde lo que no corresponde según
@@ -170,6 +232,9 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   private _samples: readonly TrailSample[] = [];
   private _samplesKey = '';
   private _time: number | null = null;
+  private _curvePoints: Vec3[] = [];
+  private _closestSegment: number | null = null;
+  private _closestTime: number | null = null;
 
   constructor(context: RenderingContext, rendererId: string, options: TrailOptions, type = VideoComponentType.Trace, renderingType = RenderingType.Annotation) {
     super(context, rendererId, options, type, renderingType);
@@ -183,6 +248,8 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   /** Vuelve a pedir el recorrido a la fuente (ej. cambio el tracking). */
   reloadSamples(): void {
     this._samplesKey = '';
+    this._closestSegment = null;
+    this._closestTime = null;
     this.markUpdateAsDirty();
   }
 
@@ -202,9 +269,24 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   /** Desde dónde se ve el recorrido (fracción de su largo) en el momento actual. */
   get visibleFrom(): number {
     if (this._time === null) return 0;
-    const progress = trailProgress(this._samples, this._time);
-    if (progress === null) return 0;
-    return this.options.showFuture ? progress : 1 - progress;
+    const current = sampleAt(this._samples, this._time);
+    if (!current || this._curvePoints.length < 2) return 0;
+    const origin = this.rootGroupObject.position;
+    const local: Vec3 = [current[0] - origin.x, current[1] - origin.y, current[2] - origin.z];
+    const consecutive = this._closestSegment !== null && this._closestTime !== null && Math.abs(this._time - this._closestTime) <= 500;
+    // La curva suavizada puede tener más segmentos que cuadros. Una ventana equivalente
+    // a medio segundo mantiene la rama correcta sin impedir paneos rápidos del jugador.
+    const duration = Math.max(1, (this._samples.at(-1)?.time ?? 0) - (this._samples[0]?.time ?? 0));
+    const radius = Math.max(2, Math.ceil(((this._curvePoints.length - 1) * 500) / duration));
+    const closest = consecutive
+      ? closestCurvePosition(this._curvePoints, local, this._closestSegment! - radius, this._closestSegment! + radius)
+      : closestCurvePosition(this._curvePoints, local);
+    if (!closest) return 0;
+    this._closestSegment = closest.segment;
+    this._closestTime = this._time;
+    // El rastro ya está invertido en getPoints(); por eso la posición encontrada sobre
+    // la curva renderizada sirve directamente tanto para rastro como para futuro.
+    return closest.progress;
   }
 
   override updateMaterial(): void {
@@ -213,6 +295,14 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   }
 
   protected override get hasShadow(): boolean {
+    return false;
+  }
+
+  /**
+   * El volumen lo decide sólo «Grosor» (0 = pintada sobre el césped): las estelas no
+   * tienen otro control para eso, igual que en la referencia.
+   */
+  protected override get isPlanar(): boolean {
     return false;
   }
 
@@ -228,7 +318,8 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
     const points = this._samples.map((s): Vec3 => [s.x - origin.x, s.y - origin.y, (s.z ?? 0) - origin.z]);
     // El rastro va al revés: empieza donde termina y llega a donde empezó.
     if (!this.options.showFuture) points.reverse();
-    return simplifyPolyline(points, TrailSimplifyTolerance);
+    const simplified = simplifyPolyline(points, TrailSimplifyTolerance);
+    return this.hasArrow ? extendForArrow(simplified) : simplified;
   }
 
   /**
@@ -257,7 +348,9 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   }
 
   protected override buildPath(points: Vec3[]): Vec3[] {
-    return points.length >= 3 ? smoothThroughPoints(points) : points;
+    const path = points.length >= 3 ? smoothThroughPoints(points) : points.map((point): Vec3 => [...point]);
+    this._curvePoints = path;
+    return path;
   }
 
   protected override onUpdate(timeCode: ReadonlyTimeCode | null): void {
@@ -278,6 +371,8 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
       return;
     }
     this._samplesKey = key;
+    this._closestSegment = null;
+    this._closestTime = null;
     const source = this.context.trackingSource;
     const samples = source?.getTrail && startTime !== null && endTime !== null ? source.getTrail(this.objectId, this.mediaId, startTime, endTime) : null;
     this._samples = samples ? [...samples].sort((a, b) => a.time - b.time) : [];
@@ -314,6 +409,17 @@ export function computeOffside(home: TeamBounds | null, away: TeamBounds | null,
   const attack = (homeSelected ? home?.right : away?.left) ?? null;
   const isOffside = defense !== null && attack !== null && (homeSelected ? attack > defense : attack < defense);
   return { defense, attack, isOffside };
+}
+
+/**
+ * Rectángulo que ocupa un equipo, como la referencia (TeamHandler.calculateData): cada eje
+ * ignora las posiciones negativas (fuera de la cancha por la izquierda o por arriba).
+ */
+export function teamBoundsOf(points: readonly { x: number; y: number }[]): TeamBounds | null {
+  const xs = points.map((point) => point.x).filter((x) => x >= 0);
+  const ys = points.map((point) => point.y).filter((y) => y >= 0);
+  if (!xs.length || !ys.length) return null;
+  return { left: Math.min(...xs), right: Math.max(...xs), bottom: Math.min(...ys), top: Math.max(...ys) };
 }
 
 export const OffsideColors = { offside: '#ff0000', onside: '#00ff00' } as const;
@@ -457,6 +563,8 @@ export class TeamSizeRenderer extends BaseObjectRenderer<TeamSizeOptions> {
     this._data = [toData(source?.getTeamBounds?.(this.mediaId, 0, time) ?? null), toData(source?.getTeamBounds?.(this.mediaId, 1, time) ?? null)];
     const teamOrder = this.options.team.selected === 'away' ? 1 : 0;
     const area = (d: TeamSizeData | null) => (d ? d.length * d.width : Number.NaN);
+    // Como la referencia: el área más grande va debajo, para que no tape a la otra.
+    const firstIsBigger = area(this._data[teamOrder]) > area(this._data[(1 + teamOrder) % 2]);
     for (const group of childPieces(this, this.objectId)) {
       const i = metadataOf(group).teamType === 'away' ? 1 : 0;
       const team = this._data[(i + teamOrder) % 2];
@@ -472,6 +580,8 @@ export class TeamSizeRenderer extends BaseObjectRenderer<TeamSizeOptions> {
         if (!sub) {
           // El rectangulo toma el tamaño del equipo.
           piece.setScale(team.length, team.width, o.scale.z.value);
+          const order = (i === 0) === firstIsBigger ? 2 : 3;
+          if (piece.rootGroupObject.userData['groupOrder'] !== order) piece.setOrder(order);
         } else if (piece instanceof BaseLineRenderer) {
           const points = (o.points ?? []) as { x: { value: number }; y: { value: number } }[];
           const start: Vec3 = [points[0]?.x.value ?? 0, points[0]?.y.value ?? 0, 0];

@@ -131,9 +131,9 @@ export class CircleRenderer extends BaseObjectRenderer<CircleOptions> {
   }
 
   private _updateScale(): void {
-    const { base, factor } = this.getTrackWidthData();
-    const rx = Math.max(base + factor * Math.abs(this.options.radius.x.value), 1e-6);
-    const ry = Math.max(base + factor * Math.abs(this.options.radius.y.value), 1e-6);
+    const factor = this.getPlayerScale();
+    const rx = Math.max(factor * Math.abs(this.options.radius.x.value), 1e-6);
+    const ry = Math.max(factor * Math.abs(this.options.radius.y.value), 1e-6);
     this._transform.scale.set(rx / factor, ry / factor, 1);
     this.groupObject.scale.set(factor, factor, 1);
     this.groupObject.position.set(2 * rx * this.options.anchorPointVisualization.x.value, 2 * ry * this.options.anchorPointVisualization.y.value, this.groupObject.position.z);

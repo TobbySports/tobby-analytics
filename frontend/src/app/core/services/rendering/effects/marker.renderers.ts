@@ -165,8 +165,8 @@ export class RingRenderer extends BaseObjectRenderer<RingOptions> {
       const parts: RibbonData[] = ringArcs(o.segments.value, o.gap.value).map((arc) => buildRibbon(arc, { width, thickness, closed: o.segments.value <= 0 }));
       toBufferGeometry(mergeRibbons(parts), this.ringMesh.geometry);
     }
-    const { base, factor } = this.getTrackWidthData();
-    const radius = Math.max(base + factor * o.radius.value, 1e-6);
+    const factor = this.getPlayerScale();
+    const radius = Math.max(factor * o.radius.value, 1e-6);
     // El grosor no se escala con el radio (como la referencia).
     this.ringMesh.scale.set(radius / factor, radius / factor, 1);
     this.groupObject.scale.set(factor, factor, 1);
@@ -275,8 +275,8 @@ export class HaloRenderer extends BaseObjectRenderer<HaloOptions> {
       this._haloMaterial.uniforms['is3d'].value = this.is3d;
     }
     this.haloMesh.scale.z = o.height.value;
-    const { base, factor } = this.getTrackWidthData();
-    const radius = Math.max(base + factor * o.radius.value, 1e-6);
+    const factor = this.getPlayerScale();
+    const radius = Math.max(factor * o.radius.value, 1e-6);
     this._transform.scale.set(radius / factor, radius / factor, 1);
     this.groupObject.scale.set(factor, factor, 1);
     placeByAnchor(this.groupObject, radius, o.anchorPointVisualization);
@@ -342,8 +342,8 @@ export class RadarRenderer extends BaseObjectRenderer<RadarOptions> {
   }
 
   override updateGeometry(): void {
-    const { base, factor } = this.getTrackWidthData();
-    const radius = Math.max(base + factor * this.options.radius.value, 1e-6);
+    const factor = this.getPlayerScale();
+    const radius = Math.max(factor * this.options.radius.value, 1e-6);
     this.radarMesh.scale.set(radius / factor, radius / factor, 1);
     this.groupObject.scale.set(factor, factor, 1);
     placeByAnchor(this.groupObject, radius, this.options.anchorPointVisualization);

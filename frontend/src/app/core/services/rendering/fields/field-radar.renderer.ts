@@ -247,9 +247,12 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
       this._scene.onAfterRender = () => {};
     }
     this._returnBorrowed();
-    if (visibility === Visibility3dAnnotationsType.RadarOnly) {
+    // Al construirlo aún no se conoce su padre: tomaría como hermano al grupo que lo contiene
+    // y cada uno quedaría dentro del otro (bucle infinito). Se toman al ordenar las escenas.
+    if (visibility === Visibility3dAnnotationsType.RadarOnly && this.isReady) {
       this._borrow3dAnnotations();
     }
+    this.markOrderAsDirty();
     this.markRenderAsDirty();
   }
 

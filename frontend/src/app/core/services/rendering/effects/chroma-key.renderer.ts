@@ -4,7 +4,7 @@ import { VideoComponentType } from '../../../models/rendering/video-component-ty
 import type { ReadonlyTimeCode } from '../../playback/playback.class';
 import { BaseObjectRenderer, RenderingContext } from '../base-object.renderer';
 import { RenderingType } from '../rendering.model';
-import { videoUvTransform, type VideoImageSource } from './video-effects.renderers';
+import { frameColorGlsl, isFrameDecoded, videoUvTransform, type VideoImageSource } from './video-effects.renderers';
 
 export interface ChromaKeyColor {
   r: number;
@@ -15,6 +15,11 @@ export interface ChromaKeyColor {
 }
 export type ChromaKeyMaskType = 'normal' | 'mono' | 'color';
 export const MaxChromaKeyColors = 32;
+/**
+ * Ancho mínimo de la máscara (sin pasar del video). Un tercio de un video 4K alcanza, pero en
+ * uno de 720p las piernas de un jugador quedaban en uno o dos puntos y salían transparentes.
+ */
+const MinMaskWidth = 1280;
 
 const vertexShader = /* glsl */ `
   varying vec2 vUv;
@@ -23,6 +28,7 @@ const vertexShader = /* glsl */ `
 
 const maskFragmentShader = /* glsl */ `
   uniform sampler2D frame;
+  ${frameColorGlsl}
   uniform vec3 chromaColors[${MaxChromaKeyColors}];
   uniform vec3 chromaParams[${MaxChromaKeyColors}];
   uniform int colorCount;
@@ -30,7 +36,7 @@ const maskFragmentShader = /* glsl */ `
   varying vec2 vUv;
   void main() {
     vec2 imageUv = (uvTransform * vec3(vUv, 1.0)).xy;
-    vec3 srgb = texture2D(frame, imageUv).rgb;
+    vec3 srgb = frameSrgb(texture2D(frame, imageUv));
     float alpha = 1.0;
     for (int i = 0; i < ${MaxChromaKeyColors}; i++) {
       if (i >= colorCount) break;
@@ -43,6 +49,7 @@ const maskFragmentShader = /* glsl */ `
 
 const frameFragmentShader = /* glsl */ `
   uniform sampler2D frame;
+  ${frameColorGlsl}
   uniform sampler2D mask;
   uniform int maskType;
   uniform float blurRadius;
@@ -65,7 +72,7 @@ const frameFragmentShader = /* glsl */ `
   void main() {
     float alpha = gaussianMask(vUv);
     vec2 imageUv = (uvTransform * vec3(vUv, 1.0)).xy;
-    vec3 color = sRGBTransferEOTF(texture2D(frame, imageUv)).rgb;
+    vec3 color = frameLinear(texture2D(frame, imageUv));
     if (maskType == 1) {
       gl_FragColor = vec4(vec3(1.0 - alpha), opacity);
     } else if (maskType == 2) {
@@ -88,6 +95,7 @@ const MaskTypeIndex: Record<ChromaKeyMaskType, number> = { normal: 0, mono: 1, c
 export class ChromaKeyRenderer extends BaseObjectRenderer<AnnotationBaseRendererOptions> {
   private readonly _maskUniforms = {
     frame: { value: null as THREE.Texture | null },
+    frameDecoded: { value: false },
     uvTransform: { value: new THREE.Matrix3() },
     chromaColors: { value: Array.from({ length: MaxChromaKeyColors }, () => new THREE.Vector3()) },
     chromaParams: { value: Array.from({ length: MaxChromaKeyColors }, () => new THREE.Vector3()) },
@@ -113,6 +121,7 @@ export class ChromaKeyRenderer extends BaseObjectRenderer<AnnotationBaseRenderer
   });
   private readonly _frameUniforms = {
     frame: { value: null as THREE.Texture | null },
+    frameDecoded: { value: false },
     mask: { value: this._maskTarget.texture },
     opacity: { value: 1 },
     // Alias de diagnóstico: conserva la superficie pública que ya usaban las
@@ -255,8 +264,9 @@ export class ChromaKeyRenderer extends BaseObjectRenderer<AnnotationBaseRenderer
     const sourceWidth = image?.videoWidth || image?.width || 0;
     const sourceHeight = image?.videoHeight || image?.height || 0;
     const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
-    const width = sourceWidth ? even(sourceWidth * this._resolutionFactor) : 512;
-    const height = sourceHeight ? even(sourceHeight * this._resolutionFactor) : 512;
+    const factor = sourceWidth ? Math.min(1, Math.max(this._resolutionFactor, MinMaskWidth / sourceWidth)) : 1;
+    const width = sourceWidth ? even(sourceWidth * factor) : 512;
+    const height = sourceHeight ? even(sourceHeight * factor) : 512;
     if (width === this._maskWidth && height === this._maskHeight) return;
     this._maskWidth = width;
     this._maskHeight = height;
@@ -277,6 +287,7 @@ export class ChromaKeyRenderer extends BaseObjectRenderer<AnnotationBaseRenderer
       this._frameUniforms.uvTransform.value.copy(transform);
       this._maskUniforms.frame.value = texture;
       this._frameUniforms.frame.value = texture;
+      this._maskUniforms.frameDecoded.value = this._frameUniforms.frameDecoded.value = isFrameDecoded(texture);
       this._updateMaskResolution(texture);
       this.frameMesh.position.set(rect.x + rect.width / 2, rect.y + rect.height / 2, 0);
       this.frameMesh.scale.set(rect.width, rect.height, 1);

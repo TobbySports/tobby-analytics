@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { TimeCode } from '../../classes/time-code.class';
-import { createTraceOptions, createFutureTrailOptions } from '../../factories/rendering/line-options.factory';
+import { createTraceOptions, createFutureTrailOptions, createLineOptions } from '../../factories/rendering/line-options.factory';
 import { createHaloOptions, createRadarOptions, createRingAnnotationOptions, createShape3dOptions } from '../../factories/rendering/shape-options.factory';
 import { createDraggerOptions, createMagnifierOptions, createOffsideOptions, createTeamSizeOptions } from '../../factories/rendering/tracking-options.factory';
 import { VideoComponentType } from '../../models/rendering/video-component-type.model';
@@ -15,8 +15,10 @@ import {
   OffsideColors,
   OffsideRenderer,
   sampleAt,
+  closestCurvePosition,
   simplifyPolyline,
   TeamBounds,
+  teamBoundsOf,
   TeamSizeRenderer,
   TrackingOverlaySource,
   TrailRenderer,
@@ -24,7 +26,7 @@ import {
   trailProgress,
   trailWindow,
 } from './effects/tracking-overlays.renderers';
-import { dominantColor, DraggerRenderer, MagnifierRenderer, magnifierSpan, videoUvTransform, VideoImageSource } from './effects/video-effects.renderers';
+import { dominantColor, DraggerRenderer, isFrameDecoded, MagnifierRenderer, magnifierSpan, videoUvTransform, VideoImageSource } from './effects/video-effects.renderers';
 import { Vec3 } from './geometry/curve.utils';
 import { RibbonLineMaterial } from './geometry/line-material';
 import { GpuRenderer, RenderEngine } from './render-engine';
@@ -166,9 +168,9 @@ describe('marcadores', () => {
     expect(((ring.ringMesh.material as THREE.ShaderMaterial).uniforms['color'].value as THREE.Color).getHexString()).toBe('ff0000');
   });
 
-  it('anillo, halo y radar crecen con el ancho físico del jugador como la referencia', () => {
-    let width = 0.04;
-    const { add } = setup({ playerPosition: () => ({ x: 0.5, y: 0.5, w: width, h: 0.12 }) });
+  it('anillo, halo y radar guardan la proporción con el alto del jugador, no con el ancho de su zancada', () => {
+    const foot = { x: 0.5, y: 0.5, w: 0.04, h: 0.12, bodyHeight: 0.1 };
+    const { add } = setup({ playerPosition: () => foot });
     const tracking = { isTracking: { checked: true }, trackIds: { values: ['7'] } };
     const ringOptions = createRingAnnotationOptions(tracking as any, null, 'tracked-ring', null, null) as any;
     const haloOptions = createHaloOptions(tracking as any, null, 'tracked-halo', null, null) as any;
@@ -177,13 +179,30 @@ describe('marcadores', () => {
     const halo = add<HaloRenderer>('tracked-halo', VideoComponentType.Halo, haloOptions);
     const radar = add<RadarRenderer>('tracked-radar', VideoComponentType.Radar, radarOptions);
     const physicalRadius = (mesh: THREE.Object3D, owner: BaseObjectRenderer) => mesh.scale.x * owner.groupObject.scale.x;
-    const before = [physicalRadius(ring.ringMesh, ring), physicalRadius(halo.ringMesh.parent!, halo), physicalRadius(radar.radarMesh, radar)];
-    width = 0.12;
-    ring.update(null);
-    halo.update(null);
-    radar.update(null);
-    const after = [physicalRadius(ring.ringMesh, ring), physicalRadius(halo.ringMesh.parent!, halo), physicalRadius(radar.radarMesh, radar)];
-    after.forEach((value, index) => expect(value).toBeGreaterThan(before[index]));
+    const radii = () => {
+      for (const renderer of [ring, halo, radar]) renderer.update(null);
+      return [physicalRadius(ring.ringMesh, ring), physicalRadius(halo.ringMesh.parent!, halo), physicalRadius(radar.radarMesh, radar)];
+    };
+    const before = radii();
+    expect(before[0]).toBeCloseTo((ringOptions.radius.value * 0.1) / 0.07);
+    // Abre las piernas y se agacha en una zancada: el dibujo no late.
+    Object.assign(foot, { w: 0.12, h: 0.09 });
+    radii().forEach((value, index) => expect(value).toBeCloseTo(before[index]));
+    // El jugador se ve el doble de alto: el dibujo también.
+    foot.bodyHeight = 0.2;
+    radii().forEach((value, index) => expect(value).toBeCloseTo(before[index] * 2));
+  });
+
+  it('en la cancha calibrada el anillo mide lo mismo sobre el césped aunque cambie la caja', () => {
+    const foot = { x: 0.5, y: 0.5, w: 0.04, h: 0.12 };
+    const { add } = setup({ playerPosition: () => foot });
+    const options = createRingAnnotationOptions({ is3d: { checked: true }, isTracking: { checked: true }, trackIds: { values: ['7'] }, radius: { value: 0.007 } } as any, null, 'field-ring', null, null) as any;
+    const ring = add<RingRenderer>('field-ring', VideoComponentType.Ring, options);
+    for (const w of [0.04, 0.12]) {
+      foot.w = w;
+      ring.update(null);
+      expect(ring.ringMesh.scale.x * ring.groupObject.scale.x).toBeCloseTo(0.007, 6);
+    }
   });
 
   it('la forma 3D conserva volumen, profundidad y escalado en cubo, esfera y cilindro', () => {
@@ -336,7 +355,8 @@ describe('chroma key', () => {
     engine.getImageMediaRenderer = (() => video) as any;
     const renderTarget = vi.spyOn(engine, 'renderToTarget');
     const chroma = add<ChromaKeyRenderer>('ck', VideoComponentType.ChromaKey, createMagnifierOptions({ mediaId: 'm' }, null, 'ck', null, null));
-    expect(chroma.maskResolution).toEqual([640, 360]);
+    // Un video chico no se reduce: las piernas de los jugadores se perdían.
+    expect(chroma.maskResolution).toEqual([1280, 720]);
     engine.render();
     expect(renderTarget).not.toHaveBeenCalled();
     chroma.setColors([{ r: 0.1, g: 0.5, b: 0.1, threshold: 0.2, smoothing: 0.05 }]);
@@ -374,6 +394,22 @@ describe('estelas', () => {
   it('simplificar quita puntos alineados y deja las esquinas', () => {
     const line: Vec3[] = [[0, 0, 0], [0.5, 0, 0], [1, 0, 0], [1, 0.5, 0], [1, 1, 0]];
     expect(simplifyPolyline(line, 0.001)).toEqual([[0, 0, 0], [1, 0, 0], [1, 1, 0]]);
+  });
+
+  it('calcula el avance por la posición proyectada sobre la curva, no por el tiempo', () => {
+    const curve: Vec3[] = [[0, 0, 0], [1, 0, 0], [1, 1, 0]];
+    const position = closestCurvePosition(curve, [1, 0.5, 0]);
+    expect(position?.progress).toBeCloseTo(0.75);
+    expect(position?.segment).toBe(1);
+  });
+
+  it('mantiene la rama local cuando una trayectoria se cruza consigo misma', () => {
+    const crossing: Vec3[] = [[0, 0, 0], [1, 1, 0], [0, 1, 0], [1, 0, 0]];
+    const intersection: Vec3 = [0.5, 0.5, 0];
+    expect(closestCurvePosition(crossing, intersection)?.segment).toBe(0);
+    // Al venir de la última rama sólo se inspecciona su vecindad, como durante reproducción.
+    expect(closestCurvePosition(crossing, intersection, 2, 2)?.segment).toBe(2);
+    expect(closestCurvePosition(crossing, intersection, 2, 2)?.progress).toBeGreaterThan(0.75);
   });
 
   function trailSetup(showFuture: boolean) {
@@ -418,9 +454,15 @@ describe('estelas', () => {
     expect(trail.visibleFrom).toBeCloseTo(0);
     tick(trail, 3500);
     expect(trail.visibleFrom).toBeGreaterThan(0.5);
-    // La flecha termina en el ultimo punto (como la referencia) y es mas ancha que la estela.
+    // La flecha sigue 0,03 después del último punto (como la referencia) y es más ancha que la estela.
     const bounds = bbox(trail.lineMesh);
-    expect(bounds.max.x + trail.rootGroupObject.position.x).toBeCloseTo(0.4, 1);
+    const end = trail.path[trail.path.length - 1];
+    const origin = trail.rootGroupObject.position;
+    expect(Math.hypot(end[0] + origin.x - 0.4, end[1] + origin.y)).toBeCloseTo(0.03, 3);
+    // Al llegar el jugador al último punto, lo que queda visible es ese tramo de la flecha.
+    tick(trail, 5000);
+    expect(trail.visibleFrom).toBeLessThan(1);
+    expect(trail.visibleFrom).toBeGreaterThan(0.85);
     const next = structuredClone(options);
     next.endTime = 4000;
     rendering.updateRenderer('trail', VideoComponentType.FutureTrail, options, next);
@@ -428,11 +470,60 @@ describe('estelas', () => {
     expect(requests.at(-1)).toEqual(['trail', 1000, 4000]);
   });
 
+  it.each([VideoComponentType.Trace, VideoComponentType.FutureTrail])('empieza plana sobre el césped y «Grosor» le da volumen (%s)', (type) => {
+    const env = setup({ trackingSource: { getTrail: () => samples } });
+    const factory = type === VideoComponentType.Trace ? createTraceOptions : createFutureTrailOptions;
+    const options = factory({ startTime: 1000, endTime: 5000 }, null, 'trail', null, null) as any;
+    const trail = env.add<TrailRenderer>('trail', type, options);
+    env.tick(trail, 3000);
+    expect(trail.is3d).toBe(true);
+    expect(trail.lineMesh.visible).toBe(true);
+    const { min, max } = bbox(trail.lineMesh);
+    expect(max.z - min.z).toBe(0);
+
+    const thick = { ...options, thicknessMultiplier: { value: 2 } };
+    env.rendering.updateRenderer('trail', type, options, thick);
+    env.tick(trail, 3000);
+    const raised = bbox(trail.lineMesh);
+    expect(raised.max.z - raised.min.z).toBeGreaterThan(0);
+  });
+
+  it('las líneas comunes conservan su volumen en 3D', () => {
+    const options = createLineOptions({}, null, 'line', null, null) as any;
+    options.is3d = { checked: true };
+    options.points = [{ x: { value: 0 }, y: { value: 0 } }, { x: { value: 1 }, y: { value: 0 } }];
+    const line = setup().add<LineRenderer>('line', VideoComponentType.Line, options);
+    const { min, max } = bbox(line.lineMesh);
+    expect(max.z - min.z).toBeGreaterThan(0);
+  });
+
   it('sin fuente de tracking no se dibuja nada', () => {
     const { add, tick } = setup();
     const trail = add<TrailRenderer>('t', VideoComponentType.Trace, createTraceOptions({ startTime: 0, endTime: 1000 }, null, 't', null, null));
     tick(trail, 500);
     expect(trail.lineMesh.visible).toBe(false);
+  });
+
+  it('vuelve a pedir el recorrido al elegir un jugador después de crear la estela', () => {
+    let calls = 0;
+    const env = setup({
+      trackingSource: {
+        getTrail: () => (++calls === 1 ? null : samples),
+      },
+    });
+    const options = createFutureTrailOptions({ startTime: 1000, endTime: 5000 }, null, 'trail', null, null) as any;
+    const trail = env.add<TrailRenderer>('trail', VideoComponentType.FutureTrail, options);
+    env.tick(trail, 2000);
+    expect(trail.lineMesh.visible).toBe(false);
+
+    const withPlayer = structuredClone(options);
+    withPlayer.trackIds = { values: ['20'] };
+    env.rendering.updateRenderer('trail', VideoComponentType.FutureTrail, options, withPlayer);
+    env.tick(trail, 2000);
+
+    expect(calls).toBe(2);
+    expect(trail.samples).toEqual(samples);
+    expect(trail.lineMesh.visible).toBe(true);
   });
 });
 
@@ -516,6 +607,29 @@ describe('tamano de equipo', () => {
     const text = pieces.inTeam('home', 'width', VideoComponentType.Text) as TextRenderer;
     env.tick(text, 0);
     expect(text.textMesh.text).toBe('10 m');
+  });
+
+  it('el área más pequeña queda encima, aunque cambien los tamaños o el equipo elegido', () => {
+    let swapped = false;
+    const env = setup({ trackingSource: { ...source, getTeamBounds: (_m, team) => ((team === 0) !== swapped ? home : away) } });
+    for (const selected of ['home', 'away']) {
+      swapped = false;
+      const pieces = addBuiltin(env, 'team-size-area', { team: { selected } });
+      const order = (team: string) => pieces.inTeam(team, undefined, VideoComponentType.ShapePlanar)!.rootGroupObject.userData['groupOrder'];
+      const bigFirst = selected === 'home';
+      env.tick(pieces.root, 0);
+      expect([order('home'), order('away')]).toEqual(bigFirst ? [2, 3] : [3, 2]);
+      swapped = true;
+      env.tick(pieces.root, 40);
+      expect([order('home'), order('away')]).toEqual(bigFirst ? [3, 2] : [2, 3]);
+      [pieces.root, ...pieces.children].reverse().forEach((renderer) => renderer.destroy());
+    }
+  });
+
+  it('las posiciones negativas no estiran el rectángulo del equipo', () => {
+    expect(teamBoundsOf([{ x: -0.02, y: 0.3 }, { x: 0.2, y: -0.01 }, { x: 0.5, y: 0.4 }])).toEqual({ left: 0.2, right: 0.5, bottom: 0.3, top: 0.4 });
+    expect(teamBoundsOf([{ x: -0.1, y: 0.2 }])).toBeNull();
+    expect(teamBoundsOf([])).toBeNull();
   });
 
   it('sin datos no se ve', () => {
@@ -612,6 +726,32 @@ describe('integridad física de los 70 presets', () => {
 
 
 describe('regresiones de la revisión de efectos', () => {
+  it('distingue los cuadros que la GPU ya convierte (WebCodecs, exportación) de los del video', () => {
+    const srgb = <T extends THREE.Texture>(texture: T): T => Object.assign(texture, { colorSpace: THREE.SRGBColorSpace });
+    expect(isFrameDecoded(srgb(new THREE.DataTexture(new Uint8Array(4), 1, 1)))).toBe(true);
+    expect(isFrameDecoded(srgb(Object.assign(new THREE.Texture(), { isVideoTexture: true })))).toBe(false);
+    expect(isFrameDecoded(new THREE.Texture())).toBe(false);
+    expect(isFrameDecoded(null)).toBe(false);
+  });
+
+  it('la etiqueta de «ID + Anillo» va sobre la cabeza y el anillo a los pies', () => {
+    const foot = { x: 0.8, y: 0.6, w: 0.04, h: 0.12 };
+    const env = setup({ playerPosition: () => foot });
+    const zero = { position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } } };
+    const common = { startTime: 0, endTime: 5000, isTracking: { checked: true } };
+    const make = (id: string, extra: Record<string, unknown>, type = VideoComponentType.Ring) =>
+      env.add<BaseObjectRenderer<any>>(id, type, { ...createRingAnnotationOptions({}, null, id, null, null), ...common, ...zero, ...extra });
+    const group = make('grupo', { trackIds: { values: ['1'] } }, VideoComponentType.Group);
+    const label = make('etiqueta', { inheritedTrackIds: ['1'], anchorPointTracking: { x: { value: 0 }, y: { value: -1.1 }, z: { value: 0 } } });
+    const ring = make('anillo', { inheritedTrackIds: ['1'] });
+    for (const id of ['etiqueta', 'anillo']) env.rendering.setParentId(id, VideoComponentType.Ring, 'grupo', VideoComponentType.Group);
+    for (const renderer of [group, label, ring]) env.tick(renderer, 2500);
+    const world = (renderer: BaseObjectRenderer<any>) => renderer.rootGroupObject.getWorldPosition(new THREE.Vector3());
+    expect(world(ring).y).toBeCloseTo(0.6, 6);
+    expect(world(label).x).toBeCloseTo(0.8, 6);
+    expect(world(label).y).toBeCloseTo(0.6 - 1.1 * 0.12, 6);
+  });
+
   it('los puntos del arrastrador se editan de forma independiente', () => {
     const options = createDraggerOptions();
     options.startPoint.x.value = 0.8;

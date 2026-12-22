@@ -405,10 +405,14 @@ export class AnnotationEditorService {
     this.updateIntervals(target, changes, true);
   }
 
-  /** Varios intervalos a la vez (mover una selección): un solo paso de deshacer. */
+  /**
+   * Varios intervalos a la vez (mover una selección): un solo paso de deshacer. Lo que cuelga de
+   * cada dibujo lo acompaña (ver `followInterval`), salvo lo que también viene en `changes`.
+   */
   updateIntervals(target: WorkspaceTimeline, changes: readonly { id: string; startTime: number; endTime: number }[], anyDrawing = false): void {
     const items = this.items(target);
-    const next: AnnotationDocument[] = [];
+    const next = new Map<string, AnnotationDocument>();
+    const explicit = new Set(changes.map(({ id }) => id));
     for (const { id, startTime, endTime } of changes) {
       const item = items.find((document) => document._id === id);
       // Desde la línea de tiempo también se mueven grupos y visualizaciones (lo que no tiene inspector).
@@ -417,16 +421,15 @@ export class AnnotationEditorService {
         throw new Error('El intervalo del dibujo no es válido');
       }
       if (item.startTime === startTime && item.endTime === endTime) continue;
-      const copy = structuredClone(item);
-      copy.startTime = startTime;
-      copy.endTime = endTime;
-      if (copy.options) {
-        copy.options['startTime'] = startTime;
-        copy.options['endTime'] = endTime;
+      const interval = { startTime, endTime };
+      next.set(id, withInterval(item, interval));
+      for (const child of descendantsOf(items, id)) {
+        if (explicit.has(child._id)) continue;
+        const followed = followInterval(child, item, interval);
+        if (followed.startTime !== child.startTime || followed.endTime !== child.endTime) next.set(child._id, withInterval(child, followed));
       }
-      next.push(copy);
     }
-    if (next.length) this.save(target, next);
+    if (next.size) this.save(target, [...next.values()]);
   }
 
   /**
@@ -931,6 +934,41 @@ export class AnnotationEditorService {
 }
 
 /** Lo que cuelga de un dibujo (a cualquier profundidad). */
+interface Interval {
+  startTime: number;
+  endTime: number;
+}
+
+function withInterval(item: AnnotationDocument, { startTime, endTime }: Interval): AnnotationDocument {
+  const copy = structuredClone(item);
+  copy.startTime = startTime;
+  copy.endTime = endTime;
+  if (copy.options) {
+    copy.options['startTime'] = startTime;
+    copy.options['endTime'] = endTime;
+  }
+  return copy;
+}
+
+/**
+ * Tiempos de una pieza cuando su grupo pasa de `from` a `to`. Al mover el grupo se mueve igual; al
+ * alargarlo o recortarlo, el borde que coincidía con el del grupo lo sigue. La referencia iguala
+ * siempre toda la familia; aquí un grupo puede tener dibujos con tiempos propios y se respetan.
+ */
+export function followInterval(child: Interval, from: Interval, to: Interval): Interval {
+  const shift = to.startTime - from.startTime;
+  if (shift === to.endTime - from.endTime) return { startTime: Math.max(0, child.startTime + shift), endTime: Math.max(1, child.endTime + shift) };
+  const duration = child.endTime - child.startTime;
+  let startTime = child.startTime === from.startTime ? to.startTime : child.startTime;
+  let endTime = child.endTime === from.endTime ? to.endTime : child.endTime;
+  // El borde que se movió pasó por encima del otro: conserva su duración dentro del grupo.
+  if (endTime <= startTime) {
+    if (startTime === to.startTime) endTime = Math.min(to.endTime, startTime + duration);
+    else startTime = Math.max(to.startTime, endTime - duration);
+  }
+  return { startTime, endTime };
+}
+
 function descendantsOf(items: readonly AnnotationDocument[], id: string): AnnotationDocument[] {
   const result: AnnotationDocument[] = [];
   const visit = (parentId: string) => {

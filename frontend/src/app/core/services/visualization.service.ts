@@ -1,3 +1,4 @@
+import { ReferencePlayerHeight, ReferencePlayerMeters } from './rendering/base-object.renderer';
 import { mediaTimeAt } from './playback/pauses';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -182,6 +183,16 @@ export function scaleSizesToField(innerType: string, options: Record<string, any
       for (const target of transition.targetParams ?? []) scale(target?.data?.options?.sizeAll);
     }
   }
+}
+
+const PlayerGroundMarks = new Set<string>([VideoComponentType.Ring, VideoComponentType.Halo, VideoComponentType.Radar, VideoComponentType.Circle]);
+
+/** Piezas de la etiqueta que acompaña a una marca del suelo («ID + Anillo»): van a su misma escala. */
+const PlayerLabels = new Set<string>([VideoComponentType.ShapePlanar, VideoComponentType.Text]);
+
+/** Unidades de cancha por unidad del lienzo a la escala de un jugador de estatura media. */
+export function playerFieldFactor(fieldLengthM: number): number {
+  return ReferencePlayerMeters / fieldLengthM / ReferencePlayerHeight;
 }
 
 /** Imagen elegida para una visualización que la pide al insertarse («Nueva Imagen...»). */
@@ -625,6 +636,7 @@ export class VisualizationService {
     const factor = Math.hypot(b.x - a.x, b.y - a.y) / step;
     if (!Number.isFinite(factor) || factor <= 0) return;
     const byKey = new Map(preset.items.map((item) => [item.key, item]));
+    const withMark = preset.items.some((item) => PlayerGroundMarks.has(item.innerType));
     for (const item of preset.items) {
       const doc = docByKey.get(item.key);
       const options = doc?.options as Record<string, any> | undefined;
@@ -635,7 +647,11 @@ export class VisualizationService {
         if (!next || next.itemType !== 'video') break;
         root = next;
       }
-      scaleSizesToField(item.innerType, options, factor);
+      // Las marcas del suelo que siguen a un jugador salen a su medida, sin depender del zoom ni de
+      // qué parte de la cancha hay en el centro del video al insertarlas.
+      const onPlayer = options['isTracking']?.checked && (PlayerGroundMarks.has(item.innerType) || (withMark && PlayerLabels.has(item.innerType)));
+      const scale = onPlayer ? playerFieldFactor(player.file.fieldLengthM) : factor;
+      scaleSizesToField(item.innerType, options, scale);
       const position = options['position'];
       if (!position) continue;
       if (root.key === item.key) {
@@ -644,7 +660,7 @@ export class VisualizationService {
         options['position'] = { ...position, x: { value: field.x }, y: { value: field.y } };
       } else {
         // Pieza dentro de otra: su posición es un desplazamiento y se escala.
-        options['position'] = { ...position, x: { value: (position.x?.value ?? 0) * factor }, y: { value: (position.y?.value ?? 0) * factor } };
+        options['position'] = { ...position, x: { value: (position.x?.value ?? 0) * scale }, y: { value: (position.y?.value ?? 0) * scale } };
       }
     }
   }

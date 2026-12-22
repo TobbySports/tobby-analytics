@@ -15,6 +15,23 @@ export interface VideoImageSource {
   readRegion?(u0: number, v0: number, u1: number, v1: number, maxSize?: number): { data: Uint8ClampedArray; width: number; height: number } | null;
 }
 
+/**
+ * Si la GPU ya entrega este cuadro en lineal. three.js sube los videos (`VideoTexture`) sin
+ * convertir, pero las demás texturas sRGB (cuadros de WebCodecs, copias en un lienzo y los de
+ * la exportación) las convierte la GPU al leerlas. Convertirlas otra vez en el sombreado
+ * oscurecía la lupa, el arrastre y el recorte del césped.
+ */
+export function isFrameDecoded(texture: THREE.Texture | null): boolean {
+  return !!texture && !(texture as Partial<THREE.VideoTexture>).isVideoTexture && texture.colorSpace === THREE.SRGBColorSpace;
+}
+
+/** Color del cuadro en sRGB o en lineal, venga la textura convertida o no (ver `isFrameDecoded`). */
+export const frameColorGlsl = /* glsl */ `
+  uniform bool frameDecoded;
+  vec3 frameSrgb(vec4 texel) { return frameDecoded ? sRGBTransferOETF(texel).rgb : texel.rgb; }
+  vec3 frameLinear(vec4 texel) { return frameDecoded ? texel.rgb : sRGBTransferEOTF(texel).rgb; }
+`;
+
 /** Transformación desde el rectángulo visible hasta la imagen, incluida su rotación. */
 export function videoUvTransform(source: VideoImageSource, rect: { x: number; y: number; width: number; height: number }): THREE.Matrix3 {
   const origin = source.canvasToUv(rect.x, rect.y) ?? [0, 0];
@@ -103,6 +120,7 @@ export class MagnifierRenderer extends BaseObjectRenderer<MagnifierOptions> {
   private readonly _material = new THREE.ShaderMaterial({
     uniforms: {
       frame: { value: null },
+      frameDecoded: { value: false },
       center: { value: new THREE.Vector2(0.5, 0.5) },
       span: { value: new THREE.Vector2(0.1, 0.1) },
       uvTransform: { value: new THREE.Matrix3() },
@@ -118,6 +136,7 @@ export class MagnifierRenderer extends BaseObjectRenderer<MagnifierOptions> {
     vertexShader,
     fragmentShader: /* glsl */ `
       uniform sampler2D frame;
+      ${frameColorGlsl}
       uniform vec2 center;
       uniform vec2 span;
       uniform mat3 uvTransform;
@@ -147,8 +166,8 @@ export class MagnifierRenderer extends BaseObjectRenderer<MagnifierOptions> {
         if (hasFrame) {
           // De -1 a 1 por el ancho de la lupa, por la zona que pide el aumento.
           vec2 offset = (uvTransform * vec3((vUv * 2.0 - 1.0) * span, 0.0)).xy;
-          // El video llega en sRGB: se pasa a lineal como el resto del dibujo.
-          zoomColor = vec4(sRGBTransferEOTF(texture2D(frame, center + offset)).rgb, 1.0);
+          // En lineal, como el resto del dibujo.
+          zoomColor = vec4(frameLinear(texture2D(frame, center + offset)), 1.0);
         }
         vec4 finalColor = zoomColor * circleT * (1.0 - strokeT) + vec4(color, 1.0) * strokeT + vec4(shadowColor, 0.5) * shadowT;
         gl_FragColor = vec4(finalColor.rgb, finalColor.a * opacity);
@@ -215,6 +234,7 @@ export class MagnifierRenderer extends BaseObjectRenderer<MagnifierOptions> {
     const uv = source?.canvasToUv(position.x, position.y) ?? null;
     u['hasFrame'].value = !!texture && !!uv;
     u['frame'].value = texture;
+    u['frameDecoded'].value = isFrameDecoded(texture);
     if (uv && rect) {
       (u['uvTransform'].value as THREE.Matrix3).copy(videoUvTransform(source!, rect));
       (u['center'].value as THREE.Vector2).set(uv[0], uv[1]);
@@ -249,6 +269,7 @@ const DraggerMeshFactor = { x: 4.2, y: 2 };
 
 const draggerFragment = /* glsl */ `
   uniform sampler2D frame;
+  ${frameColorGlsl}
   uniform vec2 regionCenter;
   uniform vec2 regionHalf;
   uniform mat3 uvTransform;
@@ -267,10 +288,10 @@ const draggerFragment = /* glsl */ `
     }
     vec2 offset = (uvTransform * vec3((vUv * 2.0 - 1.0) * regionHalf, 0.0)).xy;
     vec2 uv = regionCenter + offset;
-    // El video llega en sRGB (three no lo decodifica en shaders propios): se compara
-    // asi, como se eligio el color del cesped, y se pasa a lineal para dibujarlo.
-    vec3 srgb = texture2D(frame, uv).rgb;
-    vec3 linear = sRGBTransferEOTF(vec4(srgb, 1.0)).rgb;
+    // Se compara en sRGB, como se eligio el color del cesped, y se dibuja en lineal.
+    vec4 texel = texture2D(frame, uv);
+    vec3 srgb = frameSrgb(texel);
+    vec3 linear = frameLinear(texel);
     float key = smoothstep(threshold, threshold + max(smoothing, 0.000001), distance(srgb, chromaColor));
     // Borde circular esfumado.
     float solid = (1.0 - fade) * 0.5;
@@ -287,6 +308,7 @@ function draggerMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       frame: { value: null },
+      frameDecoded: { value: false },
       regionCenter: { value: new THREE.Vector2(0.5, 0.5) },
       regionHalf: { value: new THREE.Vector2(0.05, 0.05) },
       uvTransform: { value: new THREE.Matrix3() },
@@ -433,6 +455,7 @@ export class DraggerRenderer extends BaseObjectRenderer<DraggerOptions> {
     for (const material of [this._ghostMaterial, this._movedMaterial]) {
       const u = material.uniforms;
       u['frame'].value = texture;
+    u['frameDecoded'].value = isFrameDecoded(texture);
       u['hasFrame'].value = ready;
       (u['uvTransform'].value as THREE.Matrix3).copy(transform);
       (u['regionCenter'].value as THREE.Vector2).set(uv[0], uv[1]);

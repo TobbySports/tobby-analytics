@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AnnotationDocument } from './database/annotation-database';
 import type { PlayerTrackingFile } from './automated-tracking-data.service';
 import { mergeSegment } from './player-tracking-merge';
-import { expandTrackCopies, trackCopySource } from './rendering/playback-canvas.controller';
+import { AnnotationType } from '../models/rendering/annotation-type.model';
+import { detachChromaPieces, expandTrackCopies, looseRadarGroups, trackCopySource } from './rendering/playback-canvas.controller';
 import { toggleTrack, trackListChanges } from './rendering/element-settings/track-list';
 
 type Track = PlayerTrackingFile['tracks']['tracks'][number];
@@ -94,6 +95,18 @@ describe('anclar dibujos a jugadores', () => {
     expect(again[2]).toBe(out[2]);
   });
 
+  it('un grupo con radar deja sueltas sus piezas; oculto, se quitan todas', () => {
+    const doc = (id: string, innerType: string, type: string, parentId: string | null, visible = true) =>
+      ({ _id: id, innerType, type, parentId, options: { isVisible: { checked: visible } } }) as unknown as AnnotationDocument;
+    const pieces = [doc('radar', 'field-radar', AnnotationType.Video, 'g'), doc('equipo', 'team-size', AnnotationType.Video, 'g'), doc('texto', 'text', AnnotationType.Video, 'equipo')];
+    const other = [doc('g2', 'group', AnnotationType.Group, null), doc('aro', 'ring', AnnotationType.Video, 'g2')];
+    const shown = looseRadarGroups([doc('g', 'group', AnnotationType.Group, null), ...pieces, ...other]);
+    expect(shown.documents.map((v) => v._id)).toEqual(['radar', 'equipo', 'texto', 'g2', 'aro']);
+    expect([...shown.loose]).toEqual(['g']);
+    const hidden = looseRadarGroups([doc('g', 'group', AnnotationType.Group, null, false), ...pieces, ...other]);
+    expect(hidden.documents.map((v) => v._id)).toEqual(['g2', 'aro']);
+  });
+
   it('un grupo con jugadores se copia con sus piezas; su línea une a todos y el texto sabe a quién sigue', () => {
     const doc = (id: string, innerType: string, parentId: string | null, options: Record<string, unknown> = {}) =>
       ({ _id: id, innerType, parentId, options: { isTracking: { checked: true }, trackIds: { values: [] }, ...options } }) as unknown as AnnotationDocument;
@@ -110,5 +123,48 @@ describe('anclar dibujos a jugadores', () => {
     expect((byId.get('t~jugador~1')!.options as any).inheritedTrackIds).toEqual(['7']);
     expect((byId.get('l')!.options as any).trackIds.values).toEqual(['4', '7']);
     expect(trackCopySource('r~jugador~1')).toBe('r');
+  });
+});
+
+describe('piezas con chroma key dentro de un grupo que no lo usa', () => {
+  const xyz = (x = 0, y = 0, z = 0) => ({ x: { value: x }, y: { value: y }, z: { value: z } });
+  const make = (id: string, innerType: string, parentId: string | null, options: Record<string, unknown>) =>
+    ({ _id: id, type: innerType === 'group' && !parentId ? AnnotationType.Group : AnnotationType.Video, innerType, parentId, startTime: 0, endTime: 1000, options: { is3d: { checked: true }, position: xyz(), scale: xyz(1, 1, 1), rotation3d: xyz(), isChromaKey: { checked: false }, ...options } }) as any;
+  const scene = (group: Record<string, unknown> = {}) => [
+    make('grupo', 'group', null, { position: xyz(0.1, 0.2), isTracking: { checked: true }, trackIds: { values: ['15'] }, ...group }),
+    make('anillos', 'group', 'grupo', { position: xyz(0.01), isChromaKey: { checked: true } }),
+    make('aro', 'ring', 'anillos', { isChromaKey: { checked: true } }),
+    make('etiqueta', 'shape-planar', 'grupo', {}),
+  ];
+  const find = (docs: readonly any[], id: string) => docs.find((d) => d._id === id)!;
+
+  it('el anillo pasa a ser raíz, con el jugador y la posición del grupo; la etiqueta se queda', () => {
+    const cache = new WeakMap();
+    const docs = expandTrackCopies(scene(), new Map());
+    const out = detachChromaPieces(docs, cache);
+    const rings = find(out, 'anillos');
+    expect(rings.parentId).toBeNull();
+    expect(rings.options.trackIds.values).toEqual(['15']);
+    expect(rings.options.isTracking.checked).toBe(true);
+    expect(rings.options.position.x.value).toBeCloseTo(0.11);
+    expect(rings.options.position.y.value).toBeCloseTo(0.2);
+    expect(find(out, 'aro').parentId).toBe('anillos');
+    expect(find(out, 'etiqueta').parentId).toBe('grupo');
+    // Sin cambios no se rehace el dibujo.
+    expect(find(detachChromaPieces(docs, cache), 'anillos')).toBe(rings);
+  });
+
+  it('no separa las piezas si el grupo está oculto, usa chroma key o tiene giro, escala, opacidad o transiciones', () => {
+    for (const group of [
+      { isVisible: { checked: false } }, { isChromaKey: { checked: true } }, { rotation3d: xyz(0, 0, 1) }, { scale: xyz(2, 2, 1) },
+      { opacity: { value: 0.5 } }, { transitionsIn: { values: [{ id: 'fade' }] } },
+    ]) expect(find(detachChromaPieces(expandTrackCopies(scene(group), new Map())), 'anillos').parentId).toBe('grupo');
+  });
+
+  it('la pieza separada no se ve fuera del tiempo de su grupo', () => {
+    const docs = scene();
+    docs[0].startTime = 200;
+    docs[0].endTime = 700;
+    expect(find(detachChromaPieces(docs), 'anillos')).toMatchObject({ startTime: 200, endTime: 700 });
   });
 });

@@ -53,6 +53,20 @@ describe('runAnimation', { timeout: 30_000 }, () => {
     expect(valores.at(-1)).toBeCloseTo(25); // bajando, simetrico a 0.125
   });
 
+  it('con keyframes, el valor llega en el mismo seek aunque GSAP haya avanzado de cuadro', () => {
+    const valores: number[] = [];
+    const running = runAnimation(createDisposableAnimation('test', [100, 0], 1000, (v) => valores.push(v)));
+
+    // Con el equipo cargado el ticker avanza entre crear la animación y moverla: GSAP posponía
+    // entonces el primer valor de cada tramo al cuadro siguiente y se veía el de partida.
+    gsap.ticker.tick();
+    running.seek(0.125);
+    expect(valores.at(-1)).toBeCloseTo(25);
+    gsap.ticker.tick();
+    running.seek(0.875);
+    expect(valores.at(-1)).toBeCloseTo(25);
+  });
+
   it('llama a onComplete cuando una animacion de un solo uso termina', () => {
     const onComplete = vi.fn();
     const recipe = createDisposableAnimation('test', 100, 100, () => {}, onComplete);

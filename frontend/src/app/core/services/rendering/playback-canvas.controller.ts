@@ -31,10 +31,11 @@ import type { AnnotationDocument } from '../database/annotation-database';
 import type { BaseRendererOptions } from '../../factories/rendering/base-renderer-options.factory';
 import { CanvasInputController, type CanvasInputEvent } from './inputs/canvas-input.controller';
 import { PlayerTracksOverlay, type PlayerTrackSource } from './tracking/player-tracks.overlay';
+import { steadyFoot } from './tracking/steady-foot';
 import type { FieldCalibrationPlayer } from './binary-data/field-calibration-player';
 import { fieldCalibrationVertices } from './tracking/field-calibration.overlay';
 import { fieldCalibrationCamera } from './tracking/field-calibration.camera';
-import { TrailRenderer, type TeamBounds, type TrackingOverlaySource, type TrailSample } from './effects/tracking-overlays.renderers';
+import { TrailRenderer, type TeamBounds, type TrackingOverlaySource, type TrailSample, teamBoundsOf } from './effects/tracking-overlays.renderers';
 import { SurfaceRenderer, type SurfaceFrames, type SurfaceSource } from './effects/surface.renderer';
 import { readBinaryFile, SurfaceHandler, SurfaceLibrary } from './binary-data/surface-player';
 import { getAbsolutePath } from '../../utils/workspace.utils';
@@ -141,6 +142,9 @@ export interface PlaybackCanvasOptions {
 /** Clic para elegir jugador: sobre la caja de uno, o un punto de la imagen (0..1) donde no hay caja. */
 export type PlayerPick = { trackId: number } | { u: number; v: number };
 
+/** Segundos alrededor del cuadro con los que se promedia el alto de un jugador. */
+const BodyHeightOffsets = [-0.4, -0.2, 0.2, 0.4];
+
 /**
  * El lienzo de un reproductor: un motor de dibujo, la capa de fondo y el
  * video del timeline abierto. Al cambiar de timeline se rearma el video; el
@@ -173,6 +177,7 @@ export class PlaybackCanvasController {
   private _videoRenderers: VideoRenderer[] = [];
   private _clipDescription: ClipDescriptionRenderer | null = null;
   private _chromaKey: ChromaKeyRenderer | null = null;
+  private readonly _chromaPieces: ChromaPieceCache = new WeakMap();
   private _chromaColors: readonly ChromaKeyColor[] = [];
   private _anchorMarker: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial> | null = null;
   private _showAnchorPoint = false;
@@ -221,7 +226,7 @@ export class PlaybackCanvasController {
   private _fieldCalibrationPlayer: FieldCalibrationPlayer | null = null;
   private _showFieldCalibrationOverlay = false;
   private _fieldCalibrationOverlay: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> | null = null;
-  private _fieldCalibrationFrame = -1;
+  private _fieldCalibrationTime = -1;
   /** Con qué datos se armó la cámara calibrada actual (para no rehacerla en cada tick). */
   private _fieldCameraKey = '';
   private _timelineId: string | null = null;
@@ -343,7 +348,7 @@ export class PlaybackCanvasController {
   setAnnotations(documents: readonly AnnotationDocument[]): void {
     const originals = documents.filter((item) => item.options && this._drawing.hasType(item.innerType));
     // Se dibujan las copias por jugador; el lienzo guarda (y arrastra) los dibujos tal cual.
-    const supported = expandTrackCopies(originals, this._trackCopies);
+    const { documents: supported, loose } = looseRadarGroups(detachChromaPieces(expandTrackCopies(originals, this._trackCopies), this._chromaPieces));
     const byId = new Map(supported.map((item) => [item._id, item]));
     for (const [id, item] of this._rendered) {
       const next = byId.get(id);
@@ -374,7 +379,9 @@ export class PlaybackCanvasController {
         this._rendered.set(item._id, item);
       }
       const parent = item.parentId ? (byId.get(item.parentId) ?? null) : null;
-      this._drawing.setParentId(item._id, item.innerType, parent?._id ?? null, parent?.innerType ?? null);
+      // Las piezas sueltas conservan el id de su grupo: el radar reconoce así a sus hermanas.
+      const parentId = parent?._id ?? (item.parentId && loose.has(item.parentId) ? item.parentId : null);
+      this._drawing.setParentId(item._id, item.innerType, parentId, parent?.innerType ?? null);
       this._drawing.updateHierarchy(item._id, item.innerType);
     }
     this._refreshHandles();
@@ -497,6 +504,17 @@ export class PlaybackCanvasController {
     return mediaTimeAt(timelineMs, this._options.pauses?.() ?? []) + (media.video.fromTime ?? 0);
   }
 
+  /**
+   * Instante (ms del archivo) del cuadro que se ve, para la cancha: el mismo que usan las cajas de
+   * los jugadores. Reproduciendo, el reloj de la secuencia va por delante de la imagen. Si el video
+   * todavía no está en su sitio (cargando), vale el de la secuencia.
+   */
+  private _fieldTimeMs(media: TimelineMedia): number {
+    const expected = this._videoTimeMs(this._playback.time, media);
+    const shown = this._videoRenderers[0]?.displayedSeconds;
+    return typeof shown === 'number' && Math.abs(shown * 1000 - expected) < 1500 ? shown * 1000 : expected;
+  }
+
   private _hasActiveFieldCalibration(): boolean {
     const player = this._fieldCalibrationPlayer;
     const media = this._bridge.workspaceTimeline?.timeline.medias[0];
@@ -509,7 +527,7 @@ export class PlaybackCanvasController {
     const media = this._bridge.workspaceTimeline?.timeline.medias[0];
     if (!player || !video || !media) return null;
     const uv = video.canvasToUv(x, y);
-    const timeMs = this._videoTimeMs(this._playback.time, media);
+    const timeMs = this._fieldTimeMs(media);
     const field = uv ? player.unproject(uv[0] * player.file.videoWidth, uv[1] * player.file.videoHeight, timeMs) : null;
     return field ? { x: field.x / player.file.fieldLengthM, y: field.y / player.file.fieldLengthM } : null;
   }
@@ -931,13 +949,23 @@ export class PlaybackCanvasController {
     const id = Number(trackId);
     if (!source?.boxOf || !mesh || !mediaId || !element || !Number.isFinite(id)) return null;
     // En el export los cuadros vienen de Rust y el <video> no se mueve: vale el segundo del cuadro.
-    const box = source.boxOf(mediaId, video.externalFrameSeconds ?? element.currentTime, id);
+    const seconds = video.displayedSeconds ?? element.currentTime;
+    const box = source.boxOf(mediaId, seconds, id);
     if (!box) return null;
+    const near = BodyHeightOffsets.map((offset) => source.boxOf!(mediaId, seconds + offset, id)).filter((b) => b !== null);
+    const share = [box, ...near].reduce((sum, b) => sum + (b.v2 - b.v1), 0) / (near.length + 1) / Math.max(box.v2 - box.v1, 1e-9);
     mesh.updateWorldMatrix(true, false);
     const at = (u: number, v: number) => new THREE.Vector3(u - 0.5, v - 0.5, 0).applyMatrix4(mesh.matrixWorld);
     const cu = (box.u1 + box.u2) / 2;
     const foot = at(cu, box.v2);
-    return { x: foot.x, y: foot.y, w: at(box.u1, box.v2).distanceTo(at(box.u2, box.v2)), h: at(cu, box.v1).distanceTo(foot) };
+    const field = this._fieldCalibrationPlayer;
+    const steady = field && steadyFoot(field, (timeMs) => {
+      const b = source.boxOf!(mediaId, timeMs / 1000, id);
+      return b && { x: ((b.u1 + b.u2) / 2) * field.file.videoWidth, y: b.v2 * field.file.videoHeight };
+    }, seconds * 1000);
+    const ground = steady ? at(steady.x / field.file.videoWidth, steady.y / field.file.videoHeight) : foot;
+    const h = at(cu, box.v1).distanceTo(foot);
+    return { x: ground.x, y: ground.y, w: at(box.u1, box.v2).distanceTo(at(box.u2, box.v2)), h, bodyHeight: h * share };
   }
 
   /** Punto de los pies llevado del tracking de imagen al plano calibrado. */
@@ -1041,7 +1069,7 @@ export class PlaybackCanvasController {
     return value;
   }
 
-  /** Recorrido del primer jugador asignado al dibujo, limitado para no crear miles de muestras. */
+  /** Recorrido del primer jugador asignado al dibujo, con una muestra por cada cuadro. */
   private _trackedTrail(rendererId: string, mediaId: string | null, start: number, end: number): readonly TrailSample[] | null {
     if (!mediaId || !(end >= start)) return null;
     const item = this._annotations.get(trackCopySource(rendererId));
@@ -1051,23 +1079,32 @@ export class PlaybackCanvasController {
     // promedio de 200 ms alrededor, y sólo cuadros en los que se detectó al jugador (los
     // rellenados por el seguimiento no cuentan).
     const frameMs = 1000 / Math.max(1, this._playback.fps || 25);
-    const step = Math.max(frameMs, (end - start) / 1500);
     const half = Math.max(1, Math.round(TrailAverageMs / 2 / frameMs));
     const samples: TrailSample[] = [];
-    for (let time = start; time <= end + 1e-6; time += step) {
-      const center = this._detectedFieldPoint(mediaId, time, id);
+    // Alinear al reloj de cuadros evita acumular error flotante. Antes se aumentaba el paso
+    // para no superar unas 1.500 muestras: en clips largos se saltaban cuadros y la estela
+    // podía cortar curvas o avanzar a destiempo.
+    const firstFrame = Math.ceil((start - 1e-6) / frameMs);
+    const lastFrame = Math.floor((end + 1e-6) / frameMs);
+    const pointCache = new Map<number, { x: number; y: number } | null>();
+    const pointAtFrame = (frame: number): { x: number; y: number } | null => {
+      if (!pointCache.has(frame)) pointCache.set(frame, this._detectedFieldPoint(mediaId, frame * frameMs, id));
+      return pointCache.get(frame) ?? null;
+    };
+    for (let frame = firstFrame; frame <= lastFrame; frame++) {
+      const center = pointAtFrame(frame);
       if (!center) continue;
       let sx = 0;
       let sy = 0;
       let n = 0;
       for (let k = -half; k <= half; k++) {
-        const p = k === 0 ? center : this._detectedFieldPoint(mediaId, time + k * frameMs, id);
+        const p = k === 0 ? center : pointAtFrame(frame + k);
         if (!p) continue;
         sx += p.x;
         sy += p.y;
         n += 1;
       }
-      samples.push({ time, x: sx / n, y: sy / n, z: 0 });
+      samples.push({ time: frame * frameMs, x: sx / n, y: sy / n, z: 0 });
     }
     return samples.length ? samples : null;
   }
@@ -1084,14 +1121,7 @@ export class PlaybackCanvasController {
 
   /** Extremos de un equipo en el plano calibrado para fuera de juego y tamaño. */
   private _teamBounds(mediaId: string | null, team: 0 | 1, time: number): TeamBounds | null {
-    const points = this._teamPlayers(mediaId, team, time) ?? [];
-    if (!points.length) return null;
-    return {
-      left: Math.min(...points.map((point) => point.x)),
-      right: Math.max(...points.map((point) => point.x)),
-      bottom: Math.min(...points.map((point) => point.y)),
-      top: Math.max(...points.map((point) => point.y)),
-    };
+    return teamBoundsOf(this._teamPlayers(mediaId, team, time) ?? []);
   }
 
   private _teamPlayers(mediaId: string | null, team: 0 | 1, time: number): readonly { id: number; x: number; y: number }[] | null {
@@ -1220,7 +1250,7 @@ export class PlaybackCanvasController {
     this._fieldCalibrationPlayer = player;
     this._trackingMetricCache.clear();
     this._showFieldCalibrationOverlay = showOverlay;
-    this._fieldCalibrationFrame = -1;
+    this._fieldCalibrationTime = -1;
     this._reloadTrackingTrails();
     this._updateFieldCalibration();
     this.engine.markRenderAsDirty('field-calibration');
@@ -1273,7 +1303,7 @@ export class PlaybackCanvasController {
       this._clearFieldCalibrationOverlay();
       return;
     }
-    const timeMs = this._videoTimeMs(this._playback.time, media);
+    const timeMs = this._fieldTimeMs(media);
     const frame = player.frameAt(timeMs);
     if (!frame) {
       this._fieldCameraKey = '';
@@ -1284,14 +1314,14 @@ export class PlaybackCanvasController {
       return;
     }
     this.engine.setCalibrationGap(false);
-    const projection = frame.camera?.projection_matrix;
+    const projection = player.projectionAt(timeMs);
     const rect = video.getVideoRect();
     // La cámara solo depende del cuadro de calibración, del lugar del video y de la
     // vista 2D: armarla en cada tick (y marcar la escena como cambiada) obligaba a
     // redibujar todo 60 veces por segundo aunque el video estuviera en pausa.
     const view = this.engine.getCamera2d();
     const key = projection && rect
-      ? [frame.frame_index, projection.join(','), rect.x, rect.y, rect.width, rect.height, view.left, view.right, view.top, view.bottom, view.zoom, view.position.x, view.position.y, view.position.z].join('|')
+      ? [projection.join(','), rect.x, rect.y, rect.width, rect.height, view.left, view.right, view.top, view.bottom, view.zoom, view.position.x, view.position.y, view.position.z].join('|')
       : 'none';
     if (key !== this._fieldCameraKey) {
       this._fieldCameraKey = key;
@@ -1309,7 +1339,7 @@ export class PlaybackCanvasController {
       this._clearFieldCalibrationOverlay();
       return;
     }
-    if (frame.frame_index === this._fieldCalibrationFrame && this._fieldCalibrationOverlay?.parent === video.mesh) return;
+    if (timeMs === this._fieldCalibrationTime && this._fieldCalibrationOverlay?.parent === video.mesh) return;
     const vertices = fieldCalibrationVertices(player, timeMs);
     if (!vertices.length) {
       this._clearFieldCalibrationOverlay();
@@ -1328,7 +1358,7 @@ export class PlaybackCanvasController {
     overlay.geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
     overlay.geometry.computeBoundingSphere();
     if (overlay.parent !== video.mesh) video.mesh.add(overlay);
-    this._fieldCalibrationFrame = frame.frame_index;
+    this._fieldCalibrationTime = timeMs;
     this.engine.markRenderAsDirty('field-calibration');
   }
 
@@ -1339,7 +1369,7 @@ export class PlaybackCanvasController {
     overlay.geometry.dispose();
     overlay.material.dispose();
     this._fieldCalibrationOverlay = null;
-    this._fieldCalibrationFrame = -1;
+    this._fieldCalibrationTime = -1;
   }
 
   private _clearFieldCalibrationPoints(): void {
@@ -1735,6 +1765,76 @@ const SinglePointTypes: ReadonlySet<string> = new Set([
 export function trackCopySource(id: string): string {
   const at = id.indexOf(TrackCopySeparator);
   return at < 0 ? id : id.slice(0, at);
+}
+
+/**
+ * Grupos simples con un radar dentro (Radar de Tamaño de Equipo). Como la referencia, el
+ * grupo no se dibuja y sus piezas quedan sueltas en la escena: como contenedor 3D arrastraba
+ * al radar (que es un panel 2D) al césped, y el radar no encontraba las piezas que muestra
+ * adentro. Un grupo oculto se quita con todo lo que cuelga de él.
+ */
+export function looseRadarGroups(documents: readonly AnnotationDocument[]): { documents: AnnotationDocument[]; loose: ReadonlySet<string> } {
+  const withRadar = new Set(documents.filter((item) => item.innerType === VideoComponentType.FieldRadar && item.parentId).map((item) => item.parentId!));
+  const groups = documents.filter((item) => withRadar.has(item._id) && item.type === AnnotationType.Group && ownTracks(item).length === 0);
+  if (!groups.length) return { documents: [...documents], loose: new Set() };
+  const removed = new Set(groups.map((item) => item._id));
+  const loose = new Set(groups.filter((item) => optionsOf(item)['isVisible']?.checked !== false).map((item) => item._id));
+  const byId = new Map(documents.map((item) => [item._id, item]));
+  const inHiddenGroup = (item: AnnotationDocument): boolean => {
+    let parentId = item.parentId;
+    for (let depth = 0; parentId && depth < 32; depth++) {
+      if (removed.has(parentId) && !loose.has(parentId)) return true;
+      parentId = byId.get(parentId)?.parentId ?? null;
+    }
+    return false;
+  };
+  return { documents: documents.filter((item) => !removed.has(item._id) && !inHiddenGroup(item)), loose };
+}
+
+type ChromaPieceCache = WeakMap<AnnotationDocument, { group: AnnotationDocument; piece: AnnotationDocument }>;
+
+/** Un grupo que sólo reúne piezas: sin giro, escala, transparencia ni transiciones propias. */
+function onlyGathers(group: AnnotationDocument): boolean {
+  const o = optionsOf(group);
+  const zero = (v: any) => ['x', 'y', 'z'].every((axis) => !v?.[axis]?.value);
+  return zero(o['is3d']?.checked ? o['rotation3d'] : o['rotation2d'])
+    && ['x', 'y', 'z'].every((axis) => (o['scale']?.[axis]?.value ?? 1) === 1)
+    && (o['opacity']?.value ?? 1) === 1
+    && !['transitionsIn', 'transitionsOut', 'transitionsLoop'].some((key) => o[key]?.values?.length);
+}
+
+/**
+ * Piezas con chroma key dentro de un grupo estándar que no lo usa (el anillo de «ID + Anillo»,
+ * las franjas de «Tercios»). El motor ordena cada dibujo raíz entero, así que con el grupo como
+ * raíz quedaban encima del recorte y tapaban a los jugadores. Como la referencia, donde esos
+ * grupos no se dibujan, la pieza pasa a ser raíz, con la posición y el jugador de su grupo.
+ */
+export function detachChromaPieces(documents: readonly AnnotationDocument[], cache: ChromaPieceCache = new WeakMap()): AnnotationDocument[] {
+  const usesChroma = (item: AnnotationDocument) => !!optionsOf(item)['isChromaKey']?.checked;
+  const withRadar = new Set(documents.filter((item) => item.innerType === VideoComponentType.FieldRadar).map((item) => item.parentId));
+  const groups = new Map(documents
+    .filter((item) => item.type === AnnotationType.Group && !item.parentId && !usesChroma(item) && !withRadar.has(item._id)
+      && optionsOf(item)['isVisible']?.checked !== false && onlyGathers(item))
+    .map((item) => [item._id, item]));
+  if (!groups.size) return [...documents];
+  return documents.map((item) => {
+    const group = item.parentId ? groups.get(item.parentId) : undefined;
+    if (!group || !usesChroma(item)) return item;
+    const cached = cache.get(item);
+    if (cached?.group === group) return cached.piece;
+    const { inheritedTrackIds, ...options } = optionsOf(item);
+    // Con jugadores propios su lugar ya no dependía del grupo.
+    const offset = ownTracks(item).length ? null : optionsOf(group)['position'];
+    const position = { ...options['position'] };
+    for (const axis of ['x', 'y', 'z']) position[axis] = { ...position[axis], value: (position[axis]?.value ?? 0) + (offset?.[axis]?.value ?? 0) };
+    const tracking = inheritedTrackIds?.length ? { isTracking: { ...options['isTracking'], checked: true }, trackIds: { ...options['trackIds'], values: [...inheritedTrackIds] } } : {};
+    // No se ve fuera del tiempo de su grupo.
+    const startTime = Math.max(item.startTime, group.startTime);
+    const endTime = Math.min(item.endTime, group.endTime);
+    const piece = { ...item, parentId: null, startTime, endTime, options: { ...options, position, ...tracking, startTime, endTime } } as AnnotationDocument;
+    cache.set(item, { group, piece });
+    return piece;
+  });
 }
 
 /** Dibujos que unen a los jugadores que siguen (no se copian: pasan por todos). */
