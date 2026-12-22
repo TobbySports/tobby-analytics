@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Tobby · UI moderna (boceto)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<style>
+:root{
+  --bg:#0b0d10; --panel:#12151a; --panel2:#171b21; --line:#222831; --line2:#2b323c;
+  --tx:#e8ecf1; --tx2:#9aa4b2; --tx3:#646e7c;
+  --acc:#2ee6a6; --accd:#0f3d2e; --blue:#5aa9ff; --red:#ff6b6b; --amber:#ffb547; --violet:#a78bfa; --pink:#f472b6;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1680px;height:1000px;background:var(--bg);color:var(--tx);font:13px/1.4 Inter,system-ui,sans-serif;overflow:hidden;-webkit-font-smoothing:antialiased}
+i.ti{font-size:17px;line-height:1}
+.mono{font-family:"JetBrains Mono",monospace}
+.app{display:grid;grid-template-rows:52px 1fr 252px;height:100%;gap:8px;padding:8px}
+/* barra superior */
+.top{display:flex;align-items:center;gap:14px;padding:0 6px}
+.logo{display:flex;align-items:center;gap:9px;font-weight:600;font-size:15px;letter-spacing:-.2px}
+.logo span{width:30px;height:30px;border-radius:9px;background:var(--acc);color:#062419;display:grid;place-items:center;font-weight:700}
+.tabs{display:flex;gap:4px;margin-left:10px}
+.tab{display:flex;align-items:center;gap:7px;padding:7px 12px;border-radius:10px;color:var(--tx2)}
+.tab.on{background:var(--panel2);color:var(--tx);box-shadow:inset 0 0 0 1px var(--line2)}
+.tab .dot{width:7px;height:7px;border-radius:50%;background:var(--acc)}
+.seg{display:flex;gap:2px;padding:3px;border-radius:12px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);margin:0 auto}
+.seg b{font-weight:500;padding:6px 13px;border-radius:9px;color:var(--tx2);display:flex;gap:7px;align-items:center}
+.seg b.on{background:#1f252d;color:var(--tx);box-shadow:0 1px 0 rgba(255,255,255,.04) inset,0 2px 8px rgba(0,0,0,.35)}
+.cmd{display:flex;align-items:center;gap:9px;width:300px;padding:8px 12px;border-radius:11px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);color:var(--tx3)}
+.kbd{font:500 11px "JetBrains Mono",monospace;padding:2px 6px;border-radius:6px;background:#1c2128;color:var(--tx2);box-shadow:inset 0 -1px 0 #0006}
+.cmd .kbd{margin-left:auto}
+.ib{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--tx2)}
+.avatar{width:32px;height:32px;border-radius:50%;background:#2a3340;display:grid;place-items:center;font-weight:600;font-size:12px}
+/* cuerpo */
+.body{display:grid;grid-template-columns:56px 300px 1fr 330px;gap:8px;min-height:0}
+.card{background:var(--panel);border-radius:16px;box-shadow:inset 0 0 0 1px var(--line);overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.rail{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0}
+.rail .ib.on{background:var(--accd);color:var(--acc)}
+.rail .sep{width:22px;height:1px;background:var(--line);margin:6px 0}
+.hd{display:flex;align-items:center;gap:8px;padding:13px 14px 10px}
+.hd h3{font-size:13px;font-weight:600}
+.hd .sub{color:var(--tx3);font-size:12px}
+.hd .r{margin-left:auto;display:flex;gap:2px;color:var(--tx3)}
+.search{margin:0 12px 8px;display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;background:var(--panel2);color:var(--tx3)}
+.tree{padding:0 8px}
+.row{display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:9px;color:var(--tx2)}
+.row.on{background:#1b2027;color:var(--tx)}
+.row .thumb{width:46px;height:28px;border-radius:6px;background:linear-gradient(180deg,#2f5d1f,#244a17);position:relative;overflow:hidden;flex:none}
+.row .thumb:after{content:"";position:absolute;inset:6px 8px;border:1px solid #ffffff55;border-radius:2px}
+.row .meta{margin-left:auto;color:var(--tx3);font-size:11.5px}
+.ind{padding-left:22px}
+.pad{margin:6px 12px 12px;padding:12px;border-radius:14px;background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line)}
+.pad .mode{display:flex;gap:2px;padding:3px;border-radius:9px;background:#0f1216;margin-bottom:10px}
+.pad .mode b{flex:1;text-align:center;font-weight:500;font-size:12px;padding:5px;border-radius:7px;color:var(--tx3)}
+.pad .mode b.on{background:#222831;color:var(--tx)}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.pb{border-radius:11px;padding:11px 10px;font-weight:500;display:flex;justify-content:space-between;align-items:center}
+.pb small{font:500 10.5px "JetBrains Mono",monospace;opacity:.65}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.tg{padding:5px 10px;border-radius:999px;background:#1c2128;color:var(--tx2);font-size:12px}
+.tg.on{background:#16314d;color:#9fd0ff;box-shadow:inset 0 0 0 1px #2d5f91}
+/* canvas */
+.stage{position:relative;border-radius:16px;overflow:hidden;background:#0d1a0c;box-shadow:inset 0 0 0 1px var(--line)}
+.stage svg.pitch{position:absolute;inset:0;width:100%;height:100%}
+.glass{background:rgba(14,17,21,.62);backdrop-filter:blur(14px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),0 8px 30px rgba(0,0,0,.35);border-radius:14px}
+.tools{position:absolute;left:14px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:3px;padding:6px}
+.tools .ib{width:38px;height:38px;color:#c9d2dd}
+.tools .ib.on{background:var(--acc);color:#062419}
+.tools .sep{height:1px;background:rgba(255,255,255,.1);margin:4px 6px}
+.status{position:absolute;top:14px;right:14px;display:flex;gap:8px}
+.chip{white-space:nowrap;display:flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;font-weight:500;font-size:12px}
+.chip .kbd{background:rgba(255,255,255,.08)}
+.ok{color:#7ff3c9}.ok i{color:var(--acc)}
+.info{color:#a9d3ff}
+.label{position:absolute;top:14px;left:14px;padding:9px 13px;display:flex;gap:10px;align-items:center}
+.label .c{width:9px;height:9px;border-radius:3px;background:var(--acc)}
+.label b{font-weight:600}
+.label span{color:var(--tx2)}
+.radar{position:absolute;right:14px;bottom:86px;width:236px;padding:10px}
+.radar .t{display:flex;justify-content:space-between;color:var(--tx2);font-size:11.5px;margin-bottom:7px}
+.transport{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;align-items:center;gap:14px;padding:8px 10px 8px 14px}
+.transport .play{width:40px;height:40px;border-radius:50%;background:#fff;color:#0b0d10;display:grid;place-items:center}
+.transport .play i{font-size:19px}
+.transport .time{white-space:nowrap;font-size:13px;color:#dfe6ee}
+.transport .time span{color:var(--tx3)}
+.rec{background:rgba(255,107,107,.16);color:#ffb3b3}
+.rec i{color:var(--red)}
+.ghost{background:rgba(255,255,255,.07);color:#dfe6ee}
+/* inspector */
+.insp .sec{padding:12px 16px;border-top:1px solid var(--line)}
+.insp .sec h4{font-size:11px;font-weight:600;color:var(--tx3);text-transform:uppercase;letter-spacing:.6px;margin-bottom:10px}
+.selhead{display:flex;gap:11px;align-items:center;padding:4px 16px 14px}
+.selhead .ic{width:38px;height:38px;border-radius:11px;background:#16314d;color:#9fd0ff;display:grid;place-items:center}
+.selhead b{font-weight:600;font-size:14px;display:block}
+.selhead span{color:var(--tx3);font-size:12px}
+.fld{display:flex;justify-content:space-between;align-items:center;margin-bottom:11px;color:var(--tx2)}
+.fld .v{color:var(--tx);display:flex;gap:6px;align-items:center}
+.sw{width:18px;height:18px;border-radius:6px}
+.sw.on{box-shadow:0 0 0 2px var(--panel),0 0 0 3.5px #fff}
+.slider{height:5px;border-radius:5px;background:#232a33;position:relative;margin:4px 0 14px}
+.slider i{position:absolute;left:0;top:0;height:5px;border-radius:5px;background:var(--acc);width:46%}
+.slider b{position:absolute;left:46%;top:50%;width:15px;height:15px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);box-shadow:0 2px 6px #0008}
+.toggle{width:34px;height:20px;border-radius:999px;background:var(--acc);position:relative}
+.toggle:after{content:"";position:absolute;right:3px;top:3px;width:14px;height:14px;border-radius:50%;background:#062419}
+.toggle.off{background:#2a313b}.toggle.off:after{left:3px;right:auto;background:#7d8896}
+.select{padding:6px 10px;border-radius:8px;background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line2);color:var(--tx);display:flex;gap:6px;align-items:center}
+.job{display:flex;gap:10px;align-items:center;margin-bottom:12px}
+.job .ic{width:30px;height:30px;border-radius:9px;background:#1c2128;display:grid;place-items:center;color:var(--tx2)}
+.job .grow{flex:1}
+.job .bar{height:4px;border-radius:4px;background:#232a33;margin-top:6px;overflow:hidden}
+.job .bar i{display:block;height:100%;border-radius:4px;background:var(--blue)}
+.job small{color:var(--tx3);font-size:11.5px}
+/* timeline */
+.tl{display:grid;grid-template-rows:42px 1fr;min-height:0}
+.tlh{display:flex;align-items:center;gap:12px;padding:0 14px;border-bottom:1px solid var(--line)}
+.tlh .sw2{display:flex;gap:2px;padding:3px;border-radius:9px;background:#0f1216}
+.tlh .sw2 b{font-weight:500;font-size:12px;padding:4px 10px;border-radius:7px;color:var(--tx3)}
+.tlh .sw2 b.on{background:#222831;color:var(--tx)}
+.tlh .ruler{flex:1;display:flex;justify-content:space-between;color:var(--tx3);font:11px "JetBrains Mono",monospace;margin-left:150px}
+.tlh .r{display:flex;gap:2px;color:var(--tx3)}
+.lanes{position:relative;padding:6px 0}
+.lane{display:grid;grid-template-columns:174px 1fr;height:27px;align-items:center}
+.lane .n{display:flex;align-items:center;gap:8px;padding:0 14px;color:var(--tx2);font-size:12.5px}
+.lane .n .c{width:8px;height:8px;border-radius:3px}
+.lane .n .k{margin-left:auto}
+.lane .t{position:relative;height:100%;margin-right:14px}
+.clip{position:absolute;top:4px;height:19px;border-radius:6px;font-size:11px;font-weight:500;padding:2px 7px;overflow:hidden;white-space:nowrap}
+.thin{top:11px;height:5px;border-radius:5px;padding:0}
+.grp{color:var(--tx3);font-size:10.5px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;padding:8px 14px 2px}
+.head{position:absolute;top:0;bottom:0;width:2px;background:#fff;left:calc(174px + (100% - 188px)*.47)}
+.head:before{content:"";position:absolute;top:-1px;left:-6px;width:14px;height:12px;border-radius:4px;background:#fff}
+.footer{position:absolute;bottom:12px;right:18px;color:var(--tx3);font-size:12px;display:flex;gap:16px}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- barra superior -->
+  <div class="top">
+    <div class="logo"><span>T</span>Tobby</div>
+    <div class="tabs">
+      <div class="tab on"><span class="dot"></span>Nacional vs Rosario<i class="ti ti-x" style="font-size:13px;color:var(--tx3)"></i></div>
+      <div class="tab">Scouting rival</div>
+      <div class="tab"><i class="ti ti-plus"></i></div>
+    </div>
+    <div class="seg">
+      <b><i class="ti ti-layout-grid"></i>Todos</b><b><i class="ti ti-scissors"></i>Montaje</b><b><i class="ti ti-broadcast"></i>En directo</b><b class="on"><i class="ti ti-tags"></i>Codificación</b><b><i class="ti ti-list-details"></i>Secuencia</b><b><i class="ti ti-pencil"></i>Anotación</b>
+    </div>
+    <div class="cmd"><i class="ti ti-search"></i>Buscar acción, clip o código<span class="kbd">Ctrl K</span></div>
+    <div class="ib"><i class="ti ti-device-mobile"></i></div>
+    <div class="ib"><i class="ti ti-presentation"></i></div>
+    <div class="ib"><i class="ti ti-bell"></i></div>
+    <div class="avatar">EC</div>
+  </div>
+
+  <!-- cuerpo -->
+  <div class="body">
+    <div class="card rail">
+      <div class="ib on"><i class="ti ti-folders"></i></div>
+      <div class="ib"><i class="ti ti-search"></i></div>
+      <div class="ib"><i class="ti ti-tags"></i></div>
+      <div class="ib"><i class="ti ti-table"></i></div>
+      <div class="ib"><i class="ti ti-sparkles"></i></div>
+      <div class="sep"></div>
+      <div class="ib"><i class="ti ti-users"></i></div>
+      <div class="ib"><i class="ti ti-target-arrow"></i></div>
+      <div style="flex:1"></div>
+      <div class="ib"><i class="ti ti-download"></i></div>
+      <div class="ib"><i class="ti ti-settings"></i></div>
+    </div>
+
+    <div class="card">
+      <div class="hd"><h3>Organizador</h3><span class="sub">· 24 elementos</span><div class="r"><div class="ib" style="width:28px;height:28px"><i class="ti ti-plus"></i></div><div class="ib" style="width:28px;height:28px"><i class="ti ti-dots"></i></div></div></div>
+      <div class="search"><i class="ti ti-search" style="font-size:15px"></i>Filtrar clips</div>
+      <div class="tree">
+        <div class="row"><i class="ti ti-chevron-down" style="font-size:14px"></i><i class="ti ti-folder" style="color:var(--amber)"></i>Charla del martes<span class="meta">4</span></div>
+        <div class="row on ind"><div class="thumb"></div><div><div>Salida 4-3-3</div><div style="color:var(--tx3);font-size:11.5px">0:18 · 3 dibujos</div></div></div>
+        <div class="row ind"><div class="thumb"></div><div><div>Presión alta</div><div style="color:var(--tx3);font-size:11.5px">0:26</div></div></div>
+        <div class="row ind"><i class="ti ti-chalkboard" style="color:var(--violet)"></i>Pizarra córner</div>
+        <div class="row"><i class="ti ti-list-details" style="color:var(--acc)"></i>Secuencia 1.er tiempo<span class="meta">86</span></div>
+        <div class="row"><i class="ti ti-movie"></i>Partido completo<span class="meta">1:32:10</span></div>
+      </div>
+      <div style="flex:1"></div>
+      <div class="pad">
+        <div class="mode"><b class="on">Eventos</b><b>Etiquetas</b><b>Estáticos</b></div>
+        <div class="btns">
+          <div class="pb" style="background:#0f3d2e;color:#7ff3c9">Ataque<small>A</small></div>
+          <div class="pb" style="background:#43201f;color:#ffb3b3">Defensa<small>D</small></div>
+          <div class="pb" style="background:#2b2453;color:#c9bbff">Transición<small>T</small></div>
+          <div class="pb" style="background:#4a1d36;color:#ffb3d9">Balón parado<small>B</small></div>
+        </div>
+        <div class="tags"><span class="tg">Izquierda</span><span class="tg">Centro</span><span class="tg on">Derecha</span><span class="tg">Presión alta</span><span class="tg">Remate</span></div>
+      </div>
+    </div>
+
+    <!-- canvas -->
+    <div class="stage">
+      <svg class="pitch" viewBox="0 0 1000 620" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2c5a1d"/><stop offset="1" stop-color="#3f7a28"/></linearGradient>
+          <linearGradient id="st" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c2028"/><stop offset="1" stop-color="#2a3038"/></linearGradient>
+          <pattern id="crowd" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#232831"/><circle cx="2" cy="2" r="1.4" fill="#3a4250"/><circle cx="6" cy="6" r="1.4" fill="#4a3434"/></pattern>
+        </defs>
+        <rect width="1000" height="130" fill="url(#crowd)"/>
+        <rect y="112" width="1000" height="20" fill="#13161b"/>
+        <polygon points="0,132 1000,132 1000,620 0,620" fill="url(#g)"/>
+        <g fill="#ffffff" fill-opacity=".045"><polygon points="90,132 190,132 120,620 -40,620"/><polygon points="290,132 390,132 380,620 220,620"/><polygon points="490,132 590,132 640,620 480,620"/><polygon points="690,132 790,132 900,620 740,620"/></g>
+        <g fill="none" stroke="#ffffff" stroke-opacity=".55" stroke-width="2.2">
+          <path d="M40 150 L960 150 L1060 620 M40 150 L-60 620"/>
+          <path d="M500 150 L500 620"/>
+          <ellipse cx="500" cy="300" rx="110" ry="52"/>
+          <path d="M830 186 L925 186 L985 520 L850 520"/>
+        </g>
+        <g fill="none" stroke="#2ee6a6" stroke-width="2.6" stroke-opacity=".95">
+          <path d="M40 150 L960 150 L1060 620 M40 150 L-60 620"/>
+          <path d="M500 150 L500 620"/>
+          <ellipse cx="500" cy="300" rx="110" ry="52"/>
+          <path d="M830 186 L925 186 L985 520 L850 520"/>
+        </g>
+        <polygon points="560,250 760,232 800,380 600,410" fill="#5aa9ff" fill-opacity=".14" stroke="#5aa9ff" stroke-opacity=".7" stroke-dasharray="7 5" stroke-width="1.6"/>
+        <path d="M380 300 Q470 380 585 345 T760 255" fill="none" stroke="#ffb547" stroke-width="4" stroke-linecap="round"/>
+        <path d="M760 255 l-20 -1 l9 -16 z" fill="#ffb547"/>
+        <g font-family="Inter" font-size="13" font-weight="600" text-anchor="middle">
+          <g><ellipse cx="380" cy="318" rx="22" ry="7" fill="none" stroke="#5aa9ff" stroke-width="2"/><rect x="372" y="268" width="16" height="44" rx="7" fill="#e8f2ff"/><rect x="363" y="248" width="34" height="18" rx="9" fill="#5aa9ff"/><text x="380" y="261" fill="#06233f">8</text></g>
+          <g><ellipse cx="585" cy="358" rx="22" ry="7" fill="none" stroke="#5aa9ff" stroke-width="2"/><rect x="577" y="308" width="16" height="44" rx="7" fill="#e8f2ff"/><rect x="568" y="288" width="34" height="18" rx="9" fill="#5aa9ff"/><text x="585" y="301" fill="#06233f">10</text></g>
+          <g><ellipse cx="762" cy="268" rx="26" ry="8" fill="none" stroke="#ffb547" stroke-width="2.4"/><rect x="754" y="220" width="16" height="44" rx="7" fill="#e8f2ff"/><rect x="745" y="200" width="34" height="18" rx="9" fill="#ffb547"/><text x="762" y="213" fill="#3d2600">9</text></g>
+          <g><rect x="652" y="262" width="15" height="40" rx="7" fill="#ffd6d6"/><rect x="643" y="242" width="34" height="18" rx="9" fill="#ff6b6b"/><text x="660" y="255" fill="#3f0b0b">4</text></g>
+          <g><rect x="470" y="210" width="15" height="40" rx="7" fill="#ffd6d6"/><rect x="461" y="190" width="34" height="18" rx="9" fill="#ff6b6b"/><text x="478" y="203" fill="#3f0b0b">6</text></g>
+          <g><rect x="842" y="330" width="15" height="40" rx="7" fill="#ffd6d6"/><rect x="833" y="310" width="34" height="18" rx="9" fill="#ff6b6b"/><text x="850" y="323" fill="#3f0b0b">1</text></g>
+        </g>
+        <g font-family="JetBrains Mono" font-size="12" fill="#fff"><rect x="560" y="420" width="120" height="24" rx="12" fill="#0b0d10" fill-opacity=".75"/><text x="620" y="436" text-anchor="middle">31,4 m · 24 km/h</text></g>
+      </svg>
+
+      <div class="label glass"><span class="c"></span><b>Ataque</b><span>Derecha · Presión alta</span><span class="mono" style="color:var(--tx3)">23:41</span></div>
+      <div class="status">
+        <div class="chip glass ok"><i class="ti ti-circle-check"></i>Cancha calibrada<span class="kbd">I</span></div>
+        <div class="chip glass info"><i class="ti ti-users"></i>22 jugadores<span class="kbd">U</span></div>
+      </div>
+      <div class="tools glass">
+        <div class="ib on"><i class="ti ti-pointer"></i></div>
+        <div class="ib"><i class="ti ti-arrow-curve-right"></i></div>
+        <div class="ib"><i class="ti ti-polygon"></i></div>
+        <div class="ib"><i class="ti ti-user-circle"></i></div>
+        <div class="ib"><i class="ti ti-ruler-measure"></i></div>
+        <div class="ib"><i class="ti ti-letter-t"></i></div>
+        <div class="sep"></div>
+        <div class="ib"><i class="ti ti-sparkles"></i></div>
+        <div class="ib"><i class="ti ti-zoom-in"></i></div>
+      </div>
+      <div class="radar glass">
+        <div class="t"><span>Radar</span><span><i class="ti ti-arrows-diagonal" style="font-size:14px"></i></span></div>
+        <svg viewBox="0 0 216 130" width="216" height="130">
+          <rect width="216" height="130" rx="8" fill="#1d3a14"/>
+          <g fill="none" stroke="#9fd97f" stroke-opacity=".6" stroke-width="1.2"><rect x="8" y="8" width="200" height="114" rx="2"/><path d="M108 8 L108 122"/><circle cx="108" cy="65" r="15"/><rect x="172" y="36" width="36" height="58"/><rect x="8" y="36" width="36" height="58"/></g>
+          <polygon points="128,50 158,46 164,78 134,84" fill="#5aa9ff" fill-opacity=".2" stroke="#5aa9ff" stroke-opacity=".6"/>
+          <g fill="#5aa9ff"><circle cx="90" cy="70" r="4"/><circle cx="130" cy="80" r="4"/><circle cx="60" cy="40" r="4"/><circle cx="70" cy="96" r="4"/></g>
+          <circle cx="160" cy="55" r="5" fill="#ffb547"/>
+          <g fill="#ff6b6b"><circle cx="146" cy="66" r="4"/><circle cx="118" cy="44" r="4"/><circle cx="190" cy="74" r="4"/><circle cx="168" cy="92" r="4"/></g>
+          <path d="M90 70 Q112 86 130 80 T160 55" fill="none" stroke="#ffb547" stroke-width="1.6"/>
+        </svg>
+      </div>
+      <div class="transport glass">
+        <div class="ib" style="color:#dfe6ee"><i class="ti ti-player-skip-back"></i></div>
+        <div class="play"><i class="ti ti-player-pause"></i></div>
+        <div class="ib" style="color:#dfe6ee"><i class="ti ti-player-skip-forward"></i></div>
+        <div class="time mono">00:23:41.12 <span>/ 45:10</span></div>
+        <div class="chip rec"><i class="ti ti-point"></i>Grabar clip<span class="kbd">R</span></div>
+        <div class="chip ghost"><i class="ti ti-bookmark-plus"></i>Guardar<span class="kbd">S</span></div>
+        <div class="chip ghost">1×</div>
+        <div class="ib" style="color:#dfe6ee"><i class="ti ti-volume"></i></div>
+        <div class="ib" style="color:#dfe6ee"><i class="ti ti-maximize"></i></div>
+      </div>
+    </div>
+
+    <!-- inspector -->
+    <div class="card insp">
+      <div class="hd"><h3>Elemento</h3><div class="r"><span class="tg" style="background:#222831;color:var(--tx)">Todo</span><span class="tg" style="background:none"><i class="ti ti-star" style="font-size:13px"></i> Favoritos</span></div></div>
+      <div class="selhead"><div class="ic"><i class="ti ti-arrow-curve-right"></i></div><div><b>Pase en curva</b><span>Dibujo 3D sobre la cancha</span></div></div>
+      <div class="sec">
+        <h4>Estilo</h4>
+        <div class="fld">Color<div class="v"><span class="sw on" style="background:#ffb547"></span><span class="sw" style="background:#5aa9ff"></span><span class="sw" style="background:#ff6b6b"></span><span class="sw" style="background:#2ee6a6"></span><span class="sw" style="background:#e8ecf1"></span></div></div>
+        <div class="fld">Grosor<span class="v mono">4 px</span></div>
+        <div class="slider"><i></i><b></b></div>
+        <div class="fld">Punta<span class="select">Flecha <i class="ti ti-chevron-down" style="font-size:13px"></i></span></div>
+      </div>
+      <div class="sec">
+        <h4>Comportamiento</h4>
+        <div class="fld">Anclado al jugador<span class="v">Nº 9 <span class="toggle"></span></span></div>
+        <div class="fld">Entrada<span class="select">Dibujar · 0,4 s <i class="ti ti-chevron-down" style="font-size:13px"></i></span></div>
+        <div class="fld">Pausa automática<span class="toggle off"></span></div>
+      </div>
+      <div class="sec" style="flex:1">
+        <h4>Tareas</h4>
+        <div class="job"><div class="ic"><i class="ti ti-users"></i></div><div class="grow"><div style="display:flex;justify-content:space-between">Tracking de jugadores<small>62 %</small></div><div class="bar"><i style="width:62%"></i></div></div></div>
+        <div class="job"><div class="ic"><i class="ti ti-target-arrow"></i></div><div class="grow"><div style="display:flex;justify-content:space-between">Calibración de cancha<small style="color:#7ff3c9">Lista</small></div><div class="bar"><i style="width:100%;background:var(--acc)"></i></div></div></div>
+        <div class="job"><div class="ic"><i class="ti ti-file-export"></i></div><div class="grow"><div style="display:flex;justify-content:space-between">Exportar «Charla martes»<small>En cola</small></div><div class="bar"><i style="width:0"></i></div></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- línea de tiempo -->
+  <div class="card tl">
+    <div class="tlh">
+      <div class="sw2"><b class="on">Línea de tiempo</b><b>Secuencia de codificación</b><b>Eventos</b></div>
+      <div class="ruler"><span>20:00</span><span>21:00</span><span>22:00</span><span>23:00</span><span>24:00</span><span>25:00</span><span>26:00</span><span>27:00</span></div>
+      <div class="r"><div class="ib" style="width:28px;height:28px"><i class="ti ti-magnet"></i></div><div class="ib" style="width:28px;height:28px"><i class="ti ti-zoom-out"></i></div><div class="ib" style="width:28px;height:28px"><i class="ti ti-zoom-in"></i></div></div>
+    </div>
+    <div class="lanes">
+      <div class="lane"><div class="n"><span class="c" style="background:#2ee6a6"></span>Ataque<span class="kbd k">A</span></div><div class="t">
+        <div class="clip" style="left:4%;width:11%;background:#0f3d2e;color:#7ff3c9;box-shadow:inset 0 0 0 1px #1d6b50">Ataque · Izq.</div>
+        <div class="clip" style="left:40%;width:12%;background:#0f3d2e;color:#7ff3c9;box-shadow:inset 0 0 0 1.5px #2ee6a6">Ataque · Der.</div>
+        <div class="clip" style="left:74%;width:9%;background:#0f3d2e;color:#7ff3c9;box-shadow:inset 0 0 0 1px #1d6b50">Ataque</div></div></div>
+      <div class="lane"><div class="n"><span class="c" style="background:#ff6b6b"></span>Defensa<span class="kbd k">D</span></div><div class="t">
+        <div class="clip" style="left:17%;width:14%;background:#43201f;color:#ffb3b3">Bloque bajo</div>
+        <div class="clip" style="left:56%;width:10%;background:#43201f;color:#ffb3b3">Presión</div></div></div>
+      <div class="lane"><div class="n"><span class="c" style="background:#a78bfa"></span>Transición<span class="kbd k">T</span></div><div class="t">
+        <div class="clip" style="left:32%;width:6%;background:#2b2453;color:#c9bbff">Contra</div>
+        <div class="clip" style="left:67%;width:6%;background:#2b2453;color:#c9bbff">Recup.</div></div></div>
+      <div class="lane"><div class="n"><i class="ti ti-pencil" style="font-size:14px;color:var(--amber)"></i>Dibujos</div><div class="t">
+        <div class="clip" style="left:44%;width:6%;background:#3d2c0c;color:#ffd08a">Pase en curva</div>
+        <div class="clip" style="left:50.5%;width:4%;background:#16314d;color:#9fd0ff">Zona</div>
+        <div class="clip" style="left:46%;width:1.4%;top:6px;height:15px;background:#ffb547"></div></div></div>
+      <div class="grp">Análisis automático</div>
+      <div class="lane"><div class="n"><i class="ti ti-target-arrow" style="font-size:14px;color:var(--acc)"></i>Cancha</div><div class="t">
+        <div class="clip thin" style="left:0;width:57%;background:var(--acc)"></div>
+        <div class="clip thin" style="left:57.4%;width:7%;background:var(--red)"></div>
+        <div class="clip thin" style="left:64.8%;width:35.2%;background:var(--acc)"></div></div></div>
+      <div class="lane"><div class="n"><i class="ti ti-users" style="font-size:14px;color:var(--blue)"></i>Jugadores</div><div class="t">
+        <div class="clip thin" style="left:0;width:62%;background:var(--blue)"></div>
+        <div class="clip thin" style="left:62%;width:38%;background:#232a33"></div></div></div>
+      <div class="head"></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
