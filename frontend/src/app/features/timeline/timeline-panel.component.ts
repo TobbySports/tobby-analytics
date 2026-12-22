@@ -64,6 +64,7 @@ import { drawingTimelineVisual } from './timeline-drawing.utils';
 import { RecordingService } from '../../core/services/recording/recording.service';
 import { LiveCaptureService } from '../../core/services/capture/live-capture.service';
 import { timelineWorkspaceTabs } from './timeline-workspace-tabs.utils';
+import { fieldCalibrationStripVisuals } from './field-calibration-strip.utils';
 
 /** Dueño del mensaje de la barra de estado que pone la línea de tiempo. */
 const HintId = 'timeline-hint';
@@ -136,7 +137,8 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     if (job?.status === 'error') return { ...base, active: !!result, hint: `Falló la calibración: ${job.message ?? 'error'}` };
     if (result) {
       const usable = result.confirmedAnchors + result.propagatedFrames;
-      return { ...base, active: usable > 0,
+      const visuals = fieldCalibrationStripVisuals(result);
+      return { ...base, active: usable > 0, segments: visuals.segments, markers: visuals.markers,
         hint: `${result.confirmedAnchors} anclas, ${result.propagatedFrames} propagados, ${result.gaps} huecos · ${result.device || 'dispositivo anterior'}${result.resumedFrames ? ` · ${result.resumedFrames} reutilizados` : ''}` };
     }
     return { ...base, active: false, hint: 'Calibrar automáticamente el campo' };

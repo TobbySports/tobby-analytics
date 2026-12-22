@@ -128,6 +128,23 @@ export interface TimelineStrip {
   hint?: string;
   /** Proceso en curso (0..1): la barra se llena hasta ahí y el botón muestra el porcentaje. */
   progress?: number | null;
+  /** Tramos reales de un proceso. Si existen sustituyen la barra continua. */
+  segments?: readonly TimelineStripSegment[];
+  /** Anclas, correcciones y cortes de escena sobre los tramos. */
+  markers?: readonly TimelineStripMarker[];
+}
+
+export interface TimelineStripSegment {
+  start: number;
+  end: number;
+  kind: 'confirmed' | 'propagated' | 'candidate' | 'gap';
+  label: string;
+}
+
+export interface TimelineStripMarker {
+  time: number;
+  kind: 'anchor' | 'improved' | 'manual' | 'cut';
+  label: string;
 }
 
 /** Una fila: un encabezado o varias barras que no se superponen. */
@@ -322,8 +339,21 @@ const WheelZoomStep = 0.1;
             }
           </div>
           @for (strip of activeStrips(); track strip.id; let i = $index) {
-            <div class="strip-bar" [style.top.px]="32 + i * 4" [style.left.px]="x(start())" [style.width.px]="(x(end()) - x(start())) * (strip.progress ?? 1)"
-              [style.background]="strip.color" [style.opacity]="strip.progress != null ? 0.6 : null" [attr.title]="strip.label" aria-hidden="true"></div>
+            @if (strip.segments?.length) {
+              @for (segment of strip.segments; track segment.start + ':' + segment.end + ':' + segment.kind) {
+                <div class="strip-bar strip-segment" [class]="'strip-bar strip-segment ' + segment.kind"
+                  [style.top.px]="32 + i * 4" [style.left.px]="segmentLeft(segment.start)"
+                  [style.width.px]="segmentWidth(segment.start, segment.end)" [style.--strip-color]="strip.color"
+                  [attr.title]="segment.label" aria-hidden="true"></div>
+              }
+              @for (marker of strip.markers ?? []; track marker.time + ':' + marker.kind) {
+                <div class="strip-marker" [class]="'strip-marker ' + marker.kind" [style.top.px]="30 + i * 4"
+                  [style.left.px]="x(marker.time)" [attr.title]="marker.label" aria-hidden="true"></div>
+              }
+            } @else {
+              <div class="strip-bar" [style.top.px]="32 + i * 4" [style.left.px]="x(start())" [style.width.px]="(x(end()) - x(start())) * (strip.progress ?? 1)"
+                [style.background]="strip.color" [style.opacity]="strip.progress != null ? 0.6 : null" [attr.title]="strip.label" aria-hidden="true"></div>
+            }
           }
           @if (recordingStart() !== null) {
             <!-- Como Metrica: el tramo que se está grabando, en rojo, desde donde se pulsó R hasta la aguja. -->
@@ -665,7 +695,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   private readonly minZoom = computed(() => Math.min(2, this.fitZoom()));
   /** Como Metrica: se puede acercar hasta ver 10 cuadros a lo ancho. */
   private readonly maxZoom = computed(() => Math.max(MaxZoom, (this.viewportWidth() - this.gutter()) / (10 * this.frameMs() / 1000)));
-  protected readonly activeStrips = computed(() => this.strips().filter((strip) => (strip.active || strip.progress != null) && !strip.disabled));
+  protected readonly activeStrips = computed(() => this.strips().filter((strip) => (strip.active || strip.progress != null || !!strip.segments?.length) && !strip.disabled));
   /** Las franjas activas ocupan 4 px cada una debajo de la regla. */
   protected readonly mediaHeight = computed(() => (this.showMedia() || (this.gutter() && this.codingActive()) ? 22 : 0) + this.activeStrips().length * 4);
   /** Medios: pausas y dibujos; codificación: los eventos. Sin pestañas (cámara), todo. */
@@ -1124,6 +1154,10 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   /** Para que el nombre del video quede siempre a la vista al desplazar. */
   protected scrollLeftPx(): number { return this.scrollLeft(); }
   protected x(time: number): number { return this.gutter() + (time - this.start()) / 1000 * this.zoom(); }
+  protected segmentLeft(start: number): number { return this.x(Math.max(this.start(), start)); }
+  protected segmentWidth(start: number, end: number): number {
+    return Math.max(1, this.x(Math.min(this.end(), end)) - this.x(Math.max(this.start(), start)));
+  }
   /** Tiempo que cae en ese punto del contenido (en px desde su borde izquierdo). */
   private timeAtX(px: number): number { return this.start() + (px - this.gutter()) / this.zoom() * 1000; }
   protected displayInterval(item: TimelineItem): { start: number; end: number } {

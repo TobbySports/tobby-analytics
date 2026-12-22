@@ -471,6 +471,31 @@ describe('línea de tiempo: franjas de croma y tracking', () => {
     buttons.forEach(b => b.click());
     expect(menus).toEqual(['chroma', 'field-tracking']);
   });
+
+  it('dibuja por separado tramos, huecos, anclas y cortes de una calibración', () => {
+    const fixture = TestBed.createComponent(TimelineComponent);
+    fixture.componentRef.setInput('end', 10_000);
+    fixture.componentRef.setInput('strips', [{
+      id: 'field-tracking', label: 'Tracking de campo', color: '#ff4fc4', active: true,
+      segments: [
+        { start: 0, end: 4000, kind: 'propagated', label: 'Propagada' },
+        { start: 4000, end: 6000, kind: 'gap', label: 'Hueco' },
+      ],
+      markers: [
+        { time: 0, kind: 'anchor', label: 'Ancla automática' },
+        { time: 6000, kind: 'cut', label: 'Corte' },
+      ],
+    }]);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelectorAll('.strip-segment')).toHaveLength(2);
+    expect(root.querySelector('.strip-segment.propagated')).not.toBeNull();
+    expect(root.querySelector('.strip-segment.gap')).not.toBeNull();
+    expect(root.querySelectorAll('.strip-marker')).toHaveLength(2);
+    expect(root.querySelector('.strip-marker.cut')).not.toBeNull();
+    expect(root.querySelectorAll('.strip-bar')).toHaveLength(2);
+  });
 });
 
 describe('línea de tiempo vinculada al video', () => {
