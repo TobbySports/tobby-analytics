@@ -309,6 +309,47 @@ describe('FieldRadarRenderer', () => {
     expect(engine.scenes.includes(originalScene as THREE.Scene)).toBe(true);
   });
 
+  it('un radar dentro de un grupo 3D no se traga a su propio grupo al crearse', () => {
+    const { context } = createRadar(1);
+    class Group3d extends BaseObjectRenderer {
+      constructor() {
+        super(context, 'grupo', createBaseRendererOptions({ is3d: { checked: true } }, 'grupo', 'db'), VideoComponentType.Group);
+      }
+    }
+    const group = ready(new Group3d());
+    const options = { ...createFieldRadarOptions(), visibility3dAnnotations: { selected: Visibility3dAnnotationsType.RadarOnly } };
+    const radar = ready(new FieldRadarRenderer(context, 'radar-en-grupo', options));
+    radar.setParentId('grupo', VideoComponentType.Group);
+    radar.updateHierarchy();
+    expect(radar.rootGroupObject.parent).toBe(group.groupObject);
+    // Antes: «Maximum call stack size exceeded».
+    group.setOpacity(0.5);
+    expect(radar.opacity).toBeCloseTo(0.5);
+  });
+
+  it('las piezas que el radar muestra adentro se dibujan según su orden (la más grande debajo)', () => {
+    const { context, engine } = createRadar(1);
+    class Piece extends BaseObjectRenderer {
+      readonly mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial());
+      constructor(id: string, order: number) {
+        super(context, id, createBaseRendererOptions({ is3d: { checked: true }, order }, id, 'db'), VideoComponentType.ShapePlanar);
+        this.addMesh(this.mesh, 'pieza', true, false, this.groupObject);
+      }
+    }
+    const options = { ...createFieldRadarOptions(), visibility3dAnnotations: { selected: Visibility3dAnnotationsType.RadarOnly } };
+    const radar = ready(new FieldRadarRenderer(context, 'radar-orden', options));
+    const first = ready(new Piece('primera', 3));
+    const second = ready(new Piece('segunda', 2));
+    for (const renderer of [radar, first, second]) renderer.setParentId('grupo-suelto', null);
+    engine.render();
+    expect(first.rootGroupObject.parent).toBe(radar.groupObject);
+    expect(first.mesh.renderOrder).toBeGreaterThan(second.mesh.renderOrder);
+    first.setOrder(2);
+    second.setOrder(3);
+    engine.render();
+    expect(first.mesh.renderOrder).toBeLessThan(second.mesh.renderOrder);
+  });
+
   it('en 3D usa su camara virtual o la del lienzo', () => {
     const { engine, radar } = createRadar(1, { is3d: { checked: true } });
     radar.setUseCamera3d(true);

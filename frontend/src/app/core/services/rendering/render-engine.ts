@@ -442,7 +442,7 @@ export class RenderEngine {
     this.markRenderAsDirty();
   }
 
-  /** Escena que maneja otro (ej. un preview): se dibuja pero no se reordena. */
+  /** Escena que maneja otro (ej. un preview): sus objetos no cambian de escena, sólo toman su orden de dibujo. */
   addExternalScene(scene: THREE.Scene): void {
     (scene.userData as SceneUserData).isExternal = true;
     this._scenes.push(scene);
@@ -837,7 +837,7 @@ export class RenderEngine {
 
   /**
    * Reordena los objetos raiz de todas las escenas y los reparte en escenas
-   * nuevas (ver `needsNewScene`). Las escenas externas no se tocan.
+   * nuevas (ver `needsNewScene`). Los objetos de las escenas externas se quedan en ellas.
    */
   private _order(): void {
     if (!this._orderIsDirty) {
@@ -879,11 +879,9 @@ export class RenderEngine {
       previous = data;
     }
 
-    // Orden de dibujo dentro de cada escena (los hijos siempre despues de su padre).
+    // Orden de dibujo dentro de cada escena (los hijos siempre despues de su padre). Como la
+    // referencia, también en las externas: el radar muestra ahí las piezas de otros dibujos.
     for (const scene of scenes) {
-      if ((scene.userData as SceneUserData).isExternal) {
-        continue;
-      }
       scene.children
         .filter((child) => !(child instanceof THREE.Light))
         .forEach((root, index) => {

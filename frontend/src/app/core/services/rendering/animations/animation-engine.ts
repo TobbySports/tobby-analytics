@@ -18,6 +18,8 @@ function buildKeyframes(from: number, keyframes: number[], durationSeconds: numb
     value,
     duration: i === 0 ? 0 : stepDuration,
     ease: 'none',
+    // Cada tramo es un tween propio y no hereda el `lazy: false` de runAnimation.
+    lazy: false,
   }));
 }
 

@@ -209,6 +209,7 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
       }
     }
     this._frameCallbackId = null;
+    this._presentedSeconds = null;
     this._element = null;
     this._dropFrameSource();
     this._elementTexture?.dispose();
@@ -226,6 +227,21 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
   /** Segundo del archivo del último cuadro recibido con `setExternalFrame` (null si se muestra el `<video>`). */
   get externalFrameSeconds(): number | null {
     return this._externalSeconds;
+  }
+
+  /** Segundo del último cuadro que presentó el `<video>` (null si aún no presentó ninguno). */
+  private _presentedSeconds: number | null = null;
+
+  /**
+   * Segundo del archivo del cuadro que se ve. Reproduciendo no sirve `currentTime`: al arrancar
+   * se queda quieto casi un segundo mientras la imagen ya avanza, y las cajas de los jugadores
+   * quedaban atrás.
+   */
+  get displayedSeconds(): number | null {
+    if (this._externalSeconds !== null) return this._externalSeconds;
+    const element = this._element;
+    if (!element) return null;
+    return element.paused || element.seeking ? element.currentTime : (this._presentedSeconds ?? element.currentTime);
   }
 
   /**
@@ -422,10 +438,11 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
     if (!element || !('requestVideoFrameCallback' in element)) {
       return;
     }
-    const onFrame = () => {
+    const onFrame: VideoFrameRequestCallback = (_now, frame) => {
       if (this._element !== element) {
         return;
       }
+      this._presentedSeconds = frame?.mediaTime ?? null;
       this._copyFrame();
       this.markRenderAsDirty();
       this._frameCallbackId = element.requestVideoFrameCallback(onFrame);

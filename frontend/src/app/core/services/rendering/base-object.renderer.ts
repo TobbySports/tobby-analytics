@@ -85,7 +85,16 @@ export interface PlayerFoot {
   y: number;
   w: number;
   h: number;
+  /** Alto de la caja promediado alrededor del cuadro (sin el sube y baja de cada zancada). */
+  bodyHeight?: number;
 }
+
+/** Alto de un jugador en el lienzo con el que están hechos los tamaños de los presets. */
+export const ReferencePlayerHeight = 0.07;
+/** Estatura con la que esos tamaños pasan a metros de cancha. */
+export const ReferencePlayerMeters = 1.8;
+/** Ancho de un jugador respecto de su alto. */
+const PlayerWidthShare = 0.4;
 
 export enum RendererState {
   Born = 'born',
@@ -582,34 +591,41 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   }
 
   /**
+   * Escala de las marcas del suelo (anillo, halo, radar, círculo) para que guarden siempre la
+   * misma proporción con el jugador. En 3D es 1: su radio ya está en la cancha y la perspectiva
+   * lo achica igual que al jugador. En 2D sigue el alto del jugador. Aquí no se copia a Metrica,
+   * que usa el ancho de la caja: cambia con cada zancada y el anillo crecía al acercar el zoom.
+   */
+  protected getPlayerScale(): number {
+    if (this.is3d) return 1;
+    const id = this.trackIds[0] ?? this.inheritedTrackIds[0];
+    const foot = id === undefined ? null : (this.context.playerPosition?.(id) ?? null);
+    const height = foot?.bodyHeight ?? foot?.h ?? 0;
+    return height > 0 ? height / ReferencePlayerHeight : 1;
+  }
+
+  /**
    * Tamaño relativo al ancho del jugador, con la misma regla de Metrica:
    * se usa un cuarto de la caja y se suaviza el crecimiento respecto del
-   * ancho de referencia (2 % del lienzo). En 3D se convierte a unidades de
-   * cancha en el punto de los pies para conservar la perspectiva.
+   * ancho de referencia (2 % del lienzo). En 3D el margen se mide en unidades de
+   * cancha, a los pies del jugador, y el tamaño lo da la perspectiva.
    */
   protected getTrackWidthData(index = 0): { base: number; factor: number } {
     const ids = this.trackIds.length ? this.trackIds : this.inheritedTrackIds;
     const foot = ids[index] ? this.context.playerPosition?.(ids[index]) ?? null : null;
-    let base = foot?.w ?? 0;
-    let factor = 1;
-    if (foot && this.is3d && foot.w > 1e-9) {
-      const left = this.renderEngine.groundPointAtCanvas(foot.x - foot.w / 2, foot.y);
-      const right = this.renderEngine.groundPointAtCanvas(foot.x + foot.w / 2, foot.y);
-      if (left && right) {
-        const fieldWidth = Math.hypot(left.x - right.x, left.y - right.y);
-        if (Number.isFinite(fieldWidth) && fieldWidth > 0) {
-          factor = fieldWidth / foot.w;
-          base = fieldWidth;
-        }
-      } else {
-        base = 0;
-      }
-    }
     const trackOffset = 0.25;
-    const defaultWidth = 0.02 * factor * trackOffset;
-    base *= trackOffset;
-    factor = defaultWidth > 0 ? 1 + (Math.max(base, defaultWidth) / defaultWidth - 1) * trackOffset : 1;
-    return { base, factor };
+    if (this.is3d) {
+      // La perspectiva ya agranda la etiqueta igual que al jugador. Con el ancho de la caja se
+      // hinchaba en cada zancada, y crecía más que él al acercar el zoom.
+      const width = foot ? (foot.bodyHeight ? foot.bodyHeight * PlayerWidthShare : foot.w) : 0;
+      const left = foot && width > 1e-9 ? this.renderEngine.groundPointAtCanvas(foot.x - width / 2, foot.y) : null;
+      const right = foot && width > 1e-9 ? this.renderEngine.groundPointAtCanvas(foot.x + width / 2, foot.y) : null;
+      const fieldWidth = left && right ? Math.hypot(left.x - right.x, left.y - right.y) : 0;
+      return { base: Number.isFinite(fieldWidth) ? fieldWidth * trackOffset : 0, factor: 1 };
+    }
+    const defaultWidth = 0.02 * trackOffset;
+    const base = (foot?.w ?? 0) * trackOffset;
+    return { base, factor: 1 + (Math.max(base, defaultWidth) / defaultWidth - 1) * trackOffset };
   }
 
   /**
@@ -622,6 +638,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     const source = this.context.playerPosition;
     if (!ids.length || !source) {
       this._setTrackingHidden(false);
+      this._applyInheritedAnchor();
       return;
     }
     const feet = ids.map((id) => source.call(this.context, id));
@@ -644,6 +661,25 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   }
 
   /**
+   * Pieza de un grupo anclado: se mueve con el grupo, pero su propio anclaje de tracking
+   * también cuenta (como la referencia, que ancla cada pieza). Sin esto la etiqueta de
+   * «ID + Anillo», que va sobre la cabeza, tapaba al jugador.
+   */
+  private _applyInheritedAnchor(): void {
+    const id = this.inheritedTrackIds[0];
+    const anchor = this.options.anchorPointTracking;
+    if (id === undefined || !(anchor?.x.value || anchor?.y.value) || (this.options as Partial<BaseRendererOptions>).detachTrackPosition?.checked) return;
+    const foot = this.context.playerPosition?.(id) ?? null;
+    const base = foot && (this.is3d ? this.renderEngine.groundPointAtCanvas(foot.x, foot.y) : foot);
+    const world = foot && base ? this.trackedWorldPoint(foot) : null;
+    if (!base || !world) return;
+    const position = this.options.position;
+    const target = this._animationBase?.position ?? this._rootGroupObject.position;
+    target.set(world.x - base.x + position.x.value, world.y - base.y + position.y.value, world.z + position.z.value);
+    if (this._animationBase) this._rootGroupObject.position.copy(target);
+  }
+
+  /**
    * Punto del mundo donde va un dibujo que sigue a ese jugador (con el anclaje de tracking:
    * X en anchos de la caja, Y en altos). En 2D es el punto del lienzo. En 3D, como la
    * referencia (getFieldNormalizedArray + transform2dTo3dHeight), es el punto del césped
@@ -658,7 +694,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     // Como la referencia: en el lienzo (Y hacia abajo) se suma el anclaje por el alto de la
     // caja; los presets usan valores negativos para ir sobre la cabeza (ID -1,05, Velocidad
     // -1,1, lupa -0,5). Antes se restaba y quedaban debajo de los pies.
-    if (!this.is3d) return new THREE.Vector3(foot.x + ax * foot.w, foot.y + ay * foot.h, 0);
+    if (!this.is3d) return new THREE.Vector3(foot.x + ax * foot.w, foot.y + ay * (foot.bodyHeight ?? foot.h), 0);
     const ground = this.renderEngine.groundPointAtCanvas(foot.x + ax * foot.w, foot.y);
     if (!ground || !Number.isFinite(ground.x) || !Number.isFinite(ground.y)) return null;
     let height = 0;
@@ -668,7 +704,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
       const right = this.renderEngine.groundPointAtCanvas(foot.x + foot.w / 2, foot.y);
       const scale = left && right ? Math.hypot(left.x - right.x, left.y - right.y) / foot.w : 0;
       // La referencia mide la altura como distancia (transform2dTo3dHeight): siempre hacia arriba.
-      if (Number.isFinite(scale)) height = Math.abs(ay) * foot.h * scale;
+      if (Number.isFinite(scale)) height = Math.abs(ay) * (foot.bodyHeight ?? foot.h) * scale;
     }
     return new THREE.Vector3(ground.x, ground.y, height);
   }

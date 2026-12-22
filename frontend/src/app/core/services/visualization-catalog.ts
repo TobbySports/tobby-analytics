@@ -67,6 +67,12 @@ function describe(data: BuiltinPresetData): string {
   return pieces === 1 ? '1 elemento' : `${pieces} elementos`;
 }
 
+/**
+ * Etiquetas que muestran el nombre (o el número) del jugador elegido. La referencia trae un
+ * texto de ejemplo («10 | PLAYER») que había que escribir a mano en cada una.
+ */
+const NamedLabels = new Set(['builtin|id-ring-1', 'builtin|id-ring-2']);
+
 /** Convierte los datos del catálogo al formato de los presets. */
 export function toBuiltinVisualization(data: BuiltinPresetData): BuiltinVisualization {
   return {
@@ -90,7 +96,7 @@ export function toBuiltinVisualization(data: BuiltinPresetData): BuiltinVisualiz
       duration: BuiltinInsertDurationMs,
       order: item.order,
       favoriteOptionIds: item.favoriteOptionIds,
-      options: item.options,
+      options: NamedLabels.has(data.id) && item.innerType === 'text' ? { ...item.options, text: { text: '%name%' } } : item.options,
     })),
   };
 }

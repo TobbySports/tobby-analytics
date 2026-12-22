@@ -14,9 +14,10 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tracking_engine::calibration::{
     CalibrationDevice, CalibrationPolicy, Correspondence, DecodedLandmark, FieldDetector,
     FootballFieldGeometry, Homography, ImageSize, PropagationInput, PropagationPolicy,
-    RansacConfig, VideoPointPixels, align_camera_projection_to_homography, calibrate_landmarks,
-    calibrate_with_fallback, camera_from_homography, RefinementSource, estimate_homography_ransac,
-    legacy_small_v2_manifest, legacy_w18_manifest, propagate_frame, smooth_projected_homographies,
+    RansacConfig, RefinementSource, VideoPointPixels, align_camera_projection_to_homography,
+    calibrate_landmarks, calibrate_with_fallback, camera_from_homography,
+    estimate_homography_ransac, propagate_frame, small_v2_manifest, smooth_projected_homographies,
+    w18_manifest,
 };
 use tracking_engine::player_tracking::RgbImage;
 use tracking_engine::player_tracking::camera::{CameraEstimator, FrameMotion};
@@ -292,7 +293,11 @@ fn open_detector(
 }
 
 /// Camara 3D de cada cuadro a partir de su homografia (alineada si ya tenia una).
-fn finish_cameras(frames: &mut [CalibrationFrame], geometry: &FootballFieldGeometry, video_size: ImageSize) {
+fn finish_cameras(
+    frames: &mut [CalibrationFrame],
+    geometry: &FootballFieldGeometry,
+    video_size: ImageSize,
+) {
     for frame in frames {
         let Some(homography) = frame.field_to_video_homography else {
             frame.camera = None;
@@ -370,7 +375,12 @@ fn repropagate_around(
     let video_size =
         ImageSize::new(file.video_width, file.video_height).map_err(|error| error.to_string())?;
     let policy = PropagationPolicy::default();
-    let all_motions: Vec<FrameMotion> = sidecar.motions.iter().copied().map(FrameMotion::from).collect();
+    let all_motions: Vec<FrameMotion> = sidecar
+        .motions
+        .iter()
+        .copied()
+        .map(FrameMotion::from)
+        .collect();
     let scene = sidecar.scene_ids[frame_index];
     let is_anchor = |frame: &CalibrationFrame| frame.state == CalibrationFrameState::Confirmed;
     let anchors: HashMap<usize, CalibrationFrame> = file
@@ -398,8 +408,9 @@ fn repropagate_around(
         }
     }
     // Solo las anclas quedan; lo demas del tramo se vuelve a calcular.
-    let mut slots: Vec<Option<CalibrationFrame>> =
-        (low..=high).map(|index| anchors.get(&index).cloned()).collect();
+    let mut slots: Vec<Option<CalibrationFrame>> = (low..=high)
+        .map(|index| anchors.get(&index).cloned())
+        .collect();
     let motions = &all_motions[low..=high];
     let timestamps = &sidecar.timestamps[low..=high];
     let scene_ids = &sidecar.scene_ids[low..=high];
@@ -442,8 +453,17 @@ fn repropagate_around(
             }
         }
     }
-    fill_backward(&mut slots, motions, timestamps, scene_ids, policy, sidecar.maximum_chain);
-    reconcile_anchor_transitions(&mut slots, motions, timestamps, scene_ids, &geometry, video_size, policy);
+    fill_backward(
+        &mut slots,
+        motions,
+        timestamps,
+        scene_ids,
+        policy,
+        sidecar.maximum_chain,
+    );
+    reconcile_anchor_transitions(
+        &mut slots, motions, timestamps, scene_ids, &geometry, video_size, policy,
+    );
     let mut rebuilt: Vec<CalibrationFrame> = slots
         .into_iter()
         .enumerate()
@@ -498,8 +518,16 @@ struct LazyRefinement {
 }
 
 impl LazyRefinement {
-    fn new(path: PathBuf, manifest: tracking_engine::calibration::CalibrationModelManifest) -> Self {
-        Self { path, manifest, detector: None, failed: None }
+    fn new(
+        path: PathBuf,
+        manifest: tracking_engine::calibration::CalibrationModelManifest,
+    ) -> Self {
+        Self {
+            path,
+            manifest,
+            detector: None,
+            failed: None,
+        }
     }
 
     fn device(&self) -> Option<CalibrationDevice> {
@@ -521,7 +549,9 @@ impl RefinementSource for LazyRefinement {
                     self.detector = Some(detector);
                 }
                 Err(error) => {
-                    log::warn!("calibracion de campo: sin W18, sigue solo el modelo chico: {error}");
+                    log::warn!(
+                        "calibracion de campo: sin W18, sigue solo el modelo chico: {error}"
+                    );
                     self.failed = Some(error.clone());
                     return Err(error);
                 }
@@ -592,7 +622,9 @@ fn read_cache(path: &Path, key: &CalibrationCacheKey) -> Option<FieldCalibration
         // Una linea cortada (corte de luz a mitad de un punto de control) o fuera de
         // orden termina la lectura: se reanuda desde el ultimo bloque completo.
         let Ok(line) = line else { break };
-        let Ok(chunk) = serde_json::from_str::<CacheChunk>(&line) else { break };
+        let Ok(chunk) = serde_json::from_str::<CacheChunk>(&line) else {
+            break;
+        };
         let complete = chunk.start == cache.frame_slots.len()
             && chunk.frame_slots.len() == chunk.motions.len()
             && chunk.motions.len() == chunk.timestamps.len()
@@ -640,14 +672,24 @@ fn persist_cache(
     let mut out = std::io::BufWriter::new(file);
     let line_error = |error: std::io::Error| error.to_string();
     if fresh {
-        serde_json::to_writer(&mut out, &CacheHeader { version: CACHE_VERSION, key: key.clone() })
-            .map_err(|error| error.to_string())?;
+        serde_json::to_writer(
+            &mut out,
+            &CacheHeader {
+                version: CACHE_VERSION,
+                key: key.clone(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
         out.write_all(b"\n").map_err(line_error)?;
     }
     let chunk = CacheChunk {
         start,
         frame_slots: frame_slots[start..].to_vec(),
-        motions: motions[start..].iter().copied().map(CachedMotion::from).collect(),
+        motions: motions[start..]
+            .iter()
+            .copied()
+            .map(CachedMotion::from)
+            .collect(),
         timestamps: timestamps[start..].to_vec(),
         scene_ids: scene_ids[start..].to_vec(),
     };
@@ -660,18 +702,25 @@ fn persist_cache(
 
 fn completed_file_matches(file: &FieldCalibrationFile, key: &CalibrationCacheKey) -> bool {
     file.version == FILE_VERSION
-        && file.video_path == key.video_path
-        && file.start_ms == key.start_ms
+        && same_frame_grid(file, key)
         && file.end_ms == key.end_ms
-        && file.fps == key.fps
-        && file.video_width == key.video_width
-        && file.video_height == key.video_height
-        && file.video_bytes == key.video_bytes
-        && file.video_modified_ms == key.video_modified_ms
-        && file.field_length_m == key.field_length_m
-        && file.field_width_m == key.field_width_m
         && file.proposal_model == key.proposal_model
         && file.refinement_model == key.refinement_model
+}
+
+/// El archivo anterior numera los cuadros igual que este pedido: mismo video,
+/// mismo inicio, mismos fps y misma cancha. Sólo entonces el cuadro `n` de uno
+/// es el cuadro `n` del otro (el archivo es uno por video y el tramo cambia).
+fn same_frame_grid(file: &FieldCalibrationFile, key: &CalibrationCacheKey) -> bool {
+    file.video_path == key.video_path
+        && file.video_bytes == key.video_bytes
+        && file.video_modified_ms == key.video_modified_ms
+        && file.video_width == key.video_width
+        && file.video_height == key.video_height
+        && file.start_ms == key.start_ms
+        && file.fps == key.fps
+        && file.field_length_m == key.field_length_m
+        && file.field_width_m == key.field_width_m
 }
 
 fn read_existing(path: &Path) -> Result<Option<FieldCalibrationFile>, String> {
@@ -743,6 +792,19 @@ fn refresh_counts(file: &mut FieldCalibrationFile) {
         .iter()
         .filter(|current| current.state == CalibrationFrameState::Propagated)
         .count();
+}
+
+fn fixed_anchors_for(
+    existing: Option<FieldCalibrationFile>,
+    key: &CalibrationCacheKey,
+) -> HashMap<u32, CalibrationFrame> {
+    existing
+        .filter(|file| same_frame_grid(file, key))
+        .into_iter()
+        .flat_map(|file| file.frames)
+        .filter(is_fixed_anchor)
+        .map(|frame| (frame.frame_index, frame))
+        .collect()
 }
 
 fn is_fixed_anchor(frame: &CalibrationFrame) -> bool {
@@ -961,8 +1023,8 @@ fn run<R: Runtime>(
     runtime_ready()?;
     let started = Instant::now();
     let video = PathBuf::from(&request.video_path);
-    let proposal_manifest = legacy_small_v2_manifest();
-    let refinement_manifest = legacy_w18_manifest();
+    let proposal_manifest = small_v2_manifest();
+    let refinement_manifest = w18_manifest();
     let fps = request
         .fps
         .filter(|fps| fps.is_finite() && *fps > 0.0 && *fps <= 60.0)
@@ -1043,13 +1105,9 @@ fn run<R: Runtime>(
         .map_err(|error| error.to_string())?;
     // Las anclas corregidas por el usuario y las mejoras W18 son decisiones
     // explícitas. Una nueva propagación las conserva; las detecciones
-    // automáticas normales sí se vuelven a calcular.
-    let mut fixed_anchors: HashMap<u32, CalibrationFrame> = existing
-        .into_iter()
-        .flat_map(|file| file.frames)
-        .filter(is_fixed_anchor)
-        .map(|frame| (frame.frame_index, frame))
-        .collect();
+    // automáticas normales sí se vuelven a calcular. Sólo valen si el archivo
+    // anterior es del mismo tramo: si no, el cuadro `n` es otro momento del video.
+    let mut fixed_anchors = fixed_anchors_for(existing, &key);
     let expected_frames = (duration_s * fps).round().max(1.0) as usize;
     let detection_interval = ((request
         .detection_interval_ms
@@ -1494,7 +1552,7 @@ pub fn field_calibration_improve_frame(
         return Err("una mejora automatica no puede reemplazar una ancla manual".into());
     }
     runtime_ready()?;
-    let manifest = legacy_w18_manifest();
+    let manifest = w18_manifest();
     let (mut detector, _) = open_detector(
         &model_path("TOBBY_FIELD_W18_MODEL", W18_MODEL_FILE)?,
         manifest.clone(),
@@ -1556,9 +1614,11 @@ mod tests {
     use super::{
         CalibrationCacheKey, FieldCalibrationFile, FieldCalibrationRequest,
         ManualCalibrationRequest, ManualLandmarkInput, Outcome, cache_path,
-        field_calibration_save_manual, fill_backward, is_fixed_anchor, lost_retry_gap, persist, persist_cache,
-        read_cache, reconcile_anchor_transitions, run, upsert_by_priority, validate_request,
+        field_calibration_save_manual, fill_backward, is_fixed_anchor, lost_retry_gap, persist,
+        persist_cache, read_cache, reconcile_anchor_transitions, run, upsert_by_priority,
+        validate_request,
     };
+    use super::{FILE_VERSION, fixed_anchors_for};
     use super::{FieldCalibrationJobs, FieldCalibrationStatus, emit};
     use shared_types::models::field_calibration::{
         CalibrationFrameState, CalibrationSource, FootballLandmark,
@@ -1687,18 +1747,104 @@ mod tests {
         persist_cache(&path, &key, &[None], &[motion], &[0], &[0], &mut written).unwrap();
         assert_eq!(read_cache(&path, &key).unwrap().motions.len(), 1);
         // El siguiente punto de control solo agrega los cuadros nuevos.
-        persist_cache(&path, &key, &[None, None, None], &[motion; 3], &[0, 40, 80], &[0, 0, 0], &mut written).unwrap();
+        persist_cache(
+            &path,
+            &key,
+            &[None, None, None],
+            &[motion; 3],
+            &[0, 40, 80],
+            &[0, 0, 0],
+            &mut written,
+        )
+        .unwrap();
         assert_eq!(written, 3);
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 3);
         let cache = read_cache(&path, &key).unwrap();
         assert_eq!(cache.timestamps, vec![0, 40, 80]);
         // Una linea cortada al final se ignora: se reanuda desde el bloque anterior.
-        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"start\":3,\"frameSl").unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"start\":3,\"frameSl")
+            .unwrap();
         assert_eq!(read_cache(&path, &key).unwrap().timestamps.len(), 3);
         let mut changed = key.clone();
         changed.video_bytes += 1;
         assert!(read_cache(&path, &changed).is_none());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fixed_anchors_only_survive_on_the_same_clip() {
+        let anchor = shared_types::models::field_calibration::CalibrationFrame {
+            frame_index: 103,
+            timestamp_ms: 8_240,
+            scene_id: 0,
+            state: CalibrationFrameState::Confirmed,
+            source: CalibrationSource::Improved,
+            observations: Vec::new(),
+            field_to_video_homography: Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+            camera: None,
+            quality: None,
+        };
+        let file = FieldCalibrationFile {
+            version: FILE_VERSION,
+            video_path: "video.mp4".into(),
+            start_ms: 536_000.0,
+            end_ms: 546_000.0,
+            fps: 12.5,
+            video_width: 1_920,
+            video_height: 1_080,
+            video_bytes: 123,
+            video_modified_ms: 456,
+            field_length_m: 105.0,
+            field_width_m: 68.0,
+            proposal_model: "small".into(),
+            refinement_model: "w18".into(),
+            device: "CPU".into(),
+            resumed_frames: 0,
+            seconds: 0.0,
+            confirmed_anchors: 1,
+            candidate_frames: 0,
+            propagated_frames: 0,
+            gaps: 0,
+            frames: vec![anchor],
+        };
+        let key = CalibrationCacheKey {
+            video_path: "video.mp4".into(),
+            video_bytes: 123,
+            video_modified_ms: 456,
+            start_ms: 536_000.0,
+            end_ms: 556_000.0,
+            fps: 12.5,
+            video_width: 1_920,
+            video_height: 1_080,
+            field_length_m: 105.0,
+            field_width_m: 68.0,
+            proposal_model: "otro".into(),
+            refinement_model: "w18".into(),
+        };
+        // Mismo inicio, fps y video (aunque cambie el final o el modelo): se conserva.
+        assert!(fixed_anchors_for(Some(file.clone()), &key).contains_key(&103));
+        // Otro tramo del mismo video: el cuadro 103 es otro momento.
+        let later = CalibrationCacheKey {
+            start_ms: 2_509_000.0,
+            ..key.clone()
+        };
+        assert!(fixed_anchors_for(Some(file.clone()), &later).is_empty());
+        // Otro video en la misma ruta de salida.
+        let other = CalibrationCacheKey {
+            video_path: "otro.mp4".into(),
+            ..key.clone()
+        };
+        assert!(fixed_anchors_for(Some(file.clone()), &other).is_empty());
+        // Otra cancha: la homografía está en metros de la anterior.
+        let smaller = CalibrationCacheKey {
+            field_length_m: 100.0,
+            ..key
+        };
+        assert!(fixed_anchors_for(Some(file), &smaller).is_empty());
     }
 
     #[test]
@@ -1824,7 +1970,11 @@ mod tests {
         // saltaba y el hueco se propagaba desde el ancla con un solo paso.
         let mut candidate = anchor_like(1, CalibrationFrameState::Candidate);
         candidate.field_to_video_homography = None;
-        let mut with_candidate = vec![None, Some(candidate), Some(anchor_like(2, CalibrationFrameState::Confirmed))];
+        let mut with_candidate = vec![
+            None,
+            Some(candidate),
+            Some(anchor_like(2, CalibrationFrameState::Confirmed)),
+        ];
         fill_backward(
             &mut with_candidate,
             &[motion; 3],
@@ -1833,8 +1983,14 @@ mod tests {
             PropagationPolicy::default(),
             4,
         );
-        assert!(with_candidate[0].is_none(), "no se propaga a traves de un candidato");
-        assert_eq!(with_candidate[1].as_ref().unwrap().state, CalibrationFrameState::Candidate);
+        assert!(
+            with_candidate[0].is_none(),
+            "no se propaga a traves de un candidato"
+        );
+        assert_eq!(
+            with_candidate[1].as_ref().unwrap().state,
+            CalibrationFrameState::Candidate
+        );
     }
 
     #[test]
@@ -1847,7 +2003,10 @@ mod tests {
         assert_eq!(lost_retry_gap(40, 2.0), 5);
     }
 
-    fn anchor_like(frame_index: u32, state: CalibrationFrameState) -> shared_types::models::field_calibration::CalibrationFrame {
+    fn anchor_like(
+        frame_index: u32,
+        state: CalibrationFrameState,
+    ) -> shared_types::models::field_calibration::CalibrationFrame {
         shared_types::models::field_calibration::CalibrationFrame {
             frame_index,
             timestamp_ms: frame_index * 40,
@@ -2001,7 +2160,13 @@ mod tests {
             } else {
                 CalibrationFrameState::Propagated
             };
-            let tx = if index == 6 { 5.0 } else if state == CalibrationFrameState::Confirmed { 0.0 } else { 99.0 };
+            let tx = if index == 6 {
+                5.0
+            } else if state == CalibrationFrameState::Confirmed {
+                0.0
+            } else {
+                99.0
+            };
             frames.push(frame(index, tx, state, scene));
         }
         let mut file = FieldCalibrationFile {
@@ -2039,7 +2204,9 @@ mod tests {
             maximum_chain: 25,
             motions: vec![motion; 21],
             timestamps: (0..=20).map(|index| index * 40).collect(),
-            scene_ids: (0..=20).map(|index| if index <= 14 { 0 } else { 1 }).collect(),
+            scene_ids: (0..=20)
+                .map(|index| if index <= 14 { 0 } else { 1 })
+                .collect(),
         };
         let (low, high) = super::repropagate_around(&mut file, &sidecar, 6).unwrap();
         assert_eq!((low, high), (0, 12));
@@ -2060,7 +2227,11 @@ mod tests {
         assert_eq!(tx(13), 99.0);
         assert_eq!(tx(20), 99.0);
         assert_eq!(file.frames.len(), 21);
-        assert!(file.frames.windows(2).all(|pair| pair[0].frame_index < pair[1].frame_index));
+        assert!(
+            file.frames
+                .windows(2)
+                .all(|pair| pair[0].frame_index < pair[1].frame_index)
+        );
         // Sin el ancla corregida no hay tramo que rehacer.
         assert!(super::repropagate_around(&mut file, &sidecar, 3).is_err());
     }
@@ -2130,8 +2301,17 @@ mod tests {
             file.confirmed_anchors, file.propagated_frames, file.gaps, file.seconds
         );
         assert!(file.confirmed_anchors > 0);
+        let rejected = file
+            .frames
+            .iter()
+            .filter(|frame| frame.state == CalibrationFrameState::Rejected)
+            .count();
         assert_eq!(
-            file.confirmed_anchors + file.candidate_frames + file.propagated_frames + file.gaps,
+            file.confirmed_anchors
+                + file.candidate_frames
+                + file.propagated_frames
+                + file.gaps
+                + rejected,
             (duration / 1_000.0 * file.fps).round() as usize
         );
     }

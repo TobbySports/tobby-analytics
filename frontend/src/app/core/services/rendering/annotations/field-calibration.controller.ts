@@ -2,7 +2,7 @@ import { computed, signal } from '@angular/core';
 import type {
   FieldCalibrationFrame, FootballLandmark, LandmarkObservation, ManualLandmarkInput,
 } from '../binary-data/local-field-calibration.model';
-import { FootballLandmarks } from '../binary-data/local-field-calibration.model';
+import { oppositeFootballLandmark } from '../binary-data/local-field-calibration.model';
 
 /** Estado de la herramienta manual. Las coordenadas siempre están en píxeles
  * del video original; el lienzo debe convertirlas antes de llamar setPoint. */
@@ -52,19 +52,16 @@ export class FieldCalibrationController {
   }
 
   /** Invierte izquierda/derecha y arriba/abajo conservando la posición de
-   * cada observación en la imagen. El contrato 01..32 es simétrico. */
+   * cada observación en la imagen. */
   rotate180(): void {
     const rotated = new Map<FootballLandmark, ManualLandmarkInput>();
     for (const point of this._points().values()) {
-      const index = FootballLandmarks.findIndex((item) => item.id === point.landmark);
-      if (index < 0) continue;
-      const landmark = FootballLandmarks[FootballLandmarks.length - 1 - index].id;
+      const landmark = oppositeFootballLandmark(point.landmark);
       rotated.set(landmark, { ...point, landmark });
     }
     const selected = this._selected();
-    const selectedIndex = selected ? FootballLandmarks.findIndex((item) => item.id === selected) : -1;
     this._points.set(rotated);
-    if (selectedIndex >= 0) this._selected.set(FootballLandmarks[FootballLandmarks.length - 1 - selectedIndex].id);
+    if (selected) this._selected.set(oppositeFootballLandmark(selected));
   }
 
   manualPoints(): ManualLandmarkInput[] {

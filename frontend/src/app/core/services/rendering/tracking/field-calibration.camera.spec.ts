@@ -19,6 +19,25 @@ describe('fieldCalibrationCamera', () => {
     expect(actual.y).toBeCloseTo(world.y, 10);
   });
 
+  it('pone la altura positiva por encima del césped, venga como venga la calibración', () => {
+    // Proyección guardada por Tobby en un partido real: su Z apunta bajo el suelo.
+    const projection = [9.874380578, -8.568232075, 1.381748341, 448.6149346, 0.07999800471, 0.1950447539, 12.35256885, 217.4768411, -0.002395111001, -0.007744164935, 0.002187368948, 1.0];
+    const video = { width: 1280, height: 720 };
+    const canvas = new THREE.OrthographicCamera(0, 16 / 9, 0, 1, 0, 10);
+    canvas.position.z = 1;
+    canvas.updateMatrixWorld(true);
+    const rect = { x: 0, y: 0, width: 16 / 9, height: 1 };
+    const flipped = projection.map((value, index) => (index % 4 === 2 ? -value : value));
+    for (const matrix of [projection, flipped]) {
+      const camera = fieldCalibrationCamera(matrix, video, 105, rect, canvas)!;
+      const feet = new THREE.Vector3(0.5, 0.32, 0).project(camera);
+      const head = new THREE.Vector3(0.5, 0.32, 1.8 / 105).project(camera);
+      // En pantalla (NDC), arriba es Y mayor.
+      expect(head.y).toBeGreaterThan(feet.y);
+      expect(Math.abs(head.x - feet.x)).toBeLessThan(Math.abs(head.y - feet.y));
+    }
+  });
+
   it('rejects incomplete and non-finite matrices', () => {
     const canvas = new THREE.OrthographicCamera(0, 1, 0, 1, 0, 10);
     const input = { width: 100, height: 100 };

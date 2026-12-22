@@ -1,3 +1,13 @@
 /* Base de toda la app (también de las capas fuera de <main>: notificaciones, menús, ventanas y barra de estado). */
 body { margin: 0; color: #1d2933; font-family: Inter, system-ui, sans-serif; }
 button, input, select, textarea { font: inherit; }
+/* Estados reales de las franjas de procesamiento de la línea de tiempo. */
+.strip-segment.confirmed { background: var(--strip-color); opacity: 1; }
+.strip-segment.propagated { background: var(--strip-color); opacity: .55; }
+.strip-segment.candidate { background: #f5b942; opacity: .9; }
+.strip-segment.gap { background: repeating-linear-gradient(135deg, #a7afbd 0 2px, transparent 2px 4px); opacity: .65; }
+.strip-marker { position: absolute; width: 2px; height: 8px; z-index: 3; pointer-events: none; background: #fff; transform: translateX(-1px); }
+.strip-marker.anchor { background: #fff; }
+.strip-marker.improved { background: #39d6ff; }
+.strip-marker.manual { width: 3px; background: #55ff73; }
+.strip-marker.cut { width: 1px; background: #ff4545; }

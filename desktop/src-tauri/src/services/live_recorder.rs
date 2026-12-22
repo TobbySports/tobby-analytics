@@ -419,7 +419,13 @@ const HLS_DIR_PREFIX: &str = ".tobby-hls-";
 
 /// Carpeta temporal donde se anotan las carpetas HLS en uso (y donde iban las de antes).
 fn hls_root() -> PathBuf {
-    std::env::temp_dir().join("tobby-live-hls")
+    // Las pruebas llevan su propio registro y candado: con Tobby abierto, ni dependen de él ni
+    // tocan las carpetas que está usando.
+    std::env::temp_dir().join(if cfg!(test) {
+        "tobby-live-hls-pruebas"
+    } else {
+        "tobby-live-hls"
+    })
 }
 
 fn hls_registry() -> PathBuf {

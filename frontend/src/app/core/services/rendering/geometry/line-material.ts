@@ -116,7 +116,10 @@ const fragmentShader = /* glsl */ `
       float m = (mod(time * 0.75, 3.0) - 1.5) / 0.5;
       float band = sweepBand(vUv.x / 0.5 - m, 3.0, 3.0);
       rgb = mix(rgb, vec3(1.0), band * 0.35);
-      alpha *= smoothstep(fadeStart, fadeStart + edgeOpacity, vUv.x);
+      // El fundido ocupa esa parte de lo que queda visible: así el otro extremo llega
+      // siempre a verse entero, aunque el jugador esté casi al final del recorrido.
+      float fade = max(edgeOpacity * (1.0 - fadeStart), 0.0001);
+      alpha *= smoothstep(fadeStart, fadeStart + fade, vUv.x);
     } else if (style == 3) {
       // Sombra: negra y tenue, con los mismos extremos que la linea.
       rgb = vec3(0.0);

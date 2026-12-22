@@ -33,7 +33,50 @@ impl Homography {
         }
         Ok(projected)
     }
+
+    /// Horizonte de la cancha en la imagen: la recta `a·x + b·y + c = 0` donde
+    /// caen los puntos del infinito del plano (`H^-T · [0, 0, 1]`).
+    pub fn horizon(self) -> [f64; 3] {
+        let h = self.field_to_video;
+        // La tercera fila de H^-1 es proporcional a columna 1 × columna 2.
+        let (c1, c2) = ([h[0], h[3], h[6]], [h[1], h[4], h[7]]);
+        [
+            c1[1] * c2[2] - c1[2] * c2[1],
+            c1[2] * c2[0] - c1[0] * c2[2],
+            c1[0] * c2[1] - c1[1] * c2[0],
+        ]
+    }
+
+    /// Una cámara de fútbol real ve el césped debajo del horizonte y no se
+    /// gira de lado. Con puntos casi alineados (planos cerrados) el ajuste
+    /// puede dar una cancha que cruza el horizonte dentro de la imagen y se
+    /// dibuja doblada: eso se rechaza. Un horizonte muy lejos de la imagen
+    /// (vista cenital de dron) no se exige.
+    pub fn horizon_is_plausible(self, video: ImageSize, detected: &[VideoPointPixels]) -> bool {
+        let [a, b, c] = self.horizon();
+        if ![a, b, c].iter().all(|value| value.is_finite()) {
+            return false;
+        }
+        let (width, height) = (f64::from(video.width), f64::from(video.height));
+        let norm = a.hypot(b);
+        let distance = (a * width * 0.5 + b * height * 0.5 + c).abs();
+        if norm == 0.0 || distance > norm * FAR_HORIZON_IMAGES * width.hypot(height) {
+            return true;
+        }
+        if a.abs() > MAXIMUM_HORIZON_TILT_DEG.to_radians().tan() * b.abs() {
+            return false;
+        }
+        // Con la Y hacia abajo, el horizonte debe quedar por encima de cada punto.
+        detected
+            .iter()
+            .all(|point| -(a * point.x + c) / b < point.y)
+    }
 }
+
+/// Inclinación máxima del horizonte de la cancha (las anclas reales quedan en ±2°).
+const MAXIMUM_HORIZON_TILT_DEG: f64 = 10.0;
+/// Más lejos que esto (en diagonales de imagen), el horizonte no cuenta.
+const FAR_HORIZON_IMAGES: f64 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RansacConfig {
@@ -76,6 +119,19 @@ pub fn estimate_homography_ransac(
     points: &[Correspondence],
     video: ImageSize,
     config: RansacConfig,
+) -> Result<HomographyEstimate, HomographyError> {
+    estimate_homography_ransac_where(points, video, config, |_, _| true)
+}
+
+/// Como [`estimate_homography_ransac`], pero solo compiten las soluciones que
+/// `accept` da por posibles (recibe la homografía y los índices de sus inliers).
+/// Con puntos falsos, una cancha imposible puede reunir más coincidencias que la
+/// buena: si se comprueba al final, se pierde el cuadro entero.
+pub fn estimate_homography_ransac_where(
+    points: &[Correspondence],
+    video: ImageSize,
+    config: RansacConfig,
+    accept: impl Fn(Homography, &[usize]) -> bool,
 ) -> Result<HomographyEstimate, HomographyError> {
     if points.len() < 4 || config.minimum_inliers < 4 || config.minimum_inliers > points.len() {
         return Err(HomographyError::InsufficientPoints);
@@ -122,9 +178,9 @@ pub fn estimate_homography_ransac(
             continue;
         }
         let median = percentile(&errors, 0.5);
-        if indices.len() > best_indices.len()
-            || (indices.len() == best_indices.len() && median < best_median)
-        {
+        let improves = indices.len() > best_indices.len()
+            || (indices.len() == best_indices.len() && median < best_median);
+        if improves && accept(candidate, &indices) {
             best_indices = indices;
             best_median = median;
             if best_indices.len() == points.len() {
@@ -376,7 +432,7 @@ fn multiply_3x3(left: [f64; 9], right: [f64; 9]) -> [f64; 9] {
     result
 }
 
-fn local_orientation_is_preserved(model: Homography, points: &[Correspondence]) -> bool {
+pub(super) fn local_orientation_is_preserved(model: Homography, points: &[Correspondence]) -> bool {
     let x = points.iter().map(|p| p.field_m.x).sum::<f64>() / points.len() as f64;
     let y = points.iter().map(|p| p.field_m.y).sum::<f64>() / points.len() as f64;
     let p = FieldPointMeters { x, y };
@@ -468,6 +524,97 @@ impl std::error::Error for HomographyError {}
 mod tests {
     use super::{Correspondence, Homography, RansacConfig, adaptive_iterations, estimate_homography_ransac};
     use crate::calibration::{FieldPointMeters, ImageSize, VideoPointPixels};
+
+    fn pixels(points: &[[f64; 2]]) -> Vec<VideoPointPixels> {
+        points
+            .iter()
+            .map(|&[x, y]| VideoPointPixels { x, y })
+            .collect()
+    }
+
+    // Homografías y puntos detectados reales (prueba de clips del 2026-12-11).
+    #[test]
+    fn el_horizonte_rechaza_canchas_dobladas_de_planos_cerrados() {
+        let full_hd = ImageSize {
+            width: 1920,
+            height: 1080,
+        };
+        // Manchester City–Chelsea, plano cerrado: horizonte inclinado 16°.
+        let tilted = Homography {
+            field_to_video: [
+                -54.845_910,
+                20.851_500,
+                2634.999_882,
+                -3.229_888,
+                -1.207_980,
+                120.242_623,
+                -0.027_647_856,
+                0.015_790_688,
+                1.0,
+            ],
+        };
+        assert!(!tilted.horizon_is_plausible(
+            full_hd,
+            &pixels(&[[540.9, 108.5], [224.3, 717.4], [1841.5, 391.8]])
+        ));
+        // Mismo plano, cuadro siguiente: poco inclinado, pero el horizonte pasa por debajo de un punto detectado.
+        let below = Homography {
+            field_to_video: [
+                51.912_782,
+                -103.065_724,
+                352.567_274,
+                1.137_981,
+                -7.919_582,
+                382.327_203,
+                0.024_391_572,
+                -0.066_172_204,
+                1.0,
+            ],
+        };
+        assert!(!below.horizon_is_plausible(
+            full_hd,
+            &pixels(&[
+                [192.0, 721.6],
+                [522.3, 119.7],
+                [1276.6, 104.0],
+                [1843.0, 404.5]
+            ])
+        ));
+        // PSG–Barcelona táctica: ancla buena.
+        let tactical = Homography {
+            field_to_video: [
+                14.556_587,
+                -7.873_069,
+                152.083_962,
+                0.338_368,
+                1.501_047,
+                135.986_180,
+                -0.001_345_481,
+                -0.008_063_265,
+                1.0,
+            ],
+        };
+        let tactical_points = pixels(&[
+            [151.5, 136.1],
+            [45.7, 175.2],
+            [770.0, 302.9],
+            [985.1, 166.1],
+            [997.9, 673.5],
+            [1222.6, 323.1],
+        ]);
+        assert!(tactical.horizon_is_plausible(
+            ImageSize {
+                width: 1280,
+                height: 720
+            },
+            &tactical_points
+        ));
+        // Vista cenital (dron): el horizonte queda en el infinito y no se exige.
+        let top_down = Homography {
+            field_to_video: [10.0, 0.0, 100.0, 0.0, 10.0, 50.0, 0.0, 0.0, 1.0],
+        };
+        assert!(top_down.horizon_is_plausible(full_hd, &pixels(&[[100.0, 50.0], [1150.0, 730.0]])));
+    }
 
     #[test]
     fn ransac_corta_segun_la_fraccion_de_inliers() {

@@ -174,14 +174,20 @@ export class EffectController<TOptions extends AnnotationBaseRendererOptions, TR
   }
 }
 
-/** Estelas: lo de cualquier linea y, si cambia el intervalo, se vuelve a pedir el recorrido. */
+/** Estelas: lo de cualquier linea y, si cambia su fuente, se vuelve a pedir el recorrido. */
 export class TrailController extends RendererController<TrailOptions, TrailRenderer> {
   override updateRenderer(rendererId: string, previous: TrailOptions, next: TrailOptions): TrailRenderer | null {
     const renderer = super.updateRenderer(rendererId, previous, next);
     if (!renderer) {
       return null;
     }
-    if (next.startTime !== previous.startTime || next.endTime !== previous.endTime || next.showFuture !== previous.showFuture) {
+    if (
+      next.startTime !== previous.startTime ||
+      next.endTime !== previous.endTime ||
+      next.showFuture !== previous.showFuture ||
+      !isEqual(next.trackIds, previous.trackIds) ||
+      !isEqual(next.isTracking, previous.isTracking)
+    ) {
       renderer.reloadSamples();
     }
     if (LineMaterialKeys.some((key) => !isEqual(next[key], previous[key]))) {

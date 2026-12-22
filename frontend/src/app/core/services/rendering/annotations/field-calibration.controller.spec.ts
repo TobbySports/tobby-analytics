@@ -33,5 +33,16 @@ describe('FieldCalibrationController', () => {
     expect(controller.selected()).toBe('bottom-right-corner');
     expect(controller.manualPoints()).toEqual([{ landmark: 'bottom-right-corner', x: 12, y: 34 }]);
   });
+
+  it('rotates the appended v2 extension landmarks without renumbering legacy points', () => {
+    const controller = new FieldCalibrationController();
+    controller.setPoint('left-penalty-area-top-extension', 20, 30);
+    controller.setPoint('center-circle-left-top-extension', 40, 50);
+    controller.rotate180();
+    expect(controller.manualPoints()).toEqual([
+      { landmark: 'right-penalty-area-bottom-extension', x: 20, y: 30 },
+      { landmark: 'center-circle-right-bottom-extension', x: 40, y: 50 },
+    ]);
+  });
 });
 

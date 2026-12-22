@@ -184,6 +184,46 @@ impl FootballFieldGeometry {
                 penalty_bottom,
             ),
             p(FootballLandmark::BottomRightCorner, length_m, width_m),
+            p(
+                FootballLandmark::LeftPenaltyAreaTopExtension,
+                PENALTY_AREA_DEPTH_M,
+                0.0,
+            ),
+            p(
+                FootballLandmark::CenterCircleLeftTopExtension,
+                half_length - CENTER_CIRCLE_RADIUS_M,
+                0.0,
+            ),
+            p(
+                FootballLandmark::CenterCircleRightTopExtension,
+                half_length + CENTER_CIRCLE_RADIUS_M,
+                0.0,
+            ),
+            p(
+                FootballLandmark::RightPenaltyAreaTopExtension,
+                length_m - PENALTY_AREA_DEPTH_M,
+                0.0,
+            ),
+            p(
+                FootballLandmark::LeftPenaltyAreaBottomExtension,
+                PENALTY_AREA_DEPTH_M,
+                width_m,
+            ),
+            p(
+                FootballLandmark::CenterCircleLeftBottomExtension,
+                half_length - CENTER_CIRCLE_RADIUS_M,
+                width_m,
+            ),
+            p(
+                FootballLandmark::CenterCircleRightBottomExtension,
+                half_length + CENTER_CIRCLE_RADIUS_M,
+                width_m,
+            ),
+            p(
+                FootballLandmark::RightPenaltyAreaBottomExtension,
+                length_m - PENALTY_AREA_DEPTH_M,
+                width_m,
+            ),
         ];
         debug_assert!(
             points
@@ -231,9 +271,9 @@ mod tests {
     }
 
     #[test]
-    fn geometry_matches_all_32_coco_landmarks_in_order() {
+    fn geometry_preserves_legacy_32_and_adds_the_tobby_v2_points() {
         let field = FootballFieldGeometry::new(105.0, 68.0).unwrap();
-        assert_eq!(field.points().len(), 32);
+        assert_eq!(field.points().len(), 40);
         for (index, point) in field.points().iter().enumerate() {
             assert_eq!(point.landmark.index(), index);
             assert!((0.0..=105.0).contains(&point.position.x));
@@ -241,6 +281,34 @@ mod tests {
         }
         assert_eq!(field.point(FootballLandmark::LeftPenaltySpot).x, 11.0);
         assert_eq!(field.point(FootballLandmark::RightPenaltySpot).x, 94.0);
+        close(
+            field.point(FootballLandmark::LeftPenaltyAreaTopExtension).x,
+            16.5,
+        );
+        close(
+            field
+                .point(FootballLandmark::CenterCircleLeftTopExtension)
+                .x,
+            43.35,
+        );
+        close(
+            field
+                .point(FootballLandmark::CenterCircleRightBottomExtension)
+                .x,
+            61.65,
+        );
+        close(
+            field
+                .point(FootballLandmark::RightPenaltyAreaBottomExtension)
+                .x,
+            88.5,
+        );
+        close(
+            field
+                .point(FootballLandmark::RightPenaltyAreaBottomExtension)
+                .y,
+            68.0,
+        );
     }
 
     #[test]

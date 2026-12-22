@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scaleSizesToField } from './visualization.service';
+import { playerFieldFactor, scaleSizesToField } from './visualization.service';
 
 // Como la referencia (updatePayloadByFactor): al insertar una visualización 3D sus tamaños
 // pasan de unidades del lienzo a unidades de cancha con el factor 2D→3D del centro del video.
@@ -27,6 +27,11 @@ describe('tamaños de visualizaciones 3D', () => {
     const line = { widthMultiplier: { value: 0.6 } };
     scaleSizesToField('line', line, 0.5);
     expect(line.widthMultiplier.value).toBeCloseTo(0.3);
+  });
+
+  it('las marcas del suelo salen a la medida del jugador', () => {
+    // Un preset tan ancho como alto es el jugador mide 1,8 m en cualquier cancha.
+    for (const length of [105, 100]) expect(0.07 * playerFieldFactor(length) * length).toBeCloseTo(1.8);
   });
 
   it('también escala el tamaño de los destellos de las transiciones', () => {

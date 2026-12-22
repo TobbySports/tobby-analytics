@@ -125,7 +125,7 @@ impl CalibrationModelManifest {
     }
 }
 
-fn verified_32_channels() -> Vec<ChannelLandmark> {
+fn verified_40_channels() -> Vec<ChannelLandmark> {
     FootballLandmark::ALL
         .into_iter()
         .enumerate()
@@ -136,29 +136,28 @@ fn verified_32_channels() -> Vec<ChannelLandmark> {
         .collect()
 }
 
-/// Peso rapido actual. Se conserva como v1 de 32 canales mientras se entrena
-/// la cabeza definitiva de 40 canales.
-pub fn legacy_small_v2_manifest() -> CalibrationModelManifest {
-    legacy_manifest(
+/// Peso rapido de 40 canales usado para la propuesta automatica inicial.
+pub fn small_v2_manifest() -> CalibrationModelManifest {
+    current_manifest(
         "tobby-field-small-v2-384",
         ModelRole::Proposal,
         384,
-        "3b0d1953e2c8fbe0160c4e22b459cdf8ec22c669971c0da2a7c038d47fc57d94",
+        "078acf6fc4ab24417c8f4fcf105929f638651f47a8837ef83b950ed2b498d790",
     )
 }
 
 /// Peso de refinamiento actual, usado solo en cuadros dudosos o cuando el
 /// usuario solicita «mejorar este cuadro».
-pub fn legacy_w18_manifest() -> CalibrationModelManifest {
-    legacy_manifest(
+pub fn w18_manifest() -> CalibrationModelManifest {
+    current_manifest(
         "tobby-field-w18-512",
         ModelRole::Refinement,
         512,
-        "5274d6b3c0b2a94b6eba3b626b582e5d042e08d965a8f12698bb5c27013ec7d7",
+        "9b62ffb3bea86e7fc8e674927a7d882456424587f1188d03b7937e8d305606b9",
     )
 }
 
-fn legacy_manifest(
+fn current_manifest(
     model_id: &str,
     role: ModelRole,
     input_size: u32,
@@ -167,12 +166,14 @@ fn legacy_manifest(
     CalibrationModelManifest {
         format_version: 1,
         model_id: model_id.to_owned(),
-        model_version: "1.0.0-legacy32".to_owned(),
+        // Subir el último número al cambiar las reglas geométricas: así los clips ya
+        // calibrados se recalculan aunque los pesos sean los mismos.
+        model_version: "2.1.1-refuerzo-v2-40".to_owned(),
         role,
         input_width: input_size,
         input_height: input_size,
         heatmap_stride: 4,
-        output_channels: 32,
+        output_channels: 40,
         color_order: ColorOrder::Rgb,
         resize_mode: ResizeMode::Stretch,
         padding_rgb: [0, 0, 0],
@@ -181,9 +182,11 @@ fn legacy_manifest(
             std: [0.229, 0.224, 0.225],
         },
         minimum_confidence: 0.3,
-        channels: verified_32_channels(),
+        channels: verified_40_channels(),
         sha256: sha256.to_owned(),
-        training_data: "football-field-detection v18, CC BY 4.0".to_owned(),
+        training_data:
+            "football-field-detection v18, CC BY 4.0; Tobby propios; refuerzo manual 33-40 v2"
+                .to_owned(),
         license: "Tobby weights; dataset attribution required".to_owned(),
     }
 }
@@ -213,8 +216,8 @@ impl std::error::Error for ManifestError {}
 #[cfg(test)]
 mod tests {
     use super::{
-        CalibrationModelManifest, ChannelLandmark, ColorOrder, ManifestError, ModelRole,
-        ResizeMode, TensorNormalization, legacy_small_v2_manifest, legacy_w18_manifest,
+        small_v2_manifest, w18_manifest, CalibrationModelManifest, ChannelLandmark, ColorOrder,
+        ManifestError, ModelRole, ResizeMode, TensorNormalization,
     };
     use shared_types::models::field_calibration::FootballLandmark;
 
@@ -254,7 +257,8 @@ mod tests {
     #[test]
     fn own_model_covers_the_32_verified_landmarks() {
         let model = manifest(32);
-        assert_eq!(FootballLandmark::COUNT, 32);
+        assert_eq!(FootballLandmark::LEGACY_COUNT, 32);
+        assert_eq!(FootballLandmark::COUNT, 40);
         assert_eq!(model.channels.len(), 32);
         assert!(model.validate().is_ok());
     }
@@ -263,7 +267,7 @@ mod tests {
     fn future_40_channel_head_can_be_loaded_while_new_mappings_are_versioned() {
         let model = manifest(40);
         assert_eq!(model.output_channels, 40);
-        assert_eq!(model.channels.len(), 32);
+        assert_eq!(model.channels.len(), 40);
         assert!(model.validate().is_ok());
     }
 
@@ -287,11 +291,15 @@ mod tests {
     }
 
     #[test]
-    fn official_legacy_manifests_are_valid_and_have_distinct_roles() {
-        let small = legacy_small_v2_manifest();
-        let w18 = legacy_w18_manifest();
+    fn official_40_channel_manifests_are_valid_and_have_distinct_roles() {
+        let small = small_v2_manifest();
+        let w18 = w18_manifest();
         assert!(small.validate().is_ok());
         assert!(w18.validate().is_ok());
+        assert_eq!(small.output_channels, 40);
+        assert_eq!(w18.output_channels, 40);
+        assert_eq!(small.channels.len(), 40);
+        assert_eq!(w18.channels.len(), 40);
         assert_eq!(small.role, ModelRole::Proposal);
         assert_eq!(w18.role, ModelRole::Refinement);
         assert_ne!(small.sha256, w18.sha256);

@@ -4,8 +4,8 @@ export type CalibrationSource = 'empty' | 'propagated' | 'automatic' | 'improved
 export type CalibrationFrameState = 'empty' | 'candidate' | 'confirmed' | 'propagated' | 'rejected';
 export type FieldCalibrationJobStatus = 'running' | 'finished' | 'canceled' | 'error';
 
-/** Los 32 nombres son el contrato de los pesos legacy. Los futuros pesos de
- * 40 puntos ampliarán esta unión sin cambiar los nombres existentes. */
+/** Contrato `tobby-football-landmarks-v2-40`. Los primeros 32 nombres siguen
+ * siendo exactamente los canales de los pesos legacy. */
 export type FootballLandmark =
   | 'top-left-corner' | 'left-penalty-area-goal-line-top'
   | 'left-goal-area-goal-line-top' | 'left-goal-area-goal-line-bottom'
@@ -22,7 +22,11 @@ export type FootballLandmark =
   | 'right-goal-area-front-bottom' | 'top-right-corner'
   | 'right-penalty-area-goal-line-top' | 'right-goal-area-goal-line-top'
   | 'right-goal-area-goal-line-bottom' | 'right-penalty-area-goal-line-bottom'
-  | 'bottom-right-corner';
+  | 'bottom-right-corner'
+  | 'left-penalty-area-top-extension' | 'center-circle-left-top-extension'
+  | 'center-circle-right-top-extension' | 'right-penalty-area-top-extension'
+  | 'left-penalty-area-bottom-extension' | 'center-circle-left-bottom-extension'
+  | 'center-circle-right-bottom-extension' | 'right-penalty-area-bottom-extension';
 
 export const FootballLandmarks: readonly { id: FootballLandmark; label: string }[] = [
   ['top-left-corner', 'Esquina superior izquierda'],
@@ -57,6 +61,14 @@ export const FootballLandmarks: readonly { id: FootballLandmark; label: string }
   ['right-goal-area-goal-line-bottom', 'Área chica derecha, fondo inferior'],
   ['right-penalty-area-goal-line-bottom', 'Área derecha, fondo inferior'],
   ['bottom-right-corner', 'Esquina inferior derecha'],
+  ['left-penalty-area-top-extension', 'Prolongación área izquierda, banda superior'],
+  ['center-circle-left-top-extension', 'Prolongación círculo izquierdo, banda superior'],
+  ['center-circle-right-top-extension', 'Prolongación círculo derecho, banda superior'],
+  ['right-penalty-area-top-extension', 'Prolongación área derecha, banda superior'],
+  ['left-penalty-area-bottom-extension', 'Prolongación área izquierda, banda inferior'],
+  ['center-circle-left-bottom-extension', 'Prolongación círculo izquierdo, banda inferior'],
+  ['center-circle-right-bottom-extension', 'Prolongación círculo derecho, banda inferior'],
+  ['right-penalty-area-bottom-extension', 'Prolongación área derecha, banda inferior'],
 ].map(([id, label]) => ({ id: id as FootballLandmark, label }));
 
 export interface FootballLandmarkPlanPoint { id: FootballLandmark; x: number; y: number }
@@ -77,8 +89,26 @@ export function footballLandmarkPlan(length = 105, width = 68): readonly Footbal
     [length - 16.5, center + arc], [length - 16.5, penaltyBottom], [length - 11, center],
     [length - 5.5, goalTop], [length - 5.5, goalBottom], [length, 0], [length, penaltyTop],
     [length, goalTop], [length, goalBottom], [length, penaltyBottom], [length, width],
+    [16.5, 0], [length / 2 - 9.15, 0], [length / 2 + 9.15, 0], [length - 16.5, 0],
+    [16.5, width], [length / 2 - 9.15, width], [length / 2 + 9.15, width],
+    [length - 16.5, width],
   ];
   return FootballLandmarks.map((landmark, index) => ({ id: landmark.id, x: coordinates[index][0], y: coordinates[index][1] }));
+}
+
+/** Identidad que ocupa el punto opuesto tras girar la cancha 180°. No usa el
+ * índice: el contrato v2 mantiene 1..32 estables y agrega 33..40 al final. */
+export function oppositeFootballLandmark(id: FootballLandmark, length = 105, width = 68): FootballLandmark {
+  const plan = footballLandmarkPlan(length, width);
+  const point = plan.find((candidate) => candidate.id === id);
+  if (!point) return id;
+  let opposite = point;
+  let best = Number.POSITIVE_INFINITY;
+  for (const candidate of plan) {
+    const distance = (candidate.x - (length - point.x)) ** 2 + (candidate.y - (width - point.y)) ** 2;
+    if (distance < best) { best = distance; opposite = candidate; }
+  }
+  return opposite.id;
 }
 export interface LandmarkObservation {
   landmark: FootballLandmark;

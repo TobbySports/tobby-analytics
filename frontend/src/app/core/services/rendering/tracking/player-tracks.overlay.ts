@@ -91,7 +91,7 @@ export class PlayerTracksOverlay {
       this._parent = mesh.parent;
     }
     mesh.updateMatrix();
-    const boxes = this._source.boxesAt(mediaId, element.currentTime).slice(0, MaxBoxes);
+    const boxes = this._source.boxesAt(mediaId, video?.displayedSeconds ?? element.currentTime).slice(0, MaxBoxes);
     this._last = boxes;
     const selected = this._source.selectedTrack?.() ?? null;
     const anchored = this._source.anchoredTracks?.() ?? null;

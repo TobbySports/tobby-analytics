@@ -1,14 +1,24 @@
 use std::fmt;
 
 use shared_types::models::field_calibration::{
-    CalibrationFrame, CalibrationFrameState, LandmarkObservation,
+    CalibrationFrame, CalibrationFrameState, CalibrationSource, LandmarkObservation,
 };
 
 use super::{
     CalibrationDecision, CalibrationModelManifest, CalibrationPolicy, Correspondence, DecodeError,
-    FootballFieldGeometry, HeatmapTensor, HomographyError, ImageSize, RansacConfig,
-    camera_from_homography, decode_heatmaps, estimate_homography_ransac,
+    FootballFieldGeometry, HeatmapTensor, Homography, HomographyError, ImageSize, RansacConfig,
+    camera_from_homography, decode_heatmaps, estimate_homography_ransac, estimate_homography_ransac_where,
+    camera_calibration::camera_mismatch, homography::local_orientation_is_preserved,
 };
+
+/// Con 4 o 5 puntos casi cualquier cancha "coincide": si además no la puede ver
+/// una cámara real, no se propone.
+const MAXIMUM_PREVIEW_MISMATCH: f64 = 0.4;
+/// Siete puntos que coinciden y forman una cámara muy realista valen aunque el
+/// modelo haya visto varios puntos falsos (canchas de otra medida, gradas).
+const STRONG_INLIERS: u32 = 7;
+const STRONG_CAMERA_MISMATCH: f64 = 0.15;
+const STRONG_INLIER_RATIO: f64 = 0.55;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalibrationAttempt {
@@ -67,8 +77,40 @@ pub fn calibrate_landmarks(
             confidence: f64::from(point.confidence),
         })
         .collect();
-    let estimate = estimate_homography_ransac(&correspondences, video, ransac)
+    let horizon_ok = |homography: Homography, inliers: &[usize]| {
+        let detected: Vec<_> = inliers
+            .iter()
+            .map(|&index| correspondences[index].video_px)
+            .collect();
+        homography.horizon_is_plausible(video, &detected)
+    };
+    let possible = |homography: Homography, inliers: &[usize]| {
+        let used: Vec<_> = inliers
+            .iter()
+            .map(|&index| correspondences[index])
+            .collect();
+        local_orientation_is_preserved(homography, &used) && horizon_ok(homography, inliers)
+    };
+    // Si ninguna solución es posible, se devuelve la de siempre: el control de
+    // calidad la rechaza y deja anotado el motivo.
+    let mut estimate = estimate_homography_ransac_where(&correspondences, video, ransac, possible)
+        .or_else(|_| estimate_homography_ransac(&correspondences, video, ransac))
         .map_err(CalibrationPipelineError::Homography)?;
+    if !horizon_ok(estimate.homography, &estimate.inlier_indices) {
+        estimate.quality.physically_valid = false;
+    }
+    let mut policy = policy;
+    // Los puntos que marca el usuario se respetan; esto es para los detectados.
+    if decoded[0].source != CalibrationSource::Manual {
+        let mismatch = camera_mismatch(estimate.homography.field_to_video, video);
+        let inliers = estimate.quality.inlier_count;
+        if inliers < policy.minimum_confirmed_inliers && mismatch > MAXIMUM_PREVIEW_MISMATCH {
+            estimate.quality.physically_valid = false;
+        }
+        if inliers >= STRONG_INLIERS && mismatch <= STRONG_CAMERA_MISMATCH {
+            policy.minimum_inlier_ratio = policy.minimum_inlier_ratio.min(STRONG_INLIER_RATIO);
+        }
+    }
     let decision = policy.decide(&estimate.quality);
     let state = match decision {
         CalibrationDecision::Preview => CalibrationFrameState::Candidate,
@@ -129,13 +171,15 @@ impl std::error::Error for CalibrationPipelineError {}
 
 #[cfg(test)]
 mod tests {
-    use super::calibrate_heatmaps;
+    use super::{calibrate_heatmaps, calibrate_landmarks, CalibrationAttempt};
     use crate::calibration::{
         CalibrationDecision, CalibrationModelManifest, CalibrationPolicy, ChannelLandmark,
-        ColorOrder, FootballFieldGeometry, HeatmapTensor, ImageSize, ModelRole, RansacConfig,
+        ColorOrder, DecodedLandmark, RejectionReason, VideoPointPixels, FootballFieldGeometry, HeatmapTensor, ImageSize, ModelRole, RansacConfig,
         ResizeMode, TensorNormalization,
     };
-    use shared_types::models::field_calibration::{CalibrationFrameState, FootballLandmark};
+    use shared_types::models::field_calibration::{
+        CalibrationFrameState, CalibrationSource, FootballLandmark,
+    };
 
     fn manifest() -> CalibrationModelManifest {
         CalibrationModelManifest {
@@ -174,6 +218,74 @@ mod tests {
             training_data: "synthetic".into(),
             license: "test".into(),
         }
+    }
+
+    /// Puntos detectados por small-v2 (40 canales) en cuadros reales de 1280×720.
+    fn calibrate(points: &[(usize, f64, f64, f32)], source: CalibrationSource) -> CalibrationAttempt {
+        let decoded: Vec<_> = points
+            .iter()
+            .map(|&(number, x, y, confidence)| DecodedLandmark {
+                landmark: FootballLandmark::ALL[number - 1],
+                position_px: VideoPointPixels { x, y },
+                confidence,
+                source,
+            })
+            .collect();
+        let video = ImageSize::new(1280, 720).unwrap();
+        let input = ImageSize::new(384, 384).unwrap();
+        calibrate_landmarks(
+            &decoded,
+            &FootballFieldGeometry::new(105.0, 68.0).unwrap(),
+            video,
+            0,
+            0,
+            0,
+            RansacConfig::for_model(video, input),
+            CalibrationPolicy::for_model(video, input),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn una_camara_realista_se_confirma_aunque_haya_varios_puntos_falsos() {
+        // Cámara propia en una cancha de otra medida: 7 de 12 puntos coinciden.
+        let attempt = calibrate(&[
+            (14, 236.3, 357.9, 0.77),
+            (15, 465.5, 282.6, 0.87),
+            (16, 479.8, 332.0, 0.86),
+            (17, 505.4, 398.0, 0.93),
+            (18, 575.1, 605.7, 0.92),
+            (19, 738.3, 363.7, 0.65),
+            (20, 1194.1, 317.7, 0.80),
+            (34, 280.6, 277.6, 0.58),
+            (35, 612.8, 285.7, 0.82),
+            (36, 1149.6, 288.7, 0.76),
+            (38, 264.0, 609.1, 0.64),
+            (39, 907.0, 601.2, 0.68),
+        ], CalibrationSource::Automatic);
+        assert!(attempt.frame.quality.as_ref().unwrap().inlier_ratio < 0.6);
+        assert_eq!(attempt.decision, CalibrationDecision::Confirm);
+    }
+
+    #[test]
+    fn cuatro_puntos_que_ninguna_camara_puede_ver_no_se_proponen() {
+        // Manchester City–Chelsea, toma detrás del arco: puntos mal identificados.
+        let points = [
+            (12, 348.8, 312.6, 0.39),
+            (14, 412.0, 17.8, 0.56),
+            (18, 1127.8, 634.0, 0.90),
+            (19, 864.3, 24.3, 0.78),
+            (36, 1241.2, 17.8, 0.60),
+        ];
+        assert_eq!(
+            calibrate(&points, CalibrationSource::Automatic).decision,
+            CalibrationDecision::Reject(RejectionReason::PhysicallyInvalid)
+        );
+        // Si los marca el usuario, se respetan.
+        assert_eq!(
+            calibrate(&points, CalibrationSource::Manual).decision,
+            CalibrationDecision::Preview
+        );
     }
 
     #[test]

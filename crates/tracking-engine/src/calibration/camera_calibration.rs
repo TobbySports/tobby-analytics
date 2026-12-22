@@ -48,6 +48,42 @@ fn rodrigues(rotation: [[f64; 3]; 3]) -> [f64; 3] {
 /// Tobby. El centro principal se fija al centro del video y la distorsion se
 /// deja en cero; la focal se estima con las restricciones de ortogonalidad de
 /// las dos primeras columnas de la rotacion.
+/// Cuánto se aparta la homografía de lo que puede ver una cámara real (píxel
+/// cuadrado, centro óptico en el centro). Los ejes X e Y de la cancha deben
+/// quedar perpendiculares y con la misma escala para alguna distancia focal: 0
+/// es una cámara perfecta. En cuadros reales las canchas buenas quedan casi
+/// siempre por debajo de 0,3 y las inventadas con 4 o 5 puntos, por encima de 0,4.
+pub fn camera_mismatch(homography: [f64; 9], video: ImageSize) -> f64 {
+    const STEPS: u32 = 120;
+    let (width, height) = (f64::from(video.width), f64::from(video.height));
+    let column = |index: usize| {
+        let w = homography[index + 6];
+        [
+            homography[index] - width * 0.5 * w,
+            homography[index + 3] - height * 0.5 * w,
+            w,
+        ]
+    };
+    let (x_axis, y_axis) = (column(0), column(1));
+    (0..STEPS)
+        .map(|step| {
+            // Focales de 0,4 a 12 anchos de imagen, en escala logarítmica.
+            let focal = width * 0.4 * 30.0_f64.powf(f64::from(step) / f64::from(STEPS - 1));
+            let ray = |h: [f64; 3]| [h[0] / focal, h[1] / focal, h[2]];
+            let (a, b) = (ray(x_axis), ray(y_axis));
+            let (norm_a, norm_b) = (norm(a), norm(b));
+            let angle = (dot(a, b) / (norm_a * norm_b)).abs();
+            let scale = (norm_a / norm_b).ln().abs();
+            // `f64::max` ignora los NaN: una homografía degenerada no debe pasar.
+            if angle.is_finite() && scale.is_finite() {
+                angle.max(scale)
+            } else {
+                f64::INFINITY
+            }
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 pub fn camera_from_homography(
     homography: [f64; 9],
     video: ImageSize,

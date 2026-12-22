@@ -23,6 +23,11 @@ export function fieldCalibrationCamera(
     p[row * 4 + 1] *= fieldLengthM;
     p[row * 4 + 2] *= fieldLengthM;
   }
+  // La altura positiva va siempre hacia el lado de la cámara (sobre el césped).
+  // La descomposición de la homografía la deja al revés, porque la Y de la cancha
+  // crece hacia abajo: focos, etiquetas y grosores salían por debajo del suelo.
+  // Se corrige aquí para que valga también en los videos ya calibrados.
+  if (cameraHeight(p) < 0) for (const row of [0, 1, 2]) p[row * 4 + 2] *= -1;
   const depth = p.slice(8, 12);
   const pixelToWorldX = videoRect.width / video.width;
   const pixelToWorldY = videoRect.height / video.height;
@@ -66,6 +71,12 @@ export function fieldCalibrationCamera(
   );
   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
   return camera;
+}
+
+/** Altura (Z) del centro óptico de una proyección 3×4: el punto que cumple P·C = 0. */
+function cameraHeight(p: readonly number[]): number {
+  const determinant = (last: number): number => new THREE.Matrix3().set(p[0], p[1], p[last], p[4], p[5], p[4 + last], p[8], p[9], p[8 + last]).determinant();
+  return -determinant(3) / determinant(2);
 }
 
 function matrixRows(matrix: THREE.Matrix4): [number[], number[], number[], number[]] {

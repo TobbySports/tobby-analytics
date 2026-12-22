@@ -105,4 +105,23 @@ describe('contexto real del catálogo de visualizaciones', () => {
     expect((await service.buildPresetInteractive('builtin|surface', target, 0, 16 / 9)).length).toBe(1);
     expect(tauri.invoke).not.toHaveBeenCalled();
   });
+
+  it('«ID + Anillo»: la etiqueta muestra el nombre y sale a la medida del jugador, sea cual sea el zoom', async () => {
+    await service.builtinsReady;
+    const target = { workspace: { id: 'w' }, timeline: { _id: 't', medias: [{ id: 'video-1', video: { fps: 50, fromTime: 0 }, surfaces: [] }] } } as any;
+    const insert = async (pixelsPerMeter: number) => {
+      calibration = {
+        file: { fieldLengthM: 105, videoWidth: 1280, videoHeight: 720 },
+        frameAt: () => ({ frame_index: 0 }),
+        unproject: (x: number, y: number) => ({ x: x / pixelsPerMeter, y: y / pixelsPerMeter }),
+      };
+      return (await service.buildPresetInteractive('builtin|id-ring-1', target, 0, 16 / 9)) as any[];
+    };
+    const [far, near] = [await insert(8), await insert(30)];
+    const text = (docs: any[]) => docs.find((d) => d.innerType === 'text')!.options;
+    const ring = (docs: any[]) => docs.find((d) => d.innerType === 'ring')!.options;
+    expect(text(far).text.text).toBe('%name%');
+    expect(text(near).fontSize.value).toBeCloseTo(text(far).fontSize.value, 9);
+    expect(ring(near).radius.value).toBeCloseTo(ring(far).radius.value, 9);
+  });
 });

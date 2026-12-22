@@ -311,6 +311,11 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
     return true;
   }
 
+  /** Pintada sobre el césped, sin volumen en 3D. */
+  protected get isPlanar(): boolean {
+    return this.options.isPlanar.checked;
+  }
+
   /** Como se pinta la linea (la mano alzada tiene su propio brillo). */
   protected get materialStyle(): LineMaterialStyle {
     return 'line';
@@ -346,7 +351,7 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
       this.options.thicknessMultiplier.value,
       this.options.arrowMultiplier.value,
       this.options.dashSize.value,
-      this.options.isPlanar.checked,
+      this.isPlanar,
       this.options.tMax?.value ?? 1,
       this.options.fixedArrow?.checked ?? true,
       this.options.nSegments?.value ?? 0,
@@ -460,7 +465,7 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
 
   private _rebuildBySegment(points: Vec3[]): void {
     const [from, to] = this._visibleRange();
-    const thickness = this.is3d && !this.options.isPlanar.checked ? LineUnitThickness * this.fieldAspectRatio * this.options.thicknessMultiplier.value : 0;
+    const thickness = this.is3d && !this.isPlanar ? LineUnitThickness * this.fieldAspectRatio * this.options.thicknessMultiplier.value : 0;
     const offset = this._shadowOffset;
     const lines: RibbonData[] = [];
     const shadows: RibbonData[] = [];
@@ -501,7 +506,7 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
     const [from, to] = this._visibleRange();
     const closed = this.isClosed && from <= 0 && to >= 1;
     const visible = slicePath(this._path, from, to);
-    const thickness = this.is3d && !this.options.isPlanar.checked ? LineUnitThickness * this.fieldAspectRatio * this.options.thicknessMultiplier.value : 0;
+    const thickness = this.is3d && !this.isPlanar ? LineUnitThickness * this.fieldAspectRatio * this.options.thicknessMultiplier.value : 0;
     const line = this._buildLine(visible, thickness, closed, to);
     toBufferGeometry(line.data, this.lineMesh.geometry);
     this.lineMaterial.update({ lineLength: Math.max(line.data.length, 1e-6), dashEnd: line.dashEnd });

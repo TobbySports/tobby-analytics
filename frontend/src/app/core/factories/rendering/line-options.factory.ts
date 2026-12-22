@@ -64,13 +64,13 @@ export function createBaseTrailOptions(payload: object = {}, media: AnnotationMe
   return {
     color: { color: '#ff0000' } as ColorField,
     arrowMultiplier: { value: 2 } as ValueField,
-    thicknessMultiplier: { value: 1 } as ValueField,
+    // Empieza plana sobre el césped; la referencia empieza en 1 (unos 40 cm de alto).
+    thicknessMultiplier: { value: 0 } as ValueField,
     widthMultiplier: { value: 1 } as ValueField,
     dashSize: { value: 3 } as ValueField,
     isDashed: { checked: false },
     tMax: { value: 1 } as ValueField,
     fixedArrow: { checked: false },
-    isPlanar: { checked: false },
     nSegments: { value: 0 } as ValueField,
     edgeOpacity: { value: 0.3 } as ValueField,
     tOpacity: { value: 0 } as ValueField,
@@ -81,6 +81,7 @@ export function createBaseTrailOptions(payload: object = {}, media: AnnotationMe
     is3dLocked: { checked: true },
     isTracking: { checked: true },
     isTrackingLocked: { checked: true },
+    isPlanar: { checked: false },
   };
 }
 

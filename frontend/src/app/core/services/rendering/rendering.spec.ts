@@ -558,7 +558,7 @@ describe('conexion con el reproductor', () => {
     // Pausa de 1 s a 3 s: a los 5 s de la secuencia se ve el segundo 3 del video.
     const { controller, playback } = canvasFor({ pauses: () => [{ start: 1000, end: 3000 }] });
     const frameAt = vi.fn(() => ({ frame_index: 0 }));
-    (controller as any)._fieldCalibrationPlayer = { frameAt };
+    (controller as any)._fieldCalibrationPlayer = { frameAt, projectionAt: () => null };
     playback.seekTime(5000);
     expect((controller as any)._hasActiveFieldCalibration()).toBe(true);
     expect(frameAt).toHaveBeenLastCalledWith(3000);
