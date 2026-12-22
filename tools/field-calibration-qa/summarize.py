@@ -48,7 +48,7 @@ def _ruta_segura(valor) -> Path:
     import tempfile
     ruta = os.path.realpath(os.fspath(valor))
     for base in (os.path.realpath(Path(__file__).parents[3]), os.path.realpath(tempfile.gettempdir())):
-        if os.path.commonpath([base, ruta]) == base:
+        if ruta.startswith(base.rstrip(os.sep) + os.sep):
             return Path(ruta)
     raise SystemExit(f"La ruta {valor} queda fuera de las carpetas permitidas.")
 
