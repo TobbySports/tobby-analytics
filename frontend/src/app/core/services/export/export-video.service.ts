@@ -277,6 +277,7 @@ export class ExportVideoService {
         const media = item.timeline.medias[0];
         if (media && !this._playerTracking.result(media.id)) await this._playerTracking.load(workspaceTimeline).catch(() => null);
         if (media && !this._fieldTracking.player(media.id)) await this._fieldTracking.load(workspaceTimeline).catch(() => null);
+        const previous = drawn;
         await renderTimelineFrames({
           playerPositions: this._playerTracking,
           fieldCalibration: this._fieldTracking.player(media?.id),
@@ -295,10 +296,13 @@ export class ExportVideoService {
           frameFormat: ExportFrameFormatUsed,
           isCanceled: () => this._canceled.has(id),
           sendFrame,
-          onFrame: () => {
-            drawn += 1;
+          // Los tramos sin dibujos no pasan por la interfaz: Rust los lleva del video a FFmpeg.
+          copyVideo: sender ? (path, seconds, frames, onCopied) => sender!.copyVideo(path, seconds, frames, onCopied) : undefined,
+          onFrame: (done) => {
+            const before = drawn;
+            drawn = previous + done;
             onDrawn(drawn);
-            if (drawn % 5 === 0 || drawn === totalFrames) this._update(id, { progress: Math.min(drawn / totalFrames, 0.999), detail: `Dibujando ${drawn}/${totalFrames}` });
+            if (Math.floor(drawn / 5) !== Math.floor(before / 5) || drawn === totalFrames) this._update(id, { progress: Math.min(drawn / totalFrames, 0.999), detail: `Procesando ${drawn}/${totalFrames}` });
           },
         });
         if (this._canceled.has(id)) return;
@@ -307,6 +311,8 @@ export class ExportVideoService {
       await sender?.flush();
       await invoke('export_video_finish', { id });
     } catch (error) {
+      // Cancelado a mitad de un envío: no es un error (lo cierra quien lanzó la exportación).
+      if (this._canceled.has(id)) return;
       // FFmpeg no recibe más cuadros: se corta el proceso y queda el error.
       this._update(id, { message: String(error) });
       await this._processes.cancel(id).catch(() => false);

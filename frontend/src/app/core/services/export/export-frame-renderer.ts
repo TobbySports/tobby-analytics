@@ -13,6 +13,8 @@ import { PlaybackCanvasController, type PlaybackCanvasOptions } from '../renderi
 import type { ClipDescriptionSettings } from '../local-storage/settings-local-storages';
 import { getAbsolutePath } from '../../utils/workspace.utils';
 import { timelineRange } from './export-video.utils';
+import { plainFrameRuns } from './plain-frames';
+import { PendingTexts } from '../rendering/text/text-mesh';
 import type { FieldCalibrationPlayer } from '../rendering/binary-data/field-calibration-player';
 import { YuvFrameConverter } from './yuv-frame-converter';
 
@@ -31,6 +33,10 @@ export interface FrameRenderOptions {
   clipDescription?: ClipDescriptionSettings | null;
   /** Recibe cada cuadro en `frameFormat` (RGBA de abajo hacia arriba o I420); vacío = igual al anterior. */
   sendFrame(frame: Uint8Array<ArrayBuffer>): Promise<void>;
+  /**
+   * Pasa cuadros del video directo a FFmpeg (tramos sin ningún dibujo). Sin esto se dibujan todos.
+   */
+  copyVideo?(path: string, seconds: number, frames: number, onCopied: (frames: number) => void): Promise<void>;
   isCanceled(): boolean;
   onFrame?(index: number, total: number): void;
   /** Pausas de la secuencia: ahí se repite el cuadro del video. */
@@ -89,6 +95,22 @@ function once(element: HTMLElement, event: string, ms: number): Promise<void> {
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Espera a que los textos que cambiaron estén armados (o se rinde pasado `ms`). */
+async function textsReady(ms: number): Promise<void> {
+  const deadline = performance.now() + ms;
+  while (PendingTexts.count > 0 && performance.now() < deadline) await wait(1);
+}
+
+/**
+ * El video, sin girar y con la forma de la salida: lo que FFmpeg entrega al escalarlo es lo
+ * mismo que se dibujaría. Si no (bandas negras, video girado), esos cuadros se dibujan.
+ */
+export function fillsOutput(video: { width: number; height: number; rotation?: number }, width: number, height: number): boolean {
+  if (!(video.width > 0 && video.height > 0) || (video.rotation ?? 0) % 360 !== 0) return false;
+  const scale = Math.min(width / video.width, height / video.height);
+  return Math.abs(video.width * scale - width) < 1 && Math.abs(video.height * scale - height) < 1;
+}
 
 /** Una lectura pedida a la GPU que todavía no se copió a la memoria de JS. */
 interface PendingRead {
@@ -232,6 +254,7 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
   const controller = new PlaybackCanvasController(playback, bridge, medias, {
     canvasType: RenderingCanvasType.Annotation,
     allowEdition: false,
+    continuousPlayback: true,
     // Como el video exportado: en las pausas, calibración y tracking quedan en el cuadro congelado.
     pauses: () => options.pauses ?? [],
     resolveFileUrl: options.resolveFileUrl,
@@ -297,9 +320,30 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
       await options.sendFrame(pixels);
       options.onFrame?.(done.index + 1, total);
     };
+    // Tramos sin dibujos: FFmpeg pasa el video directo, sin que cada cuadro cruce la GPU.
+    const copyVideo = options.copyVideo;
+    const canCopy = !!copyVideo && !!media && timeline.medias.length === 1 && !options.clipDescription && options.frameFormat === 'yuv420p' && fillsOutput(media.video, width, height);
+    const plain = canCopy ? plainFrameRuns(options.annotations, start, total, fps, options.pauses ?? []) : [];
+    let isReady = false;
+    let jumped = false;
     try {
       for (let i = 0; i < total; i++) {
         if (options.isCanceled()) break;
+        if (plain[0]?.first === i) {
+          const run = plain.shift()!;
+          if (pending) {
+            const last: { read: PendingRead; index: number } = pending;
+            pending = null;
+            await deliver(last);
+          }
+          // El cuadro pedido por adelantado ya no se usa; la fuente atiende un pedido a la vez.
+          await prefetched?.frame.catch(() => undefined);
+          prefetched = null;
+          await copyVideo!(getAbsolutePath(workspaceTimeline.workspace, media!.video), (run.mediaTime + from) / 1000, run.count, (copied) => options.onFrame?.(run.first + copied, total));
+          i += run.count - 1;
+          jumped = true;
+          continue;
+        }
         const time = start + (i * 1000) / fps;
         if (media) {
           const target = (mediaTimeAt(time, options.pauses ?? []) + from) / 1000;
@@ -313,7 +357,7 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
             // El siguiente se pide ya: Rust lo decodifica mientras este se dibuja y se codifica.
             const frame = await (prefetched?.target === target ? prefetched.frame : frames.frameAt(target));
             prefetched = null;
-            if (i + 1 < total) {
+            if (i + 1 < total && plain[0]?.first !== i + 1) {
               const next = (mediaTimeAt(start + ((i + 1) * 1000) / fps, options.pauses ?? []) + from) / 1000;
               if (next !== target) {
                 prefetched = { target: next, frame: frames.frameAt(next) };
@@ -332,11 +376,17 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
           shownTarget = target;
         }
         playback.seekTime(time, false, false, true);
-        if (i === 0) {
+        if (!isReady) {
           // Textos e imágenes cargan aparte: se les da tiempo antes del primer cuadro.
           await wait(600);
           playback.seekTime(time, false, false, true);
+          isReady = true;
+        } else if (jumped) {
+          // Tras un tramo pasado directo, los textos que cambian con el tiempo se arman de nuevo.
+          await textsReady(600);
+          playback.seekTime(time, false, false, true);
         }
+        jumped = false;
         controller.engine.render();
         const read = { read: reader.begin(), index: i };
         if (!reader.asynchronous) {

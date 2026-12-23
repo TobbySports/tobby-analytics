@@ -16,7 +16,7 @@ use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
 use tokio::net::TcpListener;
 use tokio::time::{timeout, Duration};
@@ -86,6 +86,73 @@ fn probe_size(video: &PathBuf) -> Result<(u32, u32), String> {
     }
 }
 
+/// Cómo abrir el video para que el primer cuadro sea el que se ve en `seconds`: se entra un
+/// poco antes y el filtro `fps` recorta. Con `-ss` justo en `seconds`, FFmpeg descarta el
+/// cuadro que empezó antes (videos a menos cps que la salida, o tiempos redondeados a ms) y
+/// todo quedaba un cuadro adelantado. `setpts` vuelve a contar desde cero: si no, en videos
+/// con audio FFmpeg rellena esa entrada repitiendo el primer cuadro (medio segundo de atraso).
+fn exact_start(seconds: f64, fps: f64) -> (String, String) {
+    let seconds = seconds.max(0.0);
+    let entry = (seconds - 0.5).max(0.0);
+    (format!("{entry:.4}"), format!("fps={fps}:start_time={:.4},setpts=PTS-STARTPTS", seconds - entry))
+}
+
+/// Pasa `frames` cuadros del video, desde `seconds`, a `write` en I420 BT.709 del tamaño de
+/// salida, sin que lleguen a la interfaz (tramos de un export sin dibujos). `progress` recibe
+/// cuántos van. Si el video se acaba antes, se repite el último cuadro.
+pub fn copy_frames(
+    video: &Path,
+    seconds: f64,
+    frames: usize,
+    fps: f64,
+    (width, height): (u32, u32),
+    mut write: impl FnMut(Vec<u8>) -> Result<(), String>,
+    mut progress: impl FnMut(usize),
+) -> Result<(), String> {
+    if !video.is_file() {
+        return Err(format!("no existe el video '{}'", video.display()));
+    }
+    let (entry, rate) = exact_start(seconds, fps);
+    let child = ffmpeg::command("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-ss", &entry, "-i"])
+        .arg(video)
+        .args(["-an", "-sn", "-vf", &format!("{rate},scale={width}:{height}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format=yuv420p")])
+        .args(["-frames:v", &frames.to_string(), "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("no se pudo abrir FFmpeg: {e}"))?;
+    // Si se cancela a mitad, FFmpeg se corta al salir de aquí.
+    let mut child = KillOnDrop(child);
+    let mut stdout = child.0.stdout.take().ok_or("FFmpeg sin salida")?;
+    let frame_bytes = width as usize * height as usize * 3 / 2;
+    let mut last: Option<Vec<u8>> = None;
+    let mut ended = false;
+    for done in 0..frames {
+        if !ended {
+            let mut frame = vec![0u8; frame_bytes];
+            match stdout.read_exact(&mut frame) {
+                Ok(()) => last = Some(frame),
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => ended = true,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        write(last.clone().ok_or("el video no tiene cuadros en ese momento")?)?;
+        progress(done + 1);
+    }
+    Ok(())
+}
+
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// FFmpeg leyendo desde `start` a `fps`, cuadro a cuadro.
 struct Decoder {
     child: Child,
@@ -129,12 +196,13 @@ impl Source {
     }
 
     fn spawn(&self, start: f64) -> Result<Decoder, String> {
+        let (entry, rate) = exact_start(start, self.fps);
         let mut child = ffmpeg::command("ffmpeg")
-            .args(["-v", "error", "-nostdin", "-noautorotate", "-ss", &format!("{:.4}", start.max(0.0)), "-i"])
+            .args(["-v", "error", "-nostdin", "-noautorotate", "-ss", &entry, "-i"])
             .arg(&self.video)
             .args(["-an", "-sn", "-vf", &match self.scaled {
-                Some((w, h)) => format!("fps={},scale={w}:{h}:flags=bilinear", self.fps),
-                None => format!("fps={}", self.fps),
+                Some((w, h)) => format!("{rate},scale={w}:{h}:flags=bilinear"),
+                None => rate,
             }, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -277,11 +345,12 @@ mod tests {
         assert!(w % 2 == 0 && h % 2 == 0 && w <= 854 && h <= 480, "{w}x{h}");
     }
 
-    /// Video de prueba con FFmpeg: 2 s a 10 cps, cada cuadro de un gris distinto.
+    /// Video de prueba con FFmpeg: 2 s a 10 cps, cada cuadro de un gris distinto. Con audio,
+    /// como un partido: sin él, FFmpeg no repite cuadros aunque el filtro deje mal los tiempos.
     fn sample_video(dir: &std::path::Path) -> Option<PathBuf> {
         let path = dir.join("muestra.mp4");
         let ok = ffmpeg::command("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "nullsrc=s=16x8:r=10:d=2,geq=lum='N*10':cb=128:cr=128", "-pix_fmt", "yuv420p", "-g", "10"])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "nullsrc=s=16x8:r=10:d=2,geq=lum='N*10':cb=128:cr=128", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "2", "-pix_fmt", "yuv420p", "-g", "10"])
             .arg(&path)
             .status()
             .ok()?
@@ -307,6 +376,41 @@ mod tests {
         assert_eq!(gray(&mut source, 0.6), b, "una pausa repite el cuadro");
         // Saltar atrás reinicia y da el mismo cuadro que antes.
         assert_eq!(gray(&mut source, 0.5), a);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn el_tramo_directo_trae_los_mismos_cuadros_que_la_fuente() {
+        let dir = std::env::temp_dir().join(format!("tobby-directo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let Some(video) = sample_video(&dir) else {
+            eprintln!("sin FFmpeg: prueba omitida");
+            return;
+        };
+        let copied = |seconds: f64, frames: usize, fps: f64| {
+            let (mut lumas, mut steps) = (Vec::new(), Vec::new());
+            copy_frames(&video, seconds, frames, fps, (16, 8), |f| {
+                assert_eq!(f.len(), 16 * 8 * 3 / 2);
+                lumas.push(f[0] as i32);
+                Ok(())
+            }, |n| steps.push(n)).unwrap();
+            assert_eq!(steps, (1..=frames).collect::<Vec<_>>());
+            lumas
+        };
+        let near = |got: &[i32], want: &[i32]| assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() <= 2), "{got:?} != {want:?}");
+        // El cuadro N vale N*10: 0,7 s a 10 cps es el 7.
+        near(&copied(0.7, 3, 10.0), &[70, 80, 90]);
+        near(&copied(0.2, 2, 10.0), &[20, 30]);
+        // Salida al doble de cps, entrando a mitad de un cuadro: primero el que ya se veía.
+        let mut source = Source::new(video.clone(), 20.0, 16, 8);
+        let whole = copied(0.0, 20, 20.0);
+        near(&copied(0.65, 4, 20.0), &whole[13..17]);
+        let shown: Vec<i32> = (0..4).map(|i| source.frame_at(0.65 + i as f64 / 20.0).unwrap()[0] as i32).collect();
+        assert!(shown.windows(2).filter(|w| w[0] == w[1]).count() == whole[13..17].windows(2).filter(|w| w[0] == w[1]).count(), "{shown:?} / {whole:?}");
+        // Pasado el final se repite el último cuadro.
+        near(&copied(1.8, 4, 10.0), &[180, 190, 190, 190]);
+        // Un error al escribir (exportación cancelada) corta la copia.
+        assert!(copy_frames(&video, 0.0, 5, 10.0, (16, 8), |_| Err("cancelado".into()), |_| ()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
