@@ -18,6 +18,8 @@ import {
   zoomAroundPoint,
 } from './camera.utils';
 import { compareRenderObjects, computeRenderOrder, MediaVideoComponents, needsNewScene } from './render-order.utils';
+import type { Lens } from './lens';
+import { LensPass } from './lens-pass';
 import { Point2, RendererUserData, SceneUserData } from './rendering.model';
 
 /** Lo que el motor usa del `WebGLRenderer` de three.js (en tests se simula). */
@@ -110,6 +112,9 @@ export class RenderEngine {
   private readonly _camera2d = new THREE.OrthographicCamera(0, 16 / 9, 0, 1, 0, 10);
   private readonly _camera3d = new THREE.PerspectiveCamera(54.0, 16 / 9, 0.01, 100.0);
   private _calibratedCamera3d: THREE.Camera | null = null;
+  /** Curvatura de la lente del video, en unidades del lienzo (null = no hay que curvar). */
+  private _lens: Lens | null = null;
+  private _lensPass: LensPass | null = null;
   /** El video tiene calibración pero no en este cuadro: lo 3D sobre la cancha no se dibuja. */
   private _calibrationGap = false;
   private readonly _camera: Camera2dState = {
@@ -169,6 +174,8 @@ export class RenderEngine {
     }
     this._renderers = [];
     this._disposeLowRes();
+    this._lensPass?.dispose();
+    this._lensPass = null;
     this._scenes.forEach((scene) => scene.clear());
     this._scenes = [];
     this._backgroundScene?.clear();
@@ -235,7 +242,8 @@ export class RenderEngine {
   groundPointAtCanvas(x: number, y: number): Point2 | null {
     const camera2d = this._camera2d;
     camera2d.updateMatrixWorld();
-    const ndc = new THREE.Vector3(x, y, 0).project(camera2d);
+    const ideal = this._lens?.undistort(x, y) ?? { x, y };
+    const ndc = new THREE.Vector3(ideal.x, ideal.y, 0).project(camera2d);
     const camera = this.getActiveCamera3d();
     camera.updateMatrixWorld();
     const near = new THREE.Vector3(ndc.x, ndc.y, -1).unproject(camera);
@@ -255,6 +263,16 @@ export class RenderEngine {
     const camera2d = this._camera2d;
     camera2d.updateMatrixWorld();
     const point = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(camera2d);
+    return this._lens?.distort(point.x, point.y) ?? { x: point.x, y: point.y };
+  }
+  /** Dónde apuntar (en NDC) con la cámara 3D activa para lo que se ve en ese punto del lienzo. */
+  activeCameraNdc(ndc: Point2): Point2 {
+    if (!this._lens) return ndc;
+    const camera2d = this._camera2d;
+    camera2d.updateMatrixWorld();
+    const seen = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(camera2d);
+    const ideal = this._lens.undistort(seen.x, seen.y);
+    const point = new THREE.Vector3(ideal.x, ideal.y, 0).project(camera2d);
     return { x: point.x, y: point.y };
   }
   /**
@@ -270,10 +288,11 @@ export class RenderEngine {
   get calibrationGap(): boolean {
     return this._calibrationGap;
   }
-  setCalibratedCamera3d(camera: THREE.Camera | null): void {
+  setCalibratedCamera3d(camera: THREE.Camera | null, lens: Lens | null = null): void {
     // La misma cámara (o seguir sin cámara) no cambia nada en pantalla.
     if (camera === this._calibratedCamera3d) return;
     this._calibratedCamera3d = camera;
+    this._lens = camera ? lens : null;
     // Los dibujos 3D que siguen jugadores llevan los pies al césped con esta cámara: con
     // otra (ej. al cambiar el zoom en pausa) se recalculan; antes quedaban corridos hasta
     // el siguiente cuadro.
@@ -960,6 +979,22 @@ export class RenderEngine {
             gpu.setViewport(0, 0, this._width * f, this._height * f);
           }
         }
+      }
+      if (this._lens && camera === this._calibratedCamera3d && countRenderable(scene) > 0) {
+        const factor = lowRes && !data.isEdition && !renderTarget ? this._resolutionFactor : 1;
+        const destination = gpu.getRenderTarget();
+        this._lensPass ??= new LensPass();
+        this._lensPass.draw(gpu, scene, camera, this._lens, this._camera2d, this.getWidth() * factor, this.getHeight() * factor);
+        gpu.setRenderTarget(destination);
+        if (destination === lowRes?.target && this._viewport) {
+          gpu.setViewport(this._viewport.x * factor, this._viewport.y * factor, this._viewport.z * factor, this._viewport.w * factor);
+        } else if (destination === lowRes?.target) {
+          gpu.setViewport(0, 0, this._width * factor, this._height * factor);
+        } else {
+          this._setRenderTarget(destination);
+        }
+        this._lensPass.blend(gpu);
+        continue;
       }
       gpu.render(scene, camera);
     }

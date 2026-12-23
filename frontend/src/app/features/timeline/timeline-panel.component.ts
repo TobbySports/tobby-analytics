@@ -64,7 +64,7 @@ import { drawingTimelineVisual } from './timeline-drawing.utils';
 import { RecordingService } from '../../core/services/recording/recording.service';
 import { LiveCaptureService } from '../../core/services/capture/live-capture.service';
 import { timelineWorkspaceTabs } from './timeline-workspace-tabs.utils';
-import { fieldCalibrationStripVisuals } from './field-calibration-strip.utils';
+import { fieldCalibrationStripVisuals, misalignedRanges } from './field-calibration-strip.utils';
 
 /** Dueño del mensaje de la barra de estado que pone la línea de tiempo. */
 const HintId = 'timeline-hint';
@@ -138,8 +138,9 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     if (result) {
       const usable = result.confirmedAnchors + result.propagatedFrames;
       const visuals = fieldCalibrationStripVisuals(result);
+      const misalignedMs = misalignedRanges(result.alignment ?? []).reduce((total, range) => total + range.end - range.start, 0);
       return { ...base, active: usable > 0, segments: visuals.segments, markers: visuals.markers,
-        hint: `${result.confirmedAnchors} anclas, ${result.propagatedFrames} propagados, ${result.gaps} huecos · ${result.device || 'dispositivo anterior'}${result.resumedFrames ? ` · ${result.resumedFrames} reutilizados` : ''}` };
+        hint: `${result.confirmedAnchors} anclas, ${result.propagatedFrames} propagados, ${result.gaps} huecos · ${result.device || 'dispositivo anterior'}${result.resumedFrames ? ` · ${result.resumedFrames} reutilizados` : ''}${misalignedMs > 0 ? ` · en rojo, ${(misalignedMs / 1000).toFixed(1)} s desalineados` : ''}` };
     }
     return { ...base, active: false, hint: 'Calibrar automáticamente el campo' };
   }

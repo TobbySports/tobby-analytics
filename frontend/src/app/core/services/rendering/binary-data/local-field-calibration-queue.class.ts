@@ -5,6 +5,7 @@ import type {
   FieldCalibrationEvent, FieldCalibrationFrame, FieldCalibrationJob, FieldCalibrationRequest,
   ImproveCalibrationRequest, LocalFieldCalibration, ManualCalibrationRequest,
 } from './local-field-calibration.model';
+import { MaxLensCurvature } from '../lens';
 
 const EventName = 'field-calibration';
 
@@ -104,6 +105,7 @@ export class LocalFieldCalibrationQueue {
 export function validateCalibrationFile(value: LocalFieldCalibration): void {
   if (![1, 2].includes(value.version) || !Array.isArray(value.frames)) throw new Error('Archivo de calibración incompatible');
   if (!(value.fps > 0) || !(value.videoWidth > 0) || !(value.videoHeight > 0)) throw new Error('Metadatos de calibración inválidos');
+  if (!(Math.abs(value.lensCurvature ?? 0) <= MaxLensCurvature)) throw new Error('Curvatura de la lente inválida');
   let previous = -1;
   for (const frame of value.frames) {
     if (!Number.isFinite(frame.timestamp_ms) || frame.timestamp_ms < previous) throw new Error('Cuadros de calibración desordenados');

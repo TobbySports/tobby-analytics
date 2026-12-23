@@ -1,5 +1,6 @@
 import type { TimelineStripMarker, TimelineStripSegment } from '../../core/components/timeline/timeline.component';
 import type {
+  CalibrationAlignmentCheck,
   CalibrationFrameState,
   CalibrationSource,
   FieldCalibrationFrame,
@@ -16,9 +17,14 @@ type SegmentKind = TimelineStripSegment['kind'];
 const SegmentLabels: Record<SegmentKind, string> = {
   confirmed: 'Calibración confirmada',
   propagated: 'Calibración propagada',
+  misaligned: 'Cancha desalineada: no coincide con las líneas del video',
   candidate: 'Propuesta sin confirmar',
   gap: 'Sin calibración fiable',
 };
+
+/** Desde aquí la cancha se ve corrida y las medidas dejan de ser fiables (m). */
+const MisalignedMeanM = 0.5;
+const MisalignedLineM = 0.9;
 
 /** Convierte el resultado cuadro a cuadro en una franja honesta de la línea de tiempo. */
 export function fieldCalibrationStripVisuals(file: LocalFieldCalibration): FieldCalibrationStripVisuals {
@@ -29,6 +35,7 @@ export function fieldCalibrationStripVisuals(file: LocalFieldCalibration): Field
     return { segments: [], markers: [] };
   }
 
+  const misaligned = misalignedRanges(file.alignment ?? []);
   const expectedFrameMs = file.fps > 0 ? 1000 / file.fps : 40;
   const raw: TimelineStripSegment[] = [];
   const markers: TimelineStripMarker[] = [];
@@ -45,7 +52,9 @@ export function fieldCalibrationStripVisuals(file: LocalFieldCalibration): Field
     const nextTime = frames[index + 1]?.timestamp_ms ?? start + expectedFrameMs;
     const contiguousEnd = Math.min(start + expectedFrameMs, nextTime, file.endMs);
     const end = Math.max(start, contiguousEnd);
-    const kind = segmentKind(frame.state);
+    const measured = segmentKind(frame.state);
+    const usable = measured === 'confirmed' || measured === 'propagated';
+    const kind = usable && misaligned.some(range => start >= range.start && start < range.end) ? 'misaligned' : measured;
     if (end > start) raw.push(segment(start, end, kind));
 
     if (index > 0 && frame.scene_id !== previousScene) {
@@ -58,6 +67,36 @@ export function fieldCalibrationStripVisuals(file: LocalFieldCalibration): Field
   if (cursor < file.endMs) raw.push(segment(cursor, file.endMs, 'gap'));
 
   return { segments: mergeAdjacent(raw), markers };
+}
+
+/**
+ * Tramos donde la cancha no coincide con las líneas del video. Cada comprobación vale hasta
+ * la siguiente; una sola mala entre buenas puede ser un jugador o un letrero, y no se marca.
+ */
+export function misalignedRanges(checks: readonly CalibrationAlignmentCheck[]): { start: number; end: number }[] {
+  const sorted = [...checks].sort((a, b) => a.timestampMs - b.timestampMs);
+  const ranges: { start: number; end: number }[] = [];
+  let first = 0;
+  while (first < sorted.length) {
+    if (!isMisaligned(sorted[first])) {
+      first += 1;
+      continue;
+    }
+    let last = first;
+    while (last + 1 < sorted.length && isMisaligned(sorted[last + 1]) && sorted[last + 1].timestampMs - sorted[last].timestampMs <= MaximumCheckGapMs) last += 1;
+    if (last > first) {
+      const end = sorted[last].timestampMs;
+      ranges.push({ start: sorted[first].timestampMs, end: Math.min(sorted[last + 1]?.timestampMs ?? Infinity, end + MaximumCheckGapMs) });
+    }
+    first = last + 1;
+  }
+  return ranges;
+}
+
+const MaximumCheckGapMs = 1000;
+
+function isMisaligned(check: CalibrationAlignmentCheck): boolean {
+  return check.meanM > MisalignedMeanM || check.worstLineM > MisalignedLineM;
 }
 
 function segmentKind(state: CalibrationFrameState): SegmentKind {

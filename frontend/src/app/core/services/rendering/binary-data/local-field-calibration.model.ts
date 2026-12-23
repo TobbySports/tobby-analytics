@@ -151,6 +151,15 @@ export interface FieldCalibrationFrame {
   quality: CalibrationFrameQuality | null;
 }
 
+/** Separación entre la cancha calibrada y las líneas blancas que se ven en el video. */
+export interface CalibrationAlignmentCheck {
+  timestampMs: number;
+  /** Media de las líneas a la vista (m). */
+  meanM: number;
+  /** La línea que peor encaja (m). */
+  worstLineM: number;
+}
+
 export interface LocalFieldCalibration {
   version: number;
   videoPath: string;
@@ -172,6 +181,10 @@ export interface LocalFieldCalibration {
   candidateFrames: number;
   propagatedFrames: number;
   gaps: number;
+  /** Falta en las calibraciones anteriores al 2026-12-22. */
+  alignment?: CalibrationAlignmentCheck[];
+  /** Curvatura de la lente (ver `Lens`); si no es 0, las matrices llevan a la imagen de una cámara perfecta. */
+  lensCurvature?: number;
   frames: FieldCalibrationFrame[];
 }
 

@@ -137,7 +137,7 @@ export interface TimelineStrip {
 export interface TimelineStripSegment {
   start: number;
   end: number;
-  kind: 'confirmed' | 'propagated' | 'candidate' | 'gap';
+  kind: 'confirmed' | 'propagated' | 'misaligned' | 'candidate' | 'gap';
   label: string;
 }
 

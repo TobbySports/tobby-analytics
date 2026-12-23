@@ -4,6 +4,7 @@ button, input, select, textarea { font: inherit; }
 /* Estados reales de las franjas de procesamiento de la línea de tiempo. */
 .strip-segment.confirmed { background: var(--strip-color); opacity: 1; }
 .strip-segment.propagated { background: var(--strip-color); opacity: .55; }
+.strip-segment.misaligned { background: #ef4444; opacity: 1; }
 .strip-segment.candidate { background: #f5b942; opacity: .9; }
 .strip-segment.gap { background: repeating-linear-gradient(135deg, #a7afbd 0 2px, transparent 2px 4px); opacity: .65; }
 .strip-marker { position: absolute; width: 2px; height: 8px; z-index: 3; pointer-events: none; background: #fff; transform: translateX(-1px); }

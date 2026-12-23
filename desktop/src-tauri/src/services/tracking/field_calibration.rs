@@ -13,11 +13,12 @@ use shared_types::models::field_calibration::{
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tracking_engine::calibration::{
     CalibrationDevice, CalibrationPolicy, Correspondence, DecodedLandmark, FieldDetector,
-    FootballFieldGeometry, Homography, ImageSize, PropagationInput, PropagationPolicy,
-    RansacConfig, RefinementSource, VideoPointPixels, align_camera_projection_to_homography,
-    calibrate_landmarks, calibrate_with_fallback, camera_from_homography,
-    estimate_homography_ransac, propagate_frame, small_v2_manifest, smooth_projected_homographies,
-    w18_manifest,
+    FootballFieldGeometry, Homography, ImageSize, Lens, LensFrame, LineSample, PropagationInput,
+    PropagationPolicy, RansacConfig, RefinementSource, VideoPointPixels,
+    align_camera_projection_to_homography, calibrate_landmarks, calibrate_with_fallback,
+    camera_from_homography, estimate_homography_ransac, find_line_samples, homography_without_lens,
+    measure_alignment, propagate_frame, refine_with_lens, small_v2_manifest,
+    smooth_projected_homographies, undistort_samples, w18_manifest,
 };
 use tracking_engine::player_tracking::RgbImage;
 use tracking_engine::player_tracking::camera::{CameraEstimator, FrameMotion};
@@ -35,8 +36,13 @@ const DEFAULT_FPS: f64 = 12.5;
 // deriva unos 0,4 m por segundo en un paneo real (PSG-Barcelona, 2026-11-29):
 // con 10 s llegaba a 2,3 m de mediana; con 2 s queda dentro de la meta.
 const DEFAULT_DETECTION_INTERVAL_MS: f64 = 2_000.0;
+/// Un plano que termina (corte o fin del tramo) no tiene una ancla siguiente que corrija la
+/// deriva. Si su ultimo cuadro quedo a mas de esto de la ultima ancla, tambien se mide.
+const TAIL_ANCHOR_MS: f64 = 400.0;
+/// Cada cuanto se compara la cancha con las lineas blancas del video.
+const ALIGNMENT_INTERVAL_MS: f64 = 400.0;
 const MOTION_WORK_HEIGHT: usize = 360;
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 const FILE_VERSION: u32 = 2;
 const CACHE_CHECKPOINT_FRAMES: usize = 50;
 
@@ -102,7 +108,32 @@ pub struct FieldCalibrationFile {
     pub candidate_frames: usize,
     pub propagated_frames: usize,
     pub gaps: usize,
+    /// Separacion entre la cancha calibrada y las lineas blancas que se ven.
+    #[serde(default)]
+    pub alignment: Vec<AlignmentCheck>,
+    /// Curvatura de la lente (ver `Lens`). Si no es 0, las homografias llevan a la imagen
+    /// de una camara perfecta y hay que curvar el resultado para ponerlo sobre el video.
+    #[serde(default)]
+    pub lens_curvature: f64,
     pub frames: Vec<CalibrationFrame>,
+}
+
+impl FieldCalibrationFile {
+    fn lens(&self) -> Result<Lens, String> {
+        let video =
+            ImageSize::new(self.video_width, self.video_height).map_err(|error| error.to_string())?;
+        Ok(Lens::new(self.lens_curvature, video))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlignmentCheck {
+    pub timestamp_ms: u32,
+    /// Separacion media de las lineas a la vista (m).
+    pub mean_m: f64,
+    /// La linea que peor encaja (m).
+    pub worst_line_m: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -481,6 +512,10 @@ fn repropagate_around(
         .retain(|frame| !(low..=high).contains(&(frame.frame_index as usize)));
     file.frames.extend(rebuilt);
     file.frames.sort_by_key(|frame| frame.frame_index);
+    // Sin decodificar el video no se puede volver a comparar: mejor sin dato que uno viejo.
+    let (from, to) = (timestamps[0], timestamps[timestamps.len() - 1]);
+    file.alignment
+        .retain(|check| !(from..=to).contains(&check.timestamp_ms));
     refresh_counts(file);
     Ok((low, high))
 }
@@ -798,12 +833,30 @@ fn fixed_anchors_for(
     existing: Option<FieldCalibrationFile>,
     key: &CalibrationCacheKey,
 ) -> HashMap<u32, CalibrationFrame> {
-    existing
-        .filter(|file| same_frame_grid(file, key))
+    let Some(file) = existing.filter(|file| same_frame_grid(file, key)) else {
+        return HashMap::new();
+    };
+    // La calibracion nueva empieza sin conocer la lente: las anclas vuelven a esa forma.
+    let restore = (file.lens_curvature != 0.0)
+        .then(|| {
+            let geometry = FootballFieldGeometry::new(file.field_length_m, file.field_width_m).ok()?;
+            let video = ImageSize::new(file.video_width, file.video_height).ok()?;
+            Some((file.lens().ok()?, geometry, video))
+        })
+        .flatten();
+    file.frames
         .into_iter()
-        .flat_map(|file| file.frames)
         .filter(is_fixed_anchor)
-        .map(|frame| (frame.frame_index, frame))
+        .map(|mut frame| {
+            if let (Some((lens, geometry, video)), Some(homography)) =
+                (&restore, frame.field_to_video_homography)
+            {
+                frame.field_to_video_homography =
+                    homography_without_lens(homography, *lens, geometry, *video)
+                        .or(Some(homography));
+            }
+            (frame.frame_index, frame)
+        })
         .collect()
 }
 
@@ -1014,6 +1067,140 @@ fn reconcile_anchor_transitions(
     }
 }
 
+/// Mide tambien el ultimo cuadro de un plano. Sin esto la cancha seguia hasta 2 s arrastrada
+/// solo por el movimiento de la camara (1,2 m de error al final de un clip real); con una
+/// ancla al final, `reconcile_anchor_transitions` reparte la correccion.
+#[allow(clippy::too_many_arguments)]
+fn anchor_scene_tail(
+    frame_slots: &mut [Option<CalibrationFrame>],
+    timestamps: &[u32],
+    scene_ids: &[u32],
+    image: &[u8],
+    (width, height): (usize, usize),
+    (proposal, refinement): (&mut FieldDetector, &mut LazyRefinement),
+    geometry: &FootballFieldGeometry,
+    minimum_frames: usize,
+) {
+    let Some(index) = scene_tail_to_anchor(frame_slots, minimum_frames) else {
+        return;
+    };
+    // Al reanudar desde la cache todavia no hay imagen del cuadro anterior.
+    if image.len() != width * height * 3 {
+        return;
+    }
+    let detected = calibrate_with_fallback(
+        proposal,
+        refinement,
+        &RgbImage {
+            data: image,
+            width,
+            height,
+        },
+        geometry,
+        index as u32,
+        timestamps[index],
+        scene_ids[index],
+    );
+    if let Ok(cascade) = detected
+        && cascade.selected.frame.state == CalibrationFrameState::Confirmed
+    {
+        frame_slots[index] = Some(cascade.selected.frame);
+    }
+}
+
+/// El ultimo cuadro, si se sostiene solo por propagacion desde hace `minimum_frames` o mas.
+fn scene_tail_to_anchor(
+    frame_slots: &[Option<CalibrationFrame>],
+    minimum_frames: usize,
+) -> Option<usize> {
+    let since_anchor = frame_slots
+        .iter()
+        .rev()
+        .take_while(|frame| {
+            frame
+                .as_ref()
+                .is_some_and(|frame| frame.state == CalibrationFrameState::Propagated)
+        })
+        .count();
+    (since_anchor >= minimum_frames.max(1)).then(|| frame_slots.len() - 1)
+}
+
+/// Compara la calibracion ya terminada con las lineas blancas encontradas en el video.
+fn alignment_checks(
+    frames: &[CalibrationFrame],
+    line_samples: &[(usize, Vec<LineSample>)],
+    geometry: &FootballFieldGeometry,
+    lens: Lens,
+) -> Vec<AlignmentCheck> {
+    let by_index: HashMap<usize, &CalibrationFrame> = frames
+        .iter()
+        .map(|frame| (frame.frame_index as usize, frame))
+        .collect();
+    line_samples
+        .iter()
+        .filter_map(|(index, samples)| {
+            let frame = by_index.get(index)?;
+            let samples = undistort_samples(samples, lens);
+            let alignment =
+                measure_alignment(&samples, frame.field_to_video_homography?, geometry)?;
+            Some(AlignmentCheck {
+                timestamp_ms: frame.timestamp_ms,
+                mean_m: alignment.mean_m,
+                worst_line_m: alignment.worst_line_m,
+            })
+        })
+        .collect()
+}
+
+/// Corrige la curvatura de la lente y ajusta la cancha a las lineas blancas, si con eso
+/// mejora. Devuelve la curvatura aplicada (0 = todo sigue igual).
+fn correct_lens(
+    frames: &mut [CalibrationFrame],
+    line_samples: &[(usize, Vec<LineSample>)],
+    geometry: &FootballFieldGeometry,
+    video: ImageSize,
+) -> f64 {
+    let (positions, inputs): (Vec<usize>, Vec<LensFrame>) = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(position, frame)| {
+            Some((
+                position,
+                LensFrame {
+                    index: frame.frame_index as usize,
+                    scene_id: frame.scene_id,
+                    homography: frame.field_to_video_homography?,
+                    fixed: is_fixed_anchor(frame),
+                },
+            ))
+        })
+        .unzip();
+    let Some(refinement) = refine_with_lens(&inputs, line_samples, geometry, video) else {
+        return 0.0;
+    };
+    for (position, homography) in positions.into_iter().zip(refinement.homographies) {
+        frames[position].field_to_video_homography = Some(homography);
+    }
+    refinement.lens.k
+}
+
+/// Los puntos del video como los veria una camara perfecta, que es donde estan las
+/// homografias de un clip con la lente corregida.
+fn undistort_landmarks(landmarks: &mut [DecodedLandmark], lens: Lens) {
+    for landmark in landmarks {
+        landmark.position_px = lens.undistort(landmark.position_px);
+    }
+}
+
+/// Los puntos que se guardan y se ven sobre el video siguen en pixeles del video.
+fn distort_observations(frame: &mut CalibrationFrame, lens: Lens) {
+    for observation in &mut frame.observations {
+        let [x, y] = observation.position_px;
+        let seen = lens.distort(VideoPointPixels { x, y });
+        observation.position_px = [seen.x, seen.y];
+    }
+}
+
 fn run<R: Runtime>(
     app: &AppHandle<R>,
     request: &FieldCalibrationRequest,
@@ -1167,6 +1354,12 @@ fn run<R: Runtime>(
     // Cuadros que ya estan en la cache parcial (al reanudar, los reutilizados).
     let mut cache_written = resumed_frames;
 
+    let tail_anchor_frames = (TAIL_ANCHOR_MS / 1_000.0 * fps).ceil() as usize;
+    let alignment_interval = ((ALIGNMENT_INTERVAL_MS / 1_000.0 * fps).round() as usize).max(1);
+    let mut line_samples: Vec<(usize, Vec<LineSample>)> = Vec::new();
+    // Copia del cuadro anterior: al llegar un corte, es el ultimo de su plano.
+    let mut last_image: Vec<u8> = Vec::new();
+
     let mut index = 0_usize;
     while let Some(frame_data) = reader.next_frame().map_err(|error| error.to_string())? {
         if cancel.load(Ordering::Relaxed) {
@@ -1192,6 +1385,7 @@ fn run<R: Runtime>(
             // ultimo cuadro solo inicializa el estimador para continuar.
             if index + 1 == resumed_frames {
                 let _ = camera.step(&image, &[]);
+                last_image.extend_from_slice(frame_data);
             }
             index += 1;
             continue;
@@ -1200,6 +1394,16 @@ fn run<R: Runtime>(
         motions.push(motion);
         let is_cut = motion.scene_change >= propagation_policy.scene_cut_threshold;
         if is_cut {
+            anchor_scene_tail(
+                &mut frame_slots,
+                &timestamps,
+                &scene_ids,
+                &last_image,
+                (width, height),
+                (&mut proposal, &mut refinement),
+                &geometry,
+                tail_anchor_frames,
+            );
             scene_id = scene_id.saturating_add(1);
             previous = None;
             frames_since_anchor = maximum_propagation_chain;
@@ -1277,6 +1481,12 @@ fn run<R: Runtime>(
             } else {
                 frames_since_anchor = maximum_propagation_chain;
             }
+            if previous.is_some()
+                && index.is_multiple_of(alignment_interval)
+                && let Some(homography) = selected.field_to_video_homography
+            {
+                line_samples.push((index, find_line_samples(&image, homography, &geometry)));
+            }
             frame_slots.push(Some(selected));
         } else {
             previous = None;
@@ -1289,6 +1499,8 @@ fn run<R: Runtime>(
             lost_streak += 1;
             next_lost_retry = index + lost_retry_gap(lost_streak, fps);
         }
+        last_image.clear();
+        last_image.extend_from_slice(frame_data);
         index += 1;
         if index.is_multiple_of(CACHE_CHECKPOINT_FRAMES) {
             persist_cache(
@@ -1322,6 +1534,17 @@ fn run<R: Runtime>(
         }
     }
 
+    anchor_scene_tail(
+        &mut frame_slots,
+        &timestamps,
+        &scene_ids,
+        &last_image,
+        (width, height),
+        (&mut proposal, &mut refinement),
+        &geometry,
+        tail_anchor_frames,
+    );
+
     // Segunda pasada hacia atras: completa los cuadros anteriores a una ancla
     // sin cruzar cortes ni transiciones que Lucas-Kanade marco como dudosas.
     fill_backward(
@@ -1347,6 +1570,7 @@ fn run<R: Runtime>(
 
     let mut frames: Vec<_> = frame_slots.into_iter().flatten().collect();
     smooth_projected_homographies(&mut frames, &geometry, video_size, 2);
+    let lens_curvature = correct_lens(&mut frames, &line_samples, &geometry, video_size);
     finish_cameras(&mut frames, &geometry, video_size);
     // Movimientos de camara por cuadro: con ellos una correccion manual se propaga
     // solo entre sus anclas vecinas, sin volver a decodificar ni inferir.
@@ -1408,6 +1632,13 @@ fn run<R: Runtime>(
         candidate_frames,
         propagated_frames,
         gaps,
+        alignment: alignment_checks(
+            &frames,
+            &line_samples,
+            &geometry,
+            Lens::new(lens_curvature, video_size),
+        ),
+        lens_curvature,
         frames,
     };
     persist(output_path, &file)?;
@@ -1505,7 +1736,8 @@ pub fn field_calibration_save_manual(
         ImageSize::new(file.video_width, file.video_height).map_err(|error| error.to_string())?;
     let geometry = FootballFieldGeometry::new(file.field_length_m, file.field_width_m)
         .map_err(|error| error.to_string())?;
-    let decoded: Vec<_> = request
+    let lens = file.lens()?;
+    let mut decoded: Vec<_> = request
         .points
         .iter()
         .map(|point| DecodedLandmark {
@@ -1518,6 +1750,7 @@ pub fn field_calibration_save_manual(
             source: CalibrationSource::Manual,
         })
         .collect();
+    undistort_landmarks(&mut decoded, lens);
     let attempt = calibrate_landmarks(
         &decoded,
         &geometry,
@@ -1529,7 +1762,8 @@ pub fn field_calibration_save_manual(
         CalibrationPolicy::default(),
     )
     .map_err(|error| error.to_string())?;
-    let frame = attempt.frame;
+    let mut frame = attempt.frame;
+    distort_observations(&mut frame, lens);
     if frame.state == CalibrationFrameState::Rejected {
         return Err("los puntos no forman una geometria de cancha confiable".into());
     }
@@ -1579,7 +1813,9 @@ pub fn field_calibration_improve_frame(
         width,
         height,
     };
-    let decoded = detector.infer(&image).map_err(|error| error.to_string())?;
+    let mut decoded = detector.infer(&image).map_err(|error| error.to_string())?;
+    let lens = file.lens()?;
+    undistort_landmarks(&mut decoded, lens);
     let video =
         ImageSize::new(file.video_width, file.video_height).map_err(|error| error.to_string())?;
     let model_input = manifest.input_size().map_err(|error| error.to_string())?;
@@ -1596,7 +1832,8 @@ pub fn field_calibration_improve_frame(
         CalibrationPolicy::for_model(video, model_input),
     )
     .map_err(|error| error.to_string())?;
-    let frame = attempt.frame;
+    let mut frame = attempt.frame;
+    distort_observations(&mut frame, lens);
     if frame.state == CalibrationFrameState::Rejected {
         return Err("W18 no encontro una geometria confiable en este cuadro".into());
     }
@@ -1621,13 +1858,15 @@ mod tests {
     use super::{FILE_VERSION, fixed_anchors_for};
     use super::{FieldCalibrationJobs, FieldCalibrationStatus, emit};
     use shared_types::models::field_calibration::{
-        CalibrationFrameState, CalibrationSource, FootballLandmark,
+        CalibrationFrame, CalibrationFrameState, CalibrationSource, FootballLandmark,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
     use tauri::Manager;
-    use tracking_engine::calibration::FootballFieldGeometry;
+    use tracking_engine::calibration::{
+        FootballFieldGeometry, Homography, ImageSize, VideoPointPixels, homography_without_lens,
+    };
     use tracking_engine::calibration::PropagationPolicy;
     use tracking_engine::player_tracking::CameraMotion;
     use tracking_engine::player_tracking::camera::FrameMotion;
@@ -1809,6 +2048,8 @@ mod tests {
             candidate_frames: 0,
             propagated_frames: 0,
             gaps: 0,
+            alignment: Vec::new(),
+            lens_curvature: 0.0,
             frames: vec![anchor],
         };
         let key = CalibrationCacheKey {
@@ -1874,6 +2115,8 @@ mod tests {
             candidate_frames: 0,
             propagated_frames: 0,
             gaps: 0,
+            alignment: Vec::new(),
+            lens_curvature: 0.0,
             frames: vec![],
         };
         persist(&path, &file).unwrap();
@@ -1907,6 +2150,85 @@ mod tests {
         .unwrap();
         assert_eq!(saved.state, CalibrationFrameState::Confirmed);
         assert_eq!(saved.source, CalibrationSource::Manual);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// En un clip con la lente corregida los puntos se marcan sobre el video curvo, pero la
+    /// homografia guardada es la de la camara perfecta; al recalibrar vuelve a su forma normal.
+    #[test]
+    fn una_correccion_manual_respeta_la_lente_del_clip() {
+        let path = std::env::temp_dir().join(format!(
+            "tobby-calibration-lente-{}.json",
+            std::process::id()
+        ));
+        let file: FieldCalibrationFile = serde_json::from_value(serde_json::json!({
+            "version": 2, "videoPath": "v.mp4", "startMs": 0.0, "endMs": 1000.0, "fps": 25.0,
+            "videoWidth": 1920, "videoHeight": 1080, "fieldLengthM": 105.0, "fieldWidthM": 68.0,
+            "proposalModel": "small", "refinementModel": "w18", "seconds": 0.0,
+            "confirmedAnchors": 0, "candidateFrames": 0, "propagatedFrames": 0, "gaps": 0,
+            "lensCurvature": -0.035, "frames": []
+        }))
+        .unwrap();
+        persist(&path, &file).unwrap();
+        let lens = file.lens().unwrap();
+        let geometry = FootballFieldGeometry::new(105.0, 68.0).unwrap();
+        let ideal = |landmark| {
+            let point = geometry.point(landmark);
+            VideoPointPixels {
+                x: 100.0 + point.x * 14.0,
+                y: 60.0 + point.y * 12.0,
+            }
+        };
+        let points: Vec<_> = [
+            FootballLandmark::TopLeftCorner,
+            FootballLandmark::TopRightCorner,
+            FootballLandmark::BottomRightCorner,
+            FootballLandmark::BottomLeftCorner,
+            FootballLandmark::HalfwayTop,
+            FootballLandmark::HalfwayBottom,
+        ]
+        .into_iter()
+        .map(|landmark| {
+            let seen = lens.distort(ideal(landmark));
+            ManualLandmarkInput {
+                landmark,
+                x: seen.x,
+                y: seen.y,
+            }
+        })
+        .collect();
+        let marked: Vec<[f64; 2]> = points.iter().map(|point| [point.x, point.y]).collect();
+        let saved = field_calibration_save_manual(ManualCalibrationRequest {
+            output_path: path.to_string_lossy().into_owned(),
+            frame_index: 5,
+            timestamp_ms: 200,
+            scene_id: 0,
+            points,
+        })
+        .unwrap();
+        let project = |matrix, landmark| {
+            Homography {
+                field_to_video: matrix,
+            }
+            .project(geometry.point(landmark))
+            .unwrap()
+        };
+        let matrix = saved.field_to_video_homography.unwrap();
+        let expected = ideal(FootballLandmark::CenterCircleLeft);
+        let actual = project(matrix, FootballLandmark::CenterCircleLeft);
+        assert!((expected.x - actual.x).hypot(expected.y - actual.y) < 0.01);
+        // Los puntos guardados siguen donde se marcaron.
+        for (observation, marked) in saved.observations.iter().zip(marked) {
+            let [x, y] = observation.position_px;
+            assert!((x - marked[0]).hypot(y - marked[1]) < 1.0e-6);
+        }
+
+        let video = ImageSize::new(1_920, 1_080).unwrap();
+        let seen = homography_without_lens(matrix, lens, &geometry, video).unwrap();
+        let expected = lens.distort(ideal(FootballLandmark::TopLeftCorner));
+        let actual = project(seen, FootballLandmark::TopLeftCorner);
+        let distance = (expected.x - actual.x).hypot(expected.y - actual.y);
+        assert!(distance < 25.0, "{distance}");
         let _ = std::fs::remove_file(path);
     }
 
@@ -1994,6 +2316,29 @@ mod tests {
     }
 
     #[test]
+    fn solo_mide_el_final_de_un_plano_que_viene_arrastrado() {
+        let frame = |index: u32, state| CalibrationFrame {
+            frame_index: index,
+            timestamp_ms: index * 80,
+            scene_id: 0,
+            state,
+            source: CalibrationSource::Automatic,
+            observations: vec![],
+            field_to_video_homography: None,
+            camera: None,
+            quality: None,
+        };
+        let anchor = frame(0, CalibrationFrameState::Confirmed);
+        let moved = |index| Some(frame(index, CalibrationFrameState::Propagated));
+        let slots = vec![Some(anchor.clone()), moved(1), moved(2), moved(3)];
+        assert_eq!(super::scene_tail_to_anchor(&slots, 3), Some(3));
+        // Recien medido, o sin cancha: no hay deriva que corregir.
+        assert_eq!(super::scene_tail_to_anchor(&slots[..2], 3), None);
+        assert_eq!(super::scene_tail_to_anchor(&[Some(anchor), None], 1), None);
+        assert_eq!(super::scene_tail_to_anchor(&[], 1), None);
+    }
+
+    #[test]
     fn sin_cancha_reintenta_cada_vez_menos_seguido() {
         assert_eq!(lost_retry_gap(1, 12.5), 1);
         assert_eq!(lost_retry_gap(2, 12.5), 1);
@@ -2043,6 +2388,8 @@ mod tests {
             candidate_frames: 0,
             propagated_frames: 0,
             gaps: 0,
+            alignment: Vec::new(),
+            lens_curvature: 0.0,
             frames: vec![shared_types::models::field_calibration::CalibrationFrame {
                 frame_index: 2,
                 timestamp_ms: 80,
@@ -2190,6 +2537,8 @@ mod tests {
             candidate_frames: 0,
             propagated_frames: 18,
             gaps: 0,
+            alignment: Vec::new(),
+            lens_curvature: 0.0,
             frames,
         };
         let motion = super::CachedMotion {

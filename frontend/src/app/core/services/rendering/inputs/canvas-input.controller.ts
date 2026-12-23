@@ -182,7 +182,7 @@ export class CanvasInputController {
       if (!camera.visible) continue;
       camera.updateMatrixWorld();
       object.updateWorldMatrix(true, false);
-      setRayFromCamera(raycaster, ndc, camera);
+      setRayFromCamera(raycaster, camera === this.engine.getActiveCamera3d() ? this.engine.activeCameraNdc(ndc) : ndc, camera);
       const intersection = raycaster.intersectObject(object, false)[0];
       if (intersection)
         hits.push({

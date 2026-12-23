@@ -5,6 +5,8 @@ mod football_geometry;
 mod heatmap_decoder;
 mod homography;
 mod inference;
+mod lens;
+mod line_alignment;
 mod model_manifest;
 mod pipeline;
 mod projection;
@@ -29,6 +31,8 @@ pub use homography::{
     estimate_homography_ransac, estimate_homography_ransac_where,
 };
 pub use inference::{CalibrationDevice, FieldDetector, FieldDetectorError};
+pub use lens::{Lens, LensFrame, LensRefinement, homography_without_lens, refine_with_lens};
+pub use line_alignment::{LineAlignment, LineSample, find_line_samples, measure_alignment, undistort_samples};
 pub use model_manifest::{
     CalibrationModelManifest, ChannelLandmark, ColorOrder, ManifestError, ModelRole, ResizeMode,
     TensorNormalization, small_v2_manifest, w18_manifest,
