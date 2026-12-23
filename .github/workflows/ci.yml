@@ -31,6 +31,8 @@ jobs:
           python -c "import json, pathlib; base = pathlib.Path('desktop/src-tauri'); [ (base / src).touch() for src in json.load(open(base / 'tauri.conf.json', encoding='utf-8'))['bundle'].get('resources', {}) ]"
           ls desktop/src-tauri/binaries
       - run: cargo build --workspace --verbose
+      # Las pruebas #[ignore] necesitan FFmpeg, los modelos o videos reales: se corren a mano.
+      - run: cargo test --workspace --no-fail-fast
 
   frontend:
     runs-on: ubuntu-latest
@@ -43,4 +45,6 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: frontend
       - run: npm run build
+        working-directory: frontend
+      - run: npm test -- --watch=false
         working-directory: frontend
