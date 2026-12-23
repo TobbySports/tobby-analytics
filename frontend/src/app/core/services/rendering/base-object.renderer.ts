@@ -301,6 +301,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     this.onUpdate(timeCode);
     this._applyTracking();
     this._applyAnimationTransforms();
+    this.onPlaced();
     if (this._opacityIsDirty) {
       this._opacityIsDirty = false;
       this.setOpacity(this._localOpacity, true);
@@ -893,6 +894,8 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   protected onDestroy(): void {}
   protected onResize(_width: number, _height: number): void {}
   protected onUpdate(_timeCode: ReadonlyTimeCode | null): void {}
+  /** El objeto ya está en su sitio de este cuadro (con el jugador que sigue y sus animaciones). */
+  protected onPlaced(): void {}
   protected onOpacity(_opacity: number): void {}
   protected on3dPerspective(_is3d: boolean): void {}
   protected onMedia(): void {}

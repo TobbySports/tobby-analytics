@@ -540,6 +540,34 @@ describe('conexion con el reproductor', () => {
     return item;
   }
 
+  it('al saltar en pausa, el anillo va a los pies del jugador en el cuadro que llega después', () => {
+    const { playback, controller } = canvasFor();
+    const video = document.createElement('video');
+    let shown = 0;
+    Object.defineProperties(video, { currentTime: { get: () => shown }, paused: { value: true }, seeking: { value: false } });
+    controller.setMediaElement('m-t1', video);
+    vi.spyOn(controller.videoRenderers[0], 'media', 'get').mockReturnValue({ id: 'm-t1' } as any);
+    const boxOf = (_: string, seconds: number) => { const u = seconds < 1 ? 0.2 : 0.6; return { id: 7, u1: u, u2: u + 0.1, v1: 0.3, v2: 0.5 }; };
+    controller.setPlayerPositionSource({ boxOf, boxesAt: () => [] } as any);
+    controller.setAnnotations([doc('annotation|sigue', VideoComponentType.Ring, createRingAnnotationOptions({ isTracking: { checked: true }, trackIds: { values: ['7'] }, position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } } } as any, null, null, null, null))]);
+    const clock = { t: performance.now() + 100 };
+    (playback as any)._now = () => clock.t;
+    playback.startAnimation();
+    playback.animate();
+    clock.t += 40;
+    playback.animate();
+    const ring = controller.engine.getRendererObject('annotation|sigue') as BaseObjectRenderer;
+    const before = ring.rootGroupObject.position.x;
+    // El tiempo del reproductor ya no cambia: solo llega el cuadro nuevo.
+    shown = 3;
+    clock.t += 40;
+    playback.animate();
+    const foot = (controller as any)._playerPosition('7');
+    expect(foot.x).not.toBeCloseTo(before);
+    expect(ring.rootGroupObject.position.x).toBeCloseTo(foot.x);
+    controller.tearDown();
+  });
+
   it('no guarda visualizaciones 3D sin calibración activa y explica el motivo', () => {
     const rejected = vi.fn();
     const { controller, save } = canvasFor({ onDrawingRejected: rejected });
@@ -621,6 +649,30 @@ describe('conexion con el reproductor', () => {
     expect(rejected).not.toHaveBeenCalled();
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.calls[0][0].options.fieldPosition).toEqual({ x: 0.42, y: 0.31 });
+    controller.tearDown();
+  });
+
+  it('el Círculo del catálogo queda sobre el césped donde se arrastró, y sin cancha donde se ve', () => {
+    let id = 0;
+    const circle = () => doc(`annotation|circle-${id++}`, VideoComponentType.Circle, createCircleOptions({ is3d: { checked: true } } as any, null, 'circle', null, null));
+    const { controller, save, emit } = canvasFor({ newAnnotation: circle });
+    const drag = () => {
+      controller.setDrawingTool('circle');
+      emit('dragstart', { x: 0.4, y: 0.6 });
+      emit('dragend', { x: 0.8, y: 0.4 });
+      return save.mock.calls.at(-1)![0].options;
+    };
+    const plain = drag();
+    expect(plain.position.x.value).toBeCloseTo(0.6);
+    expect(plain.radius.x.value).toBeCloseTo(0.2);
+
+    vi.spyOn(controller as any, '_hasActiveFieldCalibration').mockReturnValue(true);
+    vi.spyOn(controller.engine, 'groundPointAtCanvas').mockImplementation((x: number, y: number) => ({ x: x / 2 + 0.1, y: y / 4 }) as any);
+    const ground = drag();
+    expect(ground.position.x.value).toBeCloseTo(0.4);
+    expect(ground.position.y.value).toBeCloseTo(0.125);
+    expect(ground.radius.x.value).toBeCloseTo(0.1);
+    expect(ground.radius.y.value).toBeCloseTo(0.025);
     controller.tearDown();
   });
 

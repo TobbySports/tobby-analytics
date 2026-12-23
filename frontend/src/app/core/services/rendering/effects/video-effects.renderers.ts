@@ -224,6 +224,11 @@ export class MagnifierRenderer extends BaseObjectRenderer<MagnifierOptions> {
     this._material.dispose();
   }
 
+  /** La zona que se amplía sale de dónde quedó la lupa: antes de seguir al jugador sería la del cuadro anterior. */
+  protected override onPlaced(): void {
+    this._updateSource();
+  }
+
   /** Textura del video y zona a ampliar (el punto donde esta la lupa). */
   private _updateSource(): void {
     const source = findVideoSource(this);

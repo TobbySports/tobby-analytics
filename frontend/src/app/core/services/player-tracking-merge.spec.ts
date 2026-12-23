@@ -3,7 +3,7 @@ import type { AnnotationDocument } from './database/annotation-database';
 import type { PlayerTrackingFile } from './automated-tracking-data.service';
 import { mergeSegment } from './player-tracking-merge';
 import { AnnotationType } from '../models/rendering/annotation-type.model';
-import { detachChromaPieces, expandTrackCopies, looseRadarGroups, trackCopySource } from './rendering/playback-canvas.controller';
+import { detachChromaPieces, expandTrackCopies, looseRadarGroups, trackCopyIndex, trackCopySource } from './rendering/playback-canvas.controller';
 import { toggleTrack, trackListChanges } from './rendering/element-settings/track-list';
 
 type Track = PlayerTrackingFile['tracks']['tracks'][number];
@@ -93,6 +93,22 @@ describe('anclar dibujos a jugadores', () => {
     // Sin cambios, las copias se reutilizan (no se rehacen los dibujos).
     const again = expandTrackCopies([ring, line], cache);
     expect(again[2]).toBe(out[2]);
+  });
+
+  it('un rótulo con tres jugadores lleva su texto en cada copia; las estelas también se repiten', () => {
+    const doc = (id: string, innerType: string, parentId: string | null, values: string[] = []) =>
+      ({ _id: id, innerType, parentId, options: { isTracking: { checked: values.length > 0 }, trackIds: { values } } }) as unknown as AnnotationDocument;
+    const cache = new Map<string, AnnotationDocument>();
+    const scene = [doc('rotulo', 'shape-planar', null, ['1', '2', '3']), doc('texto', 'text', 'rotulo'), doc('estela', 'future-trail', null, ['4', '5'])];
+    const out = expandTrackCopies(scene, cache);
+    const parents = new Map(out.map((v) => [v._id, v.parentId]));
+    expect(parents.get('texto')).toBe('rotulo');
+    expect(parents.get('texto~jugador~1')).toBe('rotulo~jugador~1');
+    expect(parents.get('texto~jugador~2')).toBe('rotulo~jugador~2');
+    expect((out.find((v) => v._id === 'estela~jugador~1')!.options as any).trackIds.values).toEqual(['5']);
+    expect([trackCopyIndex('estela'), trackCopyIndex('estela~jugador~1')]).toEqual([0, 1]);
+    const again = expandTrackCopies(scene, cache);
+    expect(again.every((v, i) => v === out[i])).toBe(true);
   });
 
   it('un grupo con radar deja sueltas sus piezas; oculto, se quitan todas', () => {

@@ -399,6 +399,34 @@ describe('transiciones', () => {
     expect(box.opacity).toBeCloseTo(0.24);
     subscription.unsubscribe();
   });
+
+  it('al exportar, los bordes de un dibujo no destellan aunque se avance cuadro a cuadro', () => {
+    const borders = (continuous: boolean) => {
+      const animations = new RendererAnimationEngine();
+      const engine = createEngine();
+      const box = new Box(createContext(engine, animations), 'b', {
+        hasTransitionIn: { checked: true },
+        transitionsIn: { values: [fade(AnimationType.In)] },
+        hasTransitionOut: { checked: true },
+        transitionsOut: { values: [{ ...fade(AnimationType.Out), id: 'salida', targetParams: [{ container: 'opacity', from: 1, to: 0 }] }] },
+      });
+      box.create();
+      const playback = new Playback('p', PlaybackKind.Annotation);
+      playback.setTimes('t', { start: 0, startOffset: 0, end: 10000, endOffset: 0, fps: 25, length: 10000 });
+      const subscription = connectPlaybackToEngine(playback, engine, animations, undefined, undefined, continuous);
+      const range = box.getAnimationTimeRange()!;
+      const at = (time: number) => {
+        playback.seekTime(time, false, false, true);
+        return box.opacity;
+      };
+      const values = [at(range.start), at(range.end)];
+      subscription.unsubscribe();
+      return values;
+    };
+    // En pausa se ve completo justo en el borde, para poder editarlo.
+    expect(borders(false)).toEqual([1, 1]);
+    expect(borders(true)).toEqual([0, 0]);
+  });
 });
 
 describe('curvas de aceleracion', () => {
