@@ -1,5 +1,8 @@
-import { AfterViewInit, Component, computed, effect, ElementRef, input, OnDestroy, output, signal, untracked, viewChild } from '@angular/core';
+import { AfterViewInit, Component, computed, effect, ElementRef, input, linkedSignal, OnDestroy, output, signal, untracked, viewChild } from '@angular/core';
 import { formatSequenceTime } from '../../utils/time.utils';
+import { layoutTimelineRows, type TimelineRow, type TimelineRowMemory } from './timeline-rows';
+
+export { packTimelineRows } from './timeline-rows';
 
 export interface TimelineItem {
   id: string;
@@ -147,47 +150,6 @@ export interface TimelineStripMarker {
   label: string;
 }
 
-/** Una fila: un encabezado o varias barras que no se superponen. */
-interface TimelineRow { key: string; heading?: 'event' | 'drawing' | 'pause'; items: TimelineItem[]; depth: number; lane?: TimelineLane }
-
-/**
- * Filas como en Metrica: los hermanos que no se superponen comparten fila
- * (la primera donde entren); un grupo desplegado va en su propia fila con
- * sus hijos debajo, un nivel más adentro.
- */
-export function packTimelineRows(items: readonly TimelineItem[], kind: 'event' | 'drawing' | 'pause'): TimelineRow[] {
-  const ids = new Set(items.map(item => item.id));
-  const children = new Map<string | null, TimelineItem[]>();
-  for (const item of items) {
-    const parent = item.parentId && ids.has(item.parentId) ? item.parentId : null;
-    const list = children.get(parent);
-    if (list) list.push(item); else children.set(parent, [item]);
-  }
-  const rows: TimelineRow[] = [];
-  const visit = (parent: string | null, depth: number) => {
-    let block: { items: TimelineItem[]; end: number }[] = [];
-    const flush = () => {
-      block.forEach((row, index) => rows.push({ key: `${kind}:${parent ?? 'root'}:${rows.length}:${row.items[0].id}:${index}`, items: row.items, depth }));
-      block = [];
-    };
-    // Por inicio: así "entra en la fila" es sólo comparar con la última barra de esa fila.
-    const siblings = [...(children.get(parent) ?? [])].sort((a, b) => a.start - b.start || a.end - b.end);
-    for (const item of siblings) {
-      if (item.hasChildren && item.expanded && depth < 32) {
-        flush();
-        rows.push({ key: `${kind}:group:${item.id}`, items: [item], depth });
-        visit(item.id, depth + 1);
-        continue;
-      }
-      const row = block.find(candidate => candidate.end <= item.start);
-      if (row) { row.items.push(item); row.end = item.end; } else block.push({ items: [item], end: item.end });
-    }
-    flush();
-  };
-  visit(null, 0);
-  return rows;
-}
-
 export interface TimelineIntervalEdit {
   item: TimelineItem;
   start: number;
@@ -206,6 +168,8 @@ interface DragState {
   mode: DragMode;
   x: number;
   y: number;
+  /** Desplazamiento de la vista al empezar: lo que avance después también cuenta. */
+  scroll: number;
   start: number;
   end: number;
   pointerId: number;
@@ -232,6 +196,9 @@ function capturePointer(element: Element | null, pointerId: number): void {
 
 /** Píxeles que hay que mover antes de que un clic se vuelva arrastre. */
 export const DragThresholdPx = 5;
+/** Junto al borde (px), arrastrar hace avanzar la vista, hasta tantos px por cuadro. */
+const EdgeScrollPx = 32;
+const EdgeScrollStep = 18;
 /** Zoom por defecto y límites, en píxeles por segundo. */
 export const DefaultZoom = 24;
 export const MaxZoom = 400;
@@ -489,11 +456,11 @@ const WheelZoomStep = 0.1;
     /* La regla queda encima de la columna de códigos (que se desplaza por debajo al bajar). */
     .ruler { position: sticky; top: 0; height: 2rem; background: var(--tl-bg); border-bottom: 1px solid var(--tl-line); cursor: crosshair; user-select: none; z-index: 9; }
     /* Piezas que ocupan todo el alto de su fila (una sola regla: el CSS de la línea de tiempo roza el límite de 8 kB). */
-    .tick, .minor, .focus-band, .recording-overlay, .playhead, .playhead::before, .handle { position: absolute; top: 0; bottom: 0; }
+    .tick, .minor, .focus-band, .recording-overlay, .playhead, .playhead::before, .lane-tools, .lane-column, .needle-cap, .focus-grip, .media-bar, .handle { position: absolute; top: 0; bottom: 0; }
     .tick { border-left: 1px solid #3a4a66; padding: .45rem 0 0 .25rem; font-size: .8rem; color: var(--tl-muted); white-space: nowrap; }
     .minor { border-left: 1px solid #253350; }
     .focus-band { background: #22d3ee14; pointer-events: none; }
-    .focus-grip { position: absolute; top: 0; height: 5px; background: #22d3ee88; cursor: grab; touch-action: none; z-index: 5; }
+    .focus-grip { height: 5px; background: #22d3ee88; cursor: grab; touch-action: none; z-index: 5; }
     .focus-grip:active { cursor: grabbing; }
     /* Marcadores del tramo: ▶ al inicio y ◀ al final, celestes. */
     .focus-handle { position: absolute; top: .45rem; width: 10px; height: 1rem; z-index: 6; cursor: ew-resize; touch-action: none; background: var(--tl-accent);
@@ -502,20 +469,20 @@ const WheelZoomStep = 0.1;
     .focus-handle:focus-visible { outline: 2px solid #fff; }
     .recording-overlay { background: #ff2d2d33; border-left: 2px solid #ff2d2d; z-index: 4; pointer-events: none; }
     .playhead.recording { background: #ff2d2d; }
-    .playhead { width: 2px; margin-left: -1px; background: var(--tl-needle); z-index: 10; cursor: ew-resize; touch-action: none; }
-    /* Zona más ancha para agarrar la aguja sin tener que apuntar al píxel. */
-    .playhead::before { content: ''; left: -5px; right: -5px; }
+    /* La aguja se agarra en la regla; sobre las filas deja pasar el clic, para poder recortar la barra que tiene debajo. */
+    .playhead { width: 2px; margin-left: -1px; background: var(--tl-needle); z-index: 10; cursor: ew-resize; touch-action: none; pointer-events: none; }
+    .playhead::before { content: ''; left: -5px; right: -5px; height: 2rem; pointer-events: auto; }
     /* Agarradera arriba (en la regla) y círculo abajo, como la aguja de Metrica. */
-    .needle-cap { position: absolute; top: 0; left: -6px; width: 14px; height: 16px; background: #dfe7f5; border: 1px solid #6b7a94;
+    .needle-cap { left: -6px; width: 14px; height: 16px; background: #dfe7f5; border: 1px solid #6b7a94;
       clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); }
     .playhead::after { content: ''; position: absolute; bottom: 0; left: -5px; width: 10px; height: 10px; border-radius: 50%;
       border: 1px solid #dfe7f5; background: var(--tl-lane); box-sizing: border-box; }
     .strip-bar { position: absolute; height: 4px; z-index: 2; pointer-events: none; opacity: .9; }
     .media-lane { position: absolute; left: 0; right: 0; height: 22px; overflow: hidden; background: var(--tl-lane); }
-    .media-bar { position: absolute; top: 0; height: 20px; background: #2f4f8f; z-index: 1; }
+    .media-bar { height: 20px; background: #2f4f8f; z-index: 1; }
     .media-label { position: absolute; top: 1px; padding: 0 .5rem; font-size: .9rem; color: #fff; white-space: nowrap; pointer-events: none; }
     /* Columna de códigos: tapa la parte del tiempo que pasa por detrás al desplazar. */
-    .lane-column { position: absolute; top: 0; z-index: 7; background: var(--tl-panel); border-right: 1px solid var(--tl-line); }
+    .lane-column { z-index: 7; background: var(--tl-panel); border-right: 1px solid var(--tl-line); }
     .lane-label { position: absolute; top: 2px; z-index: 8; height: calc(2rem - 5px); padding: 0; display: flex; align-items: stretch; box-sizing: border-box;
       font: inherit; font-size: .8rem; background: var(--lane-color, #2e4580); border: 1px solid #0d1424; border-radius: 2px; cursor: pointer; text-align: left; }
     .lane-label.selected { border-color: #fff; box-shadow: inset 0 0 0 1px #fff; }
@@ -537,7 +504,7 @@ const WheelZoomStep = 0.1;
     /* Como Metrica en codificación: el evento elegido con borde blanco y el que se reproduce, celeste. */
     .bar.event.selected { outline-color: #fff; }
     .bar.playing { outline: 2px solid var(--tl-accent); box-shadow: 0 0 6px var(--tl-accent); z-index: 1; }
-    .lane-tools { position: absolute; top: 0; bottom: 0; z-index: 7; display: flex; align-items: center; justify-content: flex-end; gap: .25rem; padding: 0 .35rem;
+    .lane-tools { z-index: 7; display: flex; align-items: center; justify-content: flex-end; gap: .25rem; padding: 0 .35rem;
       box-sizing: border-box; background: var(--tl-panel); border-right: 1px solid var(--tl-line); }
     .tool { width: 1.6rem; height: 1.3rem; padding: 0; border: 1px solid var(--tl-line); border-radius: 4px; background: #121b2e; color: var(--tl-text); font-size: .8rem; cursor: pointer; }
     .tool.on { background: #2f6f86; border-color: var(--tl-accent); }
@@ -674,12 +641,13 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   private readonly content = viewChild<ElementRef<HTMLDivElement>>('content');
   private lastScrub: number | null = null;
   private readonly focusPreview = signal<{ start: number; end: number } | null>(null);
-  private focusDrag: { edge: FocusEdge; x: number; start: number; end: number; pointerId: number } | null = null;
+  private focusDrag: { edge: FocusEdge; x: number; scroll: number; start: number; end: number; pointerId: number } | null = null;
   private readonly scrollLeft = signal(0);
   private readonly viewportWidth = signal(900);
   private readonly scrollTop = signal(0);
   private readonly viewportHeight = signal(320);
   private scrubbingPointer: number | null = null;
+  private scrubX = 0;
   private resizeObserver: ResizeObserver | null = null;
   protected readonly format = (ms: number) => formatSequenceTime(ms, 2);
   /** Duración de un cuadro: los tiempos que se arrastran caen siempre en un cuadro. */
@@ -703,27 +671,36 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const track = this.showTrackTabs() ? this.track() : 'all';
     return this.items().filter(item => track === 'all' || (track === 'drawing' ? item.kind !== 'event' : item.kind === 'event'));
   });
-  protected readonly rows = computed(() => {
-    const items = this.filteredItems();
-    const rows: TimelineRow[] = [];
-    const lanes = this.lanes();
-    for (const kind of ['pause', 'event', 'drawing'] as const) {
-      const group = items.filter(item => item.kind === kind);
-      if (kind === 'event' && this.showLanes()) {
-        // Como Metrica: una sola fila por código; los eventos que se solapan se pisan (el último encima).
-        // Mientras se arrastra un evento a otra fila, se ve ya en esa fila.
-        const moved = this.laneOverride();
-        const laneOf = (item: TimelineItem) => (moved && moved.ids.has(item.id) ? moved.laneId : item.laneId);
-        for (const lane of lanes) {
-          const own = group.filter(item => laneOf(item) === lane.id).sort((a, b) => a.start - b.start || a.end - b.end);
-          rows.push({ key: `lane:${lane.id}`, items: own, depth: 0, lane });
+  /** Filas y dónde quedó cada barra: editar una no cambia de fila a las demás. Se ve igual al arrastrar que al soltar. */
+  private readonly rowLayout = linkedSignal<
+    { items: readonly TimelineItem[]; lanes: readonly TimelineLane[] | null; moved: { ids: ReadonlySet<string>; laneId: string } | null; preview: ReadonlyMap<string, { start: number; end: number }> | null },
+    { rows: TimelineRow[]; memory: TimelineRowMemory }
+  >({
+    source: () => ({ items: this.filteredItems(), lanes: this.showLanes() ? this.lanes() : null, moved: this.laneOverride(), preview: this.preview() }),
+    computation: ({ items, lanes, moved, preview }, previous) => {
+      const rows: TimelineRow[] = [];
+      let memory: TimelineRowMemory = previous?.value.memory ?? new Map();
+      for (const kind of ['pause', 'event', 'drawing'] as const) {
+        const group = items.filter(item => item.kind === kind);
+        if (kind === 'event' && lanes) {
+          // Como Metrica: una sola fila por código; los eventos que se solapan se pisan (el último encima).
+          // Mientras se arrastra un evento a otra fila, se ve ya en esa fila.
+          const laneOf = (item: TimelineItem) => (moved && moved.ids.has(item.id) ? moved.laneId : item.laneId);
+          for (const lane of lanes) {
+            const own = group.filter(item => laneOf(item) === lane.id).sort((a, b) => a.start - b.start || a.end - b.end);
+            rows.push({ key: `lane:${lane.id}`, items: own, depth: 0, lane });
+          }
+          continue;
         }
-        continue;
+        if (!group.length) continue;
+        const layout = layoutTimelineRows(group, kind, memory, item => preview?.get(item.id) ?? item);
+        memory = layout.memory;
+        rows.push({ key: `group:${kind}`, heading: kind, items: [], depth: 0 }, ...layout.rows);
       }
-      if (group.length) rows.push({ key: `group:${kind}`, heading: kind, items: [], depth: 0 }, ...packTimelineRows(group, kind));
-    }
-    return rows;
+      return { rows, memory };
+    },
   });
+  protected readonly rows = computed(() => this.rowLayout().rows);
   protected readonly contentHeight = computed(() => 32 + this.mediaHeight() + this.rows().length * 32);
   protected readonly visibleRows = computed(() => {
     const rows = this.rows();
@@ -781,6 +758,20 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
       const time = this.time();
       untracked(() => { if (this.followLive()) this.followNeedle(time); });
     });
+    // Lo que se elige fuera de la línea de tiempo (o se acaba de agregar) se trae a la vista.
+    let chosen: ReadonlySet<string> | null = null;
+    effect(() => {
+      const selected = this.items().filter(item => item.selected).map(item => item.id);
+      const added = chosen ? selected.filter(id => !chosen!.has(id)) : [];
+      chosen = new Set(selected);
+      if (added.length !== 1) return;
+      // Después de dibujar la fila; si se eligió con el ratón aquí, ya se ve.
+      setTimeout(() => {
+        if (this.hasGesture()) return;
+        this.revealRow(this.rows().findIndex(row => row.items.some(item => item.id === added[0])));
+        this.onScroll();
+      });
+    });
     effect(() => {
       const windowMs = this.zoomWindowMs();
       const time = this.time();
@@ -792,18 +783,23 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     });
   }
 
+  /** Escape antes que nadie (los atajos generales se lo quedan para salir de pantalla completa): corta el gesto o quita la selección. */
+  private readonly onEscape = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    if (this.hasGesture()) this.cancelGestures();
+    else if (this.hovered && this.ownsKeys(event) && this.items().some(item => item.selected)) this.shortcutCommand.emit('deselect');
+    else return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
   private readonly onKeydown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape' && this.hasGesture()) {
-      event.preventDefault();
-      this.cancelGestures();
-      return;
-    }
     this.zoomShortcut(event) || this.commandShortcut(event);
   };
   private readonly onWindowBlur = () => this.cancelGestures();
   private readonly onVisibility = () => { if (document.visibilityState === 'hidden') this.cancelGestures(); };
 
   ngAfterViewInit(): void {
+    document.addEventListener('keydown', this.onEscape, true);
     document.addEventListener('keydown', this.onKeydown);
     window.addEventListener('blur', this.onWindowBlur);
     document.addEventListener('visibilitychange', this.onVisibility);
@@ -818,6 +814,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   ngOnDestroy(): void {
     this.stopDocumentDrag?.();
     this.resizeObserver?.disconnect();
+    document.removeEventListener('keydown', this.onEscape, true);
     document.removeEventListener('keydown', this.onKeydown);
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('visibilitychange', this.onVisibility);
@@ -830,8 +827,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     if (!el) return;
     const width = (el.clientWidth || this.viewportWidth()) - this.gutter();
     this.zoom.set(Math.max(this.minZoom(), Math.min(this.maxZoom(), width / (windowMs / 1000))));
-    el.scrollLeft = Math.max(0, this.x(Math.max(this.start(), time - 15_000)));
-    this.onScroll();
+    this.scrollToX(this.x(Math.max(this.start(), time - 15_000)));
   }
 
   private followNeedle(time: number): void {
@@ -889,6 +885,33 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   private hasGesture(): boolean {
     return !!this.dragState() || !!this.focusDrag || this.scrubbingPointer !== null || !!this.laneDrag() || !!this.zoombarDrag;
   }
+
+  /**
+   * Con el puntero junto a un borde (yendo hacia él), la vista avanza sola y el gesto sigue.
+   * `follow` repite el gesto con el mismo puntero sobre la vista ya corrida.
+   */
+  private scrollAtEdge(event: PointerEvent, fromX: number, follow: (event: PointerEvent) => void): void {
+    this.edgeStep = () => {
+      const el = this.viewport()?.nativeElement;
+      const rect = el?.getBoundingClientRect();
+      if (!el || !rect?.width || !this.hasGesture()) return false;
+      const right = event.clientX - (rect.right - EdgeScrollPx);
+      const left = rect.left + this.gutter() + EdgeScrollPx - event.clientX;
+      const depth = event.clientX > fromX ? right : event.clientX < fromX ? -left : 0;
+      if (event.clientX > fromX ? right <= 0 : left <= 0) return false;
+      const before = el.scrollLeft;
+      el.scrollLeft += Math.sign(depth) * Math.ceil(Math.min(1, Math.abs(depth) / EdgeScrollPx) * EdgeScrollStep);
+      if (el.scrollLeft === before) return false;
+      this.onScroll();
+      follow(event);
+      return true;
+    };
+    if (this.edgeFrame) return;
+    const tick = () => { this.edgeFrame = this.edgeStep?.() ? requestAnimationFrame(tick) : 0; };
+    this.edgeFrame = requestAnimationFrame(tick);
+  }
+  private edgeStep: (() => boolean) | null = null;
+  private edgeFrame = 0;
 
   private cancelGestures(): void {
     this.stopDocumentDrag?.();
@@ -1028,18 +1051,22 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const el = this.viewport()?.nativeElement;
     if (!el) return;
     if (laneId) {
-      const index = this.rows().findIndex(row => row.lane?.id === laneId);
-      if (index >= 0) {
-        const top = 32 + this.mediaHeight() + index * 32;
-        if (top < el.scrollTop + 32 + this.mediaHeight()) el.scrollTop = Math.max(0, top - 32 - this.mediaHeight());
-        else if (top + 32 > el.scrollTop + el.clientHeight) el.scrollTop = top + 32 - el.clientHeight;
-      }
+      this.revealRow(this.rows().findIndex(row => row.lane?.id === laneId));
     }
     if (time !== null) {
       const x = this.x(time);
       if (x < el.scrollLeft + this.gutter() || x > el.scrollLeft + el.clientWidth - 40) el.scrollLeft = Math.max(0, x - this.gutter() - 40);
     }
     this.onScroll();
+  }
+
+  /** Sube o baja lo justo para que se vea esa fila. */
+  private revealRow(index: number): void {
+    const el = this.viewport()?.nativeElement;
+    if (!el || index < 0) return;
+    const top = 32 + this.mediaHeight() + index * 32;
+    if (top < el.scrollTop + 32 + this.mediaHeight()) el.scrollTop = Math.max(0, top - 32 - this.mediaHeight());
+    else if (top + 32 > el.scrollTop + el.clientHeight) el.scrollTop = top + 32 - el.clientHeight;
   }
 
   protected toggleMenu(track: TimelineTrack): void {
@@ -1083,8 +1110,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     if (seconds <= 0) return;
     const startSeconds = left / drag.width * (this.end() - this.start()) / 1000;
     this.changeZoom((el.clientWidth - this.gutter()) / seconds);
-    el.scrollLeft = Math.max(0, startSeconds * this.zoom());
-    this.onScroll();
+    this.scrollToX(startSeconds * this.zoom());
   }
 
   protected endZoombar(event: PointerEvent): void {
@@ -1106,13 +1132,19 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     event.stopPropagation();
     capturePointer(event.currentTarget as HTMLElement, event.pointerId);
     const interval = this.focusInterval();
-    this.focusDrag = { edge, x: event.clientX, start: interval.start, end: interval.end, pointerId: event.pointerId };
+    this.focusDrag = { edge, x: event.clientX, scroll: this.scrollLeft(), start: interval.start, end: interval.end, pointerId: event.pointerId };
   }
 
   protected moveFocusDrag(event: PointerEvent): void {
     const drag = this.focusDrag;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const delta = Math.round((event.clientX - drag.x) / this.zoom() * 1000);
+    this.scrollAtEdge(event, drag.x, next => this.dragFocusTo(next));
+    this.dragFocusTo(event);
+  }
+  private dragFocusTo(event: PointerEvent): void {
+    const drag = this.focusDrag;
+    if (!drag) return;
+    const delta = Math.round((event.clientX - drag.x + this.scrollLeft() - drag.scroll) / this.zoom() * 1000);
     const frame = Math.max(1, Math.round(1000 / Math.max(1, this.fps())));
     if (drag.edge === 'move') {
       const length = drag.end - drag.start;
@@ -1198,7 +1230,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const el = this.viewport()?.nativeElement;
     const width = (el?.clientWidth || this.viewportWidth()) - this.gutter();
     this.changeZoom(width / Math.max(0.001, (to - from) / 1000));
-    if (el) { el.scrollLeft = Math.max(0, (from - this.start()) / 1000 * this.zoom()); this.onScroll(); }
+    if (el) this.scrollToX((from - this.start()) / 1000 * this.zoom());
   }
   /** Cambia el zoom dejando quieto el tiempo que está en `anchorX` (por defecto, el centro de la vista). */
   private changeZoom(value: number, anchorX?: number): void {
@@ -1210,7 +1242,14 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const offset = Math.max(gutter, anchorX ?? (el ? (el.clientWidth + gutter) / 2 : 0));
     const anchorSeconds = el ? (el.scrollLeft + offset - gutter) / old : 0;
     this.zoom.set(next);
-    if (el) el.scrollLeft = Math.max(0, anchorSeconds * next - offset + gutter);
+    this.scrollToX(anchorSeconds * next - offset + gutter);
+  }
+  /** Desplaza después de un cambio de zoom: el ancho nuevo se aplica ya, o el navegador recorta la posición al ancho anterior. */
+  private scrollToX(left: number): void {
+    const content = this.content()?.nativeElement;
+    if (content) content.style.width = `${this.contentWidth()}px`;
+    const el = this.viewport()?.nativeElement;
+    if (el) el.scrollLeft = Math.max(0, left);
     this.onScroll();
   }
   protected onScroll(): void {
@@ -1246,6 +1285,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   protected moveRulerPointer(event: PointerEvent): void {
     if (this.scrubbingPointer !== event.pointerId) return;
     event.stopPropagation();
+    this.scrollAtEdge(event, this.scrubX, next => this.seekOnRuler(next));
     this.seekOnRuler(event);
   }
   protected endRulerPointer(event: PointerEvent): void {
@@ -1255,6 +1295,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   }
   private startScrub(event: PointerEvent): void {
     this.scrubbingPointer = event.pointerId;
+    this.scrubX = event.clientX;
     capturePointer(event.currentTarget as HTMLElement, event.pointerId);
     this.seekOnRuler(event);
   }
@@ -1293,7 +1334,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const members = moving.map(member => ({ item: member, start: member.start, end: member.end }));
     capturePointer((event.currentTarget as HTMLElement).closest('.bar'), event.pointerId);
     this.lastScrub = null;
-    this.dragState.set({ item, mode, x: event.clientX, y: event.clientY, start: item.start, end: item.end, pointerId: event.pointerId,
+    this.dragState.set({ item, mode, x: event.clientX, y: event.clientY, scroll: this.scrollLeft(), start: item.start, end: item.end, pointerId: event.pointerId,
       members, started: false, collapseOnClick: selected && !additive });
     // Al pasar a otra fila la barra se vuelve a crear y pierde la captura: se sigue el puntero en el documento.
     this.stopDocumentDrag?.();
@@ -1325,7 +1366,13 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
       const laneId = target && target.lane.id !== state.item.laneId ? target.lane.id : null;
       if (laneId !== (this.laneOverride()?.laneId ?? null)) this.laneOverride.set(laneId ? { ids: new Set(state.members.map(m => m.item.id)), laneId } : null);
     }
-    const delta = (event.clientX - state.x) / this.zoom() * 1000;
+    this.scrollAtEdge(event, state.x, next => this.dragTo(next));
+    this.dragTo(event);
+  }
+  private dragTo(event: PointerEvent): void {
+    const state = this.dragState();
+    if (!state) return;
+    const delta = (event.clientX - state.x + this.scrollLeft() - state.scroll) / this.zoom() * 1000;
     const frame = this.frameMs();
     const preview = new Map<string, { start: number; end: number }>();
     let shown: number;
