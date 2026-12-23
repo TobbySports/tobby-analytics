@@ -1,5 +1,6 @@
 import type { FieldCalibrationFrame, LocalFieldCalibration } from './local-field-calibration.model';
 import { isUsableCalibrationFrame } from './local-field-calibration.model';
+import { Lens } from '../lens';
 
 export interface ProjectedPoint { x: number; y: number }
 
@@ -27,11 +28,14 @@ function between(a: readonly number[], b: readonly number[], t: number, center: 
 export class FieldCalibrationPlayer {
   private readonly frames: readonly FieldCalibrationFrame[];
   private readonly toleranceMs: number;
+  /** Lente del video en píxeles; `null` si no hay curvatura que corregir. */
+  readonly lens: Lens | null;
 
   constructor(readonly file: LocalFieldCalibration) {
     this.frames = file.frames.filter(isUsableCalibrationFrame);
     // Conserva el cuadro hasta el siguiente instante muestreado, con 10 % de
     // margen por redondeo de milisegundos; un hueco real sigue quedando vacío.
+    this.lens = Lens.forVideo(file.lensCurvature, file.videoWidth, file.videoHeight);
     this.toleranceMs = Math.max(1, 1_100 / file.fps);
   }
 
@@ -95,13 +99,14 @@ export class FieldCalibrationPlayer {
     if (!Number.isFinite(denominator) || Math.abs(denominator) < 1e-9) return null;
     const x = (h[0] * fieldXMetres + h[1] * fieldYMetres + h[2]) / denominator;
     const y = (h[3] * fieldXMetres + h[4] * fieldYMetres + h[5]) / denominator;
-    return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+    return this._seen(x, y);
   }
 
   /** Lleva un píxel del video al plano de la cancha en metros. */
   unproject(videoX: number, videoY: number, videoTimeMs: number): ProjectedPoint | null {
     const h = this.homographyAt(videoTimeMs);
     if (!h) return null;
+    const ideal = this.lens?.undistort(videoX, videoY) ?? { x: videoX, y: videoY };
     const a = h[0], b = h[1], c = h[2];
     const d = h[3], e = h[4], f = h[5];
     const g = h[6], i = h[7], j = h[8];
@@ -112,10 +117,10 @@ export class FieldCalibrationPlayer {
       (f * g - d * j) / determinant, (a * j - c * g) / determinant, (c * d - a * f) / determinant,
       (d * i - e * g) / determinant, (b * g - a * i) / determinant, (a * e - b * d) / determinant,
     ];
-    const denominator = inverse[6] * videoX + inverse[7] * videoY + inverse[8];
+    const denominator = inverse[6] * ideal.x + inverse[7] * ideal.y + inverse[8];
     if (!Number.isFinite(denominator) || Math.abs(denominator) < 1e-9) return null;
-    const x = (inverse[0] * videoX + inverse[1] * videoY + inverse[2]) / denominator;
-    const y = (inverse[3] * videoX + inverse[4] * videoY + inverse[5]) / denominator;
+    const x = (inverse[0] * ideal.x + inverse[1] * ideal.y + inverse[2]) / denominator;
+    const y = (inverse[3] * ideal.x + inverse[4] * ideal.y + inverse[5]) / denominator;
     return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
   }
 
@@ -127,6 +132,12 @@ export class FieldCalibrationPlayer {
     if (!Number.isFinite(denominator) || Math.abs(denominator) < 1e-9) return null;
     const x = (p[0] * fieldXMetres + p[1] * fieldYMetres + p[2] * heightMetres + p[3]) / denominator;
     const y = (p[4] * fieldXMetres + p[5] * fieldYMetres + p[6] * heightMetres + p[7]) / denominator;
-    return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+    return this._seen(x, y);
+  }
+
+  /** De la cámara perfecta al píxel del video. */
+  private _seen(x: number, y: number): ProjectedPoint | null {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return this.lens?.distort(x, y) ?? { x, y };
   }
 }

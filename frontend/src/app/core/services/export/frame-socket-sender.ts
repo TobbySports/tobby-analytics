@@ -18,10 +18,14 @@ export class FrameSocketSender {
   private _waiters: (() => void)[] = [];
   private _error: Error | null = null;
   private _closed = false;
+  private _onCopied: ((frames: number) => void) | null = null;
 
   private constructor(private readonly _ws: WebSocket, private readonly _window: number) {
     _ws.onmessage = (event) => {
-      if (event.data === 'ok') {
+      const copied = /^copied:(\d+)$/.exec(String(event.data));
+      if (copied) {
+        this._onCopied?.(Number(copied[1]));
+      } else if (event.data === 'ok') {
         this._inFlight = Math.max(0, this._inFlight - 1);
         this._wake();
       } else {
@@ -52,6 +56,23 @@ export class FrameSocketSender {
     while (this._inFlight >= this._window) {
       await this._next();
       this._throwIfFailed();
+    }
+  }
+
+  /**
+   * Rust pasa `frames` cuadros del video directo a FFmpeg, desde ese segundo del archivo, sin
+   * que lleguen a la interfaz (tramos sin dibujos). Vuelve cuando terminaron de escribirse.
+   */
+  async copyVideo(path: string, seconds: number, frames: number, onCopied: (frames: number) => void): Promise<void> {
+    await this.flush();
+    this._throwIfFailed();
+    this._onCopied = onCopied;
+    try {
+      this._ws.send(JSON.stringify({ path, seconds, frames }));
+      this._inFlight++;
+      await this.flush();
+    } finally {
+      this._onCopied = null;
     }
   }
 

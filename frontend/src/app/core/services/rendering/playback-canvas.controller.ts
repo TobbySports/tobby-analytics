@@ -34,6 +34,7 @@ import { PlayerTracksOverlay, type PlayerTrackSource } from './tracking/player-t
 import { steadyFoot } from './tracking/steady-foot';
 import type { FieldCalibrationPlayer } from './binary-data/field-calibration-player';
 import { fieldCalibrationVertices } from './tracking/field-calibration.overlay';
+import { Lens } from './lens';
 import { fieldCalibrationCamera } from './tracking/field-calibration.camera';
 import { TrailRenderer, type TeamBounds, type TrackingOverlaySource, type TrailSample, teamBoundsOf } from './effects/tracking-overlays.renderers';
 import { SurfaceRenderer, type SurfaceFrames, type SurfaceSource } from './effects/surface.renderer';
@@ -55,10 +56,11 @@ export function connectPlaybackToEngine(
   animations: RendererAnimationEngine | null = null,
   beforeRender: () => void = () => {},
   beforeUpdate: () => void = () => {},
+  continuous = false,
 ): Subscription {
   const subscription = new Subscription();
   let accumulated = 0;
-  const state = (): AnimationPlaybackState => ({ isPlaying: playback.isPlaying, isSeeking: playback.isSeeking, frameDuration: 1000 / playback.fps });
+  const state = (): AnimationPlaybackState => ({ isPlaying: continuous || playback.isPlaying, isSeeking: playback.isSeeking, frameDuration: 1000 / playback.fps });
   subscription.add(
     playback.seek$.subscribe((event) => {
       animations?.seek(event.timeCode.timeCount, accumulated, state());
@@ -116,6 +118,12 @@ export interface PlaybackCanvasOptions {
   duplicateAnnotation?(id: string, dx: number, dy: number): void;
   canvasType: RenderingCanvasType;
   allowEdition?: boolean;
+  /**
+   * Exportación: aunque se avance cuadro a cuadro con el reproductor quieto, las transiciones
+   * se ven como al reproducir. En pausa el dibujo se muestra completo justo en su borde (para
+   * editarlo), y en el video exportado eso era un destello de un cuadro al entrar y al salir.
+   */
+  continuousPlayback?: boolean;
   /**
    * Pausas de la secuencia (en ellas el video queda quieto y el reloj sigue). La calibración,
    * el tracking y los rastros se leen en el tiempo del video, como la referencia: sin esto,
@@ -184,6 +192,8 @@ export class PlaybackCanvasController {
   /** Indicación de tracking de jugadores (cajas del tracking de clip completo). */
   private _playerTracks: PlayerTracksOverlay | null = null;
   private _playerPositionSource: PlayerTrackSource | null = null;
+  /** Segundo del cuadro con el que se colocaron por última vez los dibujos. */
+  private _shownSeconds: number | null = null;
   private readonly _trackingMetricCache = new Map<string, number | null>();
   private readonly _radarTrackSource: RadarTrackSource = {
     tracks: () => this._radarTracks(),
@@ -329,7 +339,11 @@ export class PlaybackCanvasController {
       },
       // La cámara calibrada (que sigue al zoom y al desplazamiento) va antes de actualizar
       // los dibujos: los que siguen jugadores la usan para llevar los pies al césped.
-      () => this._updateFieldCalibration(),
+      () => {
+        this._updateFieldCalibration();
+        this._followShownFrame();
+      },
+      this._options.continuousPlayback === true,
     ));
     this._subscriptions.add(this._bridge.workspaceTimeline$.subscribe((workspaceTimeline) => this._onWorkspaceTimeline(workspaceTimeline)));
     if ('addEventListener' in canvas) this.input.attach(canvas as HTMLCanvasElement);
@@ -558,6 +572,7 @@ export class PlaybackCanvasController {
   /** Convierte el radio dibujado en pantalla a metros normalizados de cancha. */
   private _withFieldGestureSize(document: AnnotationDocument, start: { x: number; y: number }, end: { x: number; y: number }): AnnotationDocument {
     if (document.innerType === VideoComponentType.ShapePlanar && document.options?.['is3d']?.checked) return this._withGroundRectangle(document, start, end);
+    if (document.innerType === VideoComponentType.Circle && document.options?.['is3d']?.checked && this._hasActiveFieldCalibration()) return this._withGroundCircle(document, start, end);
     if (document.innerType !== VideoComponentType.Shape3d) return document;
     const a = this._fieldPointAtCanvas(start.x, start.y);
     const b = this._fieldPointAtCanvas(end.x, end.y);
@@ -586,6 +601,18 @@ export class PlaybackCanvasController {
       ? { x: { value: (a.x + b.x) / 2 }, y: { value: (a.y + b.y) / 2 }, z }
       : { x: { value: Math.min(a.x, b.x) }, y: { value: Math.min(a.y, b.y) }, z };
     options['size'] = { x: { value: Math.max(Math.abs(b.x - a.x), 0.002) }, y: { value: Math.max(Math.abs(b.y - a.y), 0.002) } };
+    return next;
+  }
+
+  /** Círculo 3D (el del catálogo): el que cabe en el rectángulo que el arrastre marca sobre el césped. */
+  private _withGroundCircle(document: AnnotationDocument, start: { x: number; y: number }, end: { x: number; y: number }): AnnotationDocument {
+    const a = this.engine.groundPointAtCanvas(start.x, start.y);
+    const b = this.engine.groundPointAtCanvas(end.x, end.y);
+    if (!a || !b) return document;
+    const next = structuredClone(document);
+    const options = next.options!;
+    options['position'] = { ...options['position'], x: { value: (a.x + b.x) / 2 }, y: { value: (a.y + b.y) / 2 } };
+    options['radius'] = { x: { value: Math.max(Math.abs(b.x - a.x) / 2, 0.001) }, y: { value: Math.max(Math.abs(b.y - a.y) / 2, 0.001) } };
     return next;
   }
 
@@ -939,6 +966,17 @@ export class PlaybackCanvasController {
       : null;
   }
 
+  /**
+   * El cuadro llega un poco después de saltar en el tiempo. Los dibujos que siguen a un jugador ya
+   * se habían colocado con el cuadro anterior y, en pausa, se quedaban corridos hasta mover la aguja.
+   */
+  private _followShownFrame(): void {
+    const shown = this._videoRenderers[0]?.displayedSeconds ?? null;
+    if (shown === this._shownSeconds) return;
+    this._shownSeconds = shown;
+    this.engine.markUpdateAsDirty();
+  }
+
   /** Pies del jugador en el cuadro que muestra el video, en coordenadas del lienzo. */
   private _playerPosition(trackId: string): PlayerFoot | null {
     const source = this._playerPositionSource;
@@ -1073,7 +1111,9 @@ export class PlaybackCanvasController {
   private _trackedTrail(rendererId: string, mediaId: string | null, start: number, end: number): readonly TrailSample[] | null {
     if (!mediaId || !(end >= start)) return null;
     const item = this._annotations.get(trackCopySource(rendererId));
-    const id = Number(item?.options?.['trackIds']?.values?.[0]);
+    const ids = item?.options?.['trackIds']?.values;
+    // Cada copia dibuja el recorrido de su jugador.
+    const id = Number(ids?.[trackCopyIndex(rendererId)] ?? ids?.[0]);
     if (!Number.isFinite(id)) return null;
     // Como la referencia (BaseTrailRenderer + getAverageFieldPosition): un punto por cuadro,
     // promedio de 200 ms alrededor, y sólo cuadros en los que se detectó al jugador (los
@@ -1333,6 +1373,9 @@ export class PlaybackCanvasController {
             rect,
             view,
           )
+        : null,
+      rect && player.lens
+        ? new Lens(player.lens.k, rect.x + rect.width / 2, rect.y + rect.height / 2, rect.width / 2)
         : null);
     }
     if (!this._showFieldCalibrationOverlay) {
@@ -1758,13 +1801,19 @@ const TrailAverageMs = 200;
 const SinglePointTypes: ReadonlySet<string> = new Set([
   VideoComponentType.Ring, VideoComponentType.Halo, VideoComponentType.Radar, VideoComponentType.Shape3d,
   VideoComponentType.ShapePlanar, VideoComponentType.Circle, VideoComponentType.Magnifier, VideoComponentType.Text,
-  VideoComponentType.Sprite,
+  VideoComponentType.Sprite, VideoComponentType.Trace, VideoComponentType.FutureTrail,
 ]);
 
 /** El dibujo del que salió una copia (o el mismo id). */
 export function trackCopySource(id: string): string {
   const at = id.indexOf(TrackCopySeparator);
   return at < 0 ? id : id.slice(0, at);
+}
+
+/** Qué jugador de la lista del dibujo le toca a esa copia (0 = el propio dibujo). */
+export function trackCopyIndex(id: string): number {
+  const at = id.indexOf(TrackCopySeparator);
+  return at < 0 ? 0 : Number(id.slice(at + TrackCopySeparator.length)) || 0;
 }
 
 /**
@@ -1848,8 +1897,8 @@ const ownTracks = (item: AnnotationDocument): string[] => (optionsOf(item)['isTr
 /**
  * Como la referencia (object-tracking: un objeto por jugador, y los jugadores de un grupo
  * pasan a sus piezas):
- * - un dibujo de un punto con varios jugadores sigue al primero y se copia, con los mismos
- *   ajustes, para cada jugador más;
+ * - un dibujo de un punto (o una estela) con varios jugadores sigue al primero y se copia, con
+ *   los mismos ajustes y lo que cuelga de él (el texto de un rótulo), para cada jugador más;
  * - un grupo con jugadores se copia entero (con sus piezas) por cada jugador; sus líneas y
  *   polígonos no se copian: unen a todos los jugadores del grupo;
  * - las piezas de un grupo reciben sus jugadores en `inheritedTrackIds` (el texto los usa
@@ -1918,11 +1967,20 @@ export function expandTrackCopies(documents: readonly AnnotationDocument[], cach
       continue;
     }
     if (ids.length < 2 || !SinglePointTypes.has(item.innerType)) continue;
+    const pieces = subtree(item);
     ids.forEach((trackId, k) => {
       const id = k === 0 ? item._id : `${item._id}${TrackCopySeparator}${k}`;
       const doc = variant(item, k === 0 ? `${id}${TrackCopySeparator}0` : id, id, item.parentId, { trackIds: { ...options['trackIds'], values: [trackId] } });
-      if (k === 0) replaced.set(item._id, doc);
-      else extra.push(doc);
+      if (k === 0) {
+        replaced.set(item._id, doc);
+        return;
+      }
+      extra.push(doc);
+      // Lo que cuelga va con su copia: sin esto los rótulos de los demás jugadores salían sin texto.
+      for (const piece of pieces) {
+        const pieceId = `${piece._id}${TrackCopySeparator}${k}`;
+        extra.push(variant(piece, pieceId, pieceId, `${piece.parentId}${TrackCopySeparator}${k}`, {}));
+      }
     });
   }
   const out = documents.map((item) => replaced.get(item._id) ?? item);

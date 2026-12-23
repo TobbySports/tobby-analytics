@@ -13,6 +13,15 @@ pub struct FrameReader {
     buffer: Vec<u8>,
 }
 
+/// Muestreo a `fps`: en cada instante, el cuadro que el reproductor muestra en ese momento.
+/// Con el redondeo por defecto FFmpeg entregaba uno posterior (30 ms en un video de 50
+/// cuadros por segundo leido a 12,5): la cancha y los recuadros iban adelantados al panear.
+/// Con `round=up` cada salida es el ultimo cuadro que ya empezo; `start_time=0` conserva la
+/// primera salida.
+fn sampling_filter(fps: f64) -> String {
+    format!("fps=fps={fps}:start_time=0:round=up")
+}
+
 impl FrameReader {
     /// `ffmpeg`: comando de FFmpeg (sin argumentos). `width`/`height`: tamano
     /// del video (de ffprobe). Lee `duration_s` segundos desde `start_s` a `fps`.
@@ -20,7 +29,7 @@ impl FrameReader {
         let mut child = ffmpeg
             .args(["-v", "error", "-nostdin", "-ss", &format!("{start_s:.3}"), "-i"])
             .arg(video)
-            .args(["-t", &format!("{duration_s:.3}"), "-vf", &format!("fps={fps}"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .args(["-t", &format!("{duration_s:.3}"), "-vf", &sampling_filter(fps), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -35,7 +44,7 @@ impl FrameReader {
         let mut child = ffmpeg
             .args(["-v", "error", "-nostdin", "-ss", &format!("{start_s:.3}"), "-i"])
             .arg(video)
-            .args(["-t", &format!("{duration_s:.3}"), "-vf", &format!("fps={fps},scale={width}:{height}:flags=area"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .args(["-t", &format!("{duration_s:.3}"), "-vf", &format!("{},scale={width}:{height}:flags=area", sampling_filter(fps)), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

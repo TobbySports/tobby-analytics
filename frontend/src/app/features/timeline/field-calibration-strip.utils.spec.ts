@@ -76,4 +76,20 @@ describe('franja de calibración del campo', () => {
     expect(result.markers).toContainEqual({ time: 500, kind: 'cut', label: 'Corte de escena 0 → 1' });
     expect(result.markers).toContainEqual({ time: 0, kind: 'improved', label: 'Ancla mejorada con W18' });
   });
+
+  it('marca los tramos donde la cancha no coincide con las líneas del video', () => {
+    const file = calibration([0, 100, 200, 300, 400, 500, 600].map(time => frame(time, 'propagated', 'propagated')));
+    const check = (timestampMs: number, worstLineM: number) => ({ timestampMs, meanM: 0.2, worstLineM });
+
+    const drift = fieldCalibrationStripVisuals({ ...file, alignment: [check(0, 0.3), check(200, 1.1), check(400, 1.3), check(600, 0.4)] });
+    expect(drift.segments.map(({ start, end, kind }) => [start, end, kind])).toEqual([
+      [0, 200, 'propagated'],
+      [200, 600, 'misaligned'],
+      [600, 700, 'propagated'],
+    ]);
+
+    // Una comprobación mala suelta no alcanza para dudar del tramo.
+    const isolated = fieldCalibrationStripVisuals({ ...file, alignment: [check(0, 0.3), check(200, 1.1), check(400, 0.3)] });
+    expect(isolated.segments.map(({ kind }) => kind)).toEqual(['propagated']);
+  });
 });

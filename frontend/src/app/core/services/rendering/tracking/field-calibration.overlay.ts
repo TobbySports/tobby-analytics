@@ -8,7 +8,12 @@ export function fieldCalibrationVertices(player: FieldCalibrationPlayer, videoTi
   const { fieldLengthM: length, fieldWidthM: width, videoWidth, videoHeight } = player.file;
   const center = width / 2;
   const segments: Segment[] = [];
-  const add = (a: Point, b: Point) => segments.push([a, b]);
+  // Con lente, una recta de la cancha se ve curva: se dibuja en tramos de unos 3 m.
+  const add = (a: Point, b: Point) => {
+    const parts = player.lens ? Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 3)) : 1;
+    const at = (t: number): Point => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    for (let i = 0; i < parts; i++) segments.push([at(i / parts), at((i + 1) / parts)]);
+  };
   const rectangle = (x: number, y: number, w: number, h: number) => {
     add({ x, y }, { x: x + w, y });
     add({ x: x + w, y }, { x: x + w, y: y + h });

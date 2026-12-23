@@ -284,6 +284,21 @@ describe('lupa y arrastrador', () => {
     expect(lens.lensMesh.scale.x).toBeCloseTo(0.2);
   });
 
+  it('la lupa que sigue a un jugador amplía donde está él ahora, no donde estaba', () => {
+    const video = createFakeVideo();
+    const foot = { x: 16 / 9 / 4, y: 0.25, w: 0.04, h: 0.12 };
+    const { add, engine } = setup({ playerPosition: () => foot });
+    engine.getImageMediaRenderer = (() => video) as any;
+    const options = createMagnifierOptions({ isTracking: { checked: true }, trackIds: { values: ['7'] }, position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } } } as any, null, 'm', null, null) as any;
+    const lens = add<MagnifierRenderer>('m', VideoComponentType.Magnifier, options);
+    lens.update(null);
+    foot.x = 16 / 9 / 2;
+    lens.update(null);
+    const expected = video.canvasToUv(lens.rootGroupObject.position.x, lens.rootGroupObject.position.y)!;
+    expect(expected[0]).toBeCloseTo(0.5);
+    expect((lens.uniforms['center'].value as THREE.Vector2).x).toBeCloseTo(expected[0]);
+  });
+
   it('sin video la lupa no muestra imagen', () => {
     const { add } = setup();
     const lens = add<MagnifierRenderer>('m', VideoComponentType.Magnifier, createMagnifierOptions({}, null, 'm', null, null));

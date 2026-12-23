@@ -60,6 +60,30 @@ describe('FrameSocketSender', () => {
     await expect(waiting).rejects.toThrow('Se cerró el canal');
   });
 
+  it('un tramo sin dibujos se pide por texto, avisa el avance y espera el final', async () => {
+    const { sender, socket } = await openSender(2);
+    await sender.send(new Uint8Array(4));
+    const steps: number[] = [];
+    let done = false;
+    const copy = sender.copyVideo('C:/v.mp4', 12.5, 30, (n) => steps.push(n)).then(() => (done = true));
+    await tick();
+    expect(socket.sent).toHaveLength(2); // primero terminan los cuadros dibujados
+    socket.reply('ok');
+    await tick();
+    expect(JSON.parse(socket.sent[2] as string)).toEqual({ path: 'C:/v.mp4', seconds: 12.5, frames: 30 });
+    socket.reply('copied:10');
+    socket.reply('copied:30');
+    await tick();
+    expect(done).toBe(false);
+    socket.reply('ok');
+    await copy;
+    expect(steps).toEqual([10, 30]);
+    const failed = sender.copyVideo('C:/no.mp4', 0, 1, () => undefined);
+    await tick();
+    socket.reply('error: no existe el video');
+    await expect(failed).rejects.toThrow('no existe el video');
+  });
+
   it('falla si no se puede conectar', async () => {
     const factory = (url: string) => {
       const socket = new FakeSocket(url);

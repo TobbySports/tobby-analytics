@@ -21,6 +21,7 @@ import { createFieldRadarOptions } from '../factories/rendering/field-options.fa
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { FileDialogService } from './file-dialog.service';
 import { buildPresetFile, packPresetAssets, PresetFileExtension, readPresetFile, unpackPresetAssets } from './visualization-preset-file';
+import { placeFieldZone } from './visualization-field-zones';
 import { VideoComponentType } from '../models/rendering/video-component-type.model';
 import { FieldTrackingService } from './field-tracking.service';
 import { AutomatedTrackingDataService } from './automated-tracking-data.service';
@@ -621,6 +622,8 @@ export class VisualizationService {
     const media = target.timeline.medias[0];
     const player = media ? this._fieldTracking.player(media.id) : null;
     if (!player || typeof player.unproject !== 'function') return;
+    // Lo fijo en la cancha (tercios, canales, Zona 14) va a sus medidas reales.
+    for (const [key, doc] of docByKey) placeFieldZone(key, doc.options as Record<string, any>, player.file.fieldLengthM, player.file.fieldWidthM);
     // Tiempo del video (descuenta las pausas de la secuencia, como el reproductor).
     const videoTimeMs = mediaTimeAt(time, this._editor.sequencePauses(target)) + (media?.video.fromTime ?? 0);
     const toField = (x: number, y: number): { x: number; y: number } | null => {
