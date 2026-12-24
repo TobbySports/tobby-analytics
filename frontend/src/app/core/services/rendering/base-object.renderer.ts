@@ -763,7 +763,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
       this.renderEngine.setParentId(this._objectId, this._type, null);
       this._ancestorsOpacity = 1.0;
     }
-    this._propagateOpacity();
+    this.propagateOpacity();
     this.markUpdateAsDirty();
     this.markOrderAsDirty();
     this.markRenderAsDirty();
@@ -774,7 +774,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
       return;
     }
     this._localOpacity = opacity;
-    this._propagateOpacity();
+    this.propagateOpacity();
     this.onOpacity(this.opacity);
     this.markRenderAsDirty();
   }
@@ -787,7 +787,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   /** Lo llama el padre cuando cambia su opacidad. */
   updateAncestorsOpacity(opacity: number): void {
     this._ancestorsOpacity = opacity;
-    this._propagateOpacity();
+    this.propagateOpacity();
     this.onOpacity(this.opacity);
   }
 
@@ -918,7 +918,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   }
 
   /** Pasa la opacidad final a los renderers hijos directos (y ellos a los suyos). */
-  private _propagateOpacity(): void {
+  protected propagateOpacity(): void {
     const opacity = this.opacity;
     for (const child of this._anchorGroupObject.children) {
       const data = child.userData as RendererUserData;

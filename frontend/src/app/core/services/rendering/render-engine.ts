@@ -862,8 +862,10 @@ export class RenderEngine {
     if (!this._orderIsDirty) {
       return;
     }
-    this._orderIsDirty = false;
     this._emit('orderPreStage');
+    // Lo que se mueva en ese aviso queda ordenado aquí mismo. Si siguiera pendiente, un radar
+    // «solo en el radar» haría reordenar todas las escenas en cada cuadro.
+    this._orderIsDirty = false;
 
     const roots: THREE.Object3D[] = [];
     for (const scene of this._scenes) {
