@@ -17,7 +17,7 @@ import { createCircleOptions, createHaloOptions, createPolygonOptions, createRad
 import { createFreehandOptions, createFutureTrailOptions, createLineOptions, createTraceOptions } from '../factories/rendering/line-options.factory';
 import { createTextAnnotationOptions } from '../factories/rendering/text-options.factory';
 import { createDraggerOptions, createMagnifierOptions, createOffsideOptions, createTeamSizeOptions } from '../factories/rendering/tracking-options.factory';
-import { createFieldRadarOptions } from '../factories/rendering/field-options.factory';
+import { createFieldRadarOptions, withTrackRoleColors } from '../factories/rendering/field-options.factory';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { FileDialogService } from './file-dialog.service';
 import { buildPresetFile, packPresetAssets, PresetFileExtension, readPresetFile, unpackPresetAssets } from './visualization-preset-file';
@@ -229,6 +229,12 @@ export function applyChosenImage(options: Record<string, any>, image: ChosenImag
 /** Opciones con ids de la secuencia de origen: se rehacen al insertar. */
 const IdOptionKeys = ['dataId', 'parentDataId', 'parentAnnotationId', 'timelineId', 'workspaceId', 'mediaId', 'startTime', 'endTime'] as const;
 
+/** Un preset propio con radar pudo guardarse con los colores de equipo de la referencia. */
+function withCurrentRadars(preset: VisualizationPreset): VisualizationPreset {
+  if (!preset.items.some((item) => item.innerType === VideoComponentType.FieldRadar)) return preset;
+  return { ...preset, items: preset.items.map((item) => ({ ...item, options: withTrackRoleColors(item.innerType, item.options) })) };
+}
+
 /**
  * Catálogo de visualizaciones: las herramientas incluidas y los presets
  * propios (uno o varios dibujos guardados para reutilizarlos en cualquier
@@ -245,7 +251,7 @@ export class VisualizationService {
   private readonly _timelines = inject(TimelineService);
   private readonly _data = toSignal(this._storage.ready$.pipe(switchMap((ready) => (ready ? this._storage.visualizations.data$ : of(null)))), { initialValue: null });
 
-  readonly presets = computed<readonly VisualizationPreset[]>(() => (this._data()?.customPresets ?? []) as VisualizationPreset[]);
+  readonly presets = computed<readonly VisualizationPreset[]>(() => ((this._data()?.customPresets ?? []) as VisualizationPreset[]).map(withCurrentRadars));
   private readonly _builtins = signal<readonly BuiltinVisualization[]>([]);
   /** Las incluidas (mismo catálogo que la referencia). Se cargan en diferido. */
   readonly builtins = this._builtins.asReadonly();

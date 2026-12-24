@@ -4,8 +4,11 @@ import { createFakeTauri, FakeTauri } from '../../testing/fake-tauri';
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async () => ({ invoke: tauri.invoke, Channel: (await import('../../testing/fake-tauri')).FakeChannel }));
 
+import { colorToCss } from '../../components/controls/edit-event';
+import { TrackRoleColors } from '../../constants/tracking-data.constants';
 import { DatabaseIndexName } from '../../models/database/database-index.model';
 import { DatabaseType } from '../../models/database/database-type.model';
+import { VideoComponentType } from '../../models/rendering/video-component-type.model';
 import { AnnotationDatabase } from './annotation-database';
 import { CodingCodeDatabase, CodingEventDatabase } from './coding-databases';
 import { ContainerDatabase } from './container-database';
@@ -27,6 +30,37 @@ async function openContainers(onError?: (e: unknown) => void): Promise<Container
   await db.open();
   return db;
 }
+
+describe('AnnotationDatabase: radares guardados con los colores de la referencia', () => {
+  const teams = (a: string, b: string, c: string) => ({ teamAColor: { color: a }, teamBColor: { color: b }, teamCColor: { color: c }, lineColor: { color: '#fff' } });
+  const saved = (id: string, innerType: VideoComponentType, colors: ReturnType<typeof teams>) =>
+    ({ ...AnnotationDatabase.GetDefaultDocument(id, 'ws1'), timelineId: 't1', innerType, options: colors, originalOptions: colors });
+
+  it('se abren con los de los recuadros, sin reescribir el proyecto y respetando los elegidos a mano', async () => {
+    const reference = teams('#2354FF', '#ff3333', 'rgba(0, 235, 0, 0)');
+    const boxes = teams(TrackRoleColors.team0, TrackRoleColors.team1, TrackRoleColors.referee);
+    const documents = [
+      saved('annotation|radar', VideoComponentType.FieldRadar, reference),
+      saved('annotation|con-arbitros', VideoComponentType.FieldRadar, { ...reference, teamCColor: { color: '#00ff00' } }),
+      saved('annotation|a-mano', VideoComponentType.FieldRadar, { ...reference, teamBColor: { color: '#00ff00' } }),
+      saved('annotation|otro-dibujo', VideoComponentType.TeamSize, reference),
+      { ...saved('annotation|area', VideoComponentType.ShapePlanar, reference), options: { color: { color: 'rgba(255, 0, 0, 0.6)' } }, presetId: 'builtin|field-radar-2d-team-size' },
+      { ...saved('annotation|rectangulo', VideoComponentType.ShapePlanar, reference), options: { color: { color: 'rgba(255, 0, 0, 0.6)' } } },
+    ];
+    fake.workspaces.set('ws1', new Map([['annotation', new Map(documents.map((d) => [d._id, d]))]]));
+    const db = new AnnotationDatabase('ws1', 'Partido');
+    await db.open();
+
+    expect(db.getById('annotation|radar')).toEqual({ ...documents[0], options: boxes, originalOptions: boxes });
+    expect(db.getById('annotation|con-arbitros')!.options).toEqual({ ...boxes, teamCColor: { color: '#00ff00' } });
+    expect(db.getById('annotation|a-mano')).toEqual(documents[2]);
+    expect(db.getById('annotation|otro-dibujo')).toEqual(documents[3]);
+    expect(db.getById('annotation|area')!.options).toEqual({ color: { color: colorToCss({ color: TrackRoleColors.team1, opacity: 60 }) } });
+    expect(db.getById('annotation|rectangulo')).toEqual(documents[5]);
+    await db.flush();
+    expect(fake.calls.map((c) => c.command)).toEqual(['workspace_db_get_all']);
+  });
+});
 
 describe('BaseDatabase', () => {
   it('crear hace merge sobre el documento por defecto y lo persiste', async () => {

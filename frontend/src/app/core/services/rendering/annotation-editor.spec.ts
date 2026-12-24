@@ -13,6 +13,8 @@ import { WorkspaceTimeline } from '../organizer/organizer-bridges';
 import { BehaviorSubject, of } from 'rxjs';
 import { LocalStorageService } from '../local-storage/local-storage.service';
 import { VisualizationsLocalStorage, VisualizationsSettings } from '../local-storage/settings-local-storages';
+import { colorToCss } from '../../components/controls/edit-event';
+import { TrackRoleColors } from '../../constants/tracking-data.constants';
 import { VisualizationService } from '../visualization.service';
 import { toBuiltinVisualization, VisualizationCategories } from '../visualization-catalog';
 import { BuiltinPresetsData } from '../visualization-catalog.data';
@@ -274,6 +276,24 @@ describe('grupos, puntos y otros dibujos', () => {
     expect(after).toMatchObject({ id, name: before.name, groupId: before.groupId, createdAt: before.createdAt });
     expect(after.items).toHaveLength(2);
     expect(() => visualizations.updatePreset('preset|no-existe', [a])).toThrow('Solo se pueden actualizar');
+  });
+
+  it('un preset propio con un radar de antes sale con los colores de los recuadros', () => {
+    const visualizations = TestBed.inject(VisualizationService);
+    const radar = editor.create(target, 'circle', 0, 1);
+    radar.innerType = VideoComponentType.FieldRadar;
+    radar.options = { ...radar.options, teamAColor: { color: '#2354FF' }, teamBColor: { color: '#ff3333' }, teamCColor: { color: 'rgba(0, 235, 0, 0)' } };
+    const rectangle = editor.create(target, 'rectangle', 0, 1);
+    rectangle.options = { ...rectangle.options, color: { color: 'rgba(255, 0, 0, 0.6)' } };
+    const pieces = (name: string, documents: (typeof radar)[]) => {
+      const id = visualizations.savePreset(name, documents, null);
+      return visualizations.presets().find((p) => p.id === id)!.items.map((item) => item.options);
+    };
+    const [dots, area] = pieces('Mi radar', [radar, rectangle]);
+    expect(dots).toMatchObject({ teamAColor: { color: TrackRoleColors.team0 }, teamBColor: { color: TrackRoleColors.team1 }, teamCColor: { color: TrackRoleColors.referee } });
+    expect(area['color'].color).toBe(colorToCss({ color: TrackRoleColors.team1, opacity: 60 }));
+    // Sin radar, ese rojo lo eligió alguien.
+    expect(pieces('Mi rectángulo', [rectangle])[0]['color'].color).toBe('rgba(255, 0, 0, 0.6)');
   });
 
   it('un grupo se edita como transformación y lista sus componentes en orden y profundidad', async () => {

@@ -72,13 +72,18 @@ export abstract class BaseDatabase<T extends DatabaseDocument = DatabaseDocument
     return hasId && validId && sameWorkspaceId;
   }
 
+  /** Un documento recién leído del disco: aquí cada tipo pone al día lo que guardó una versión anterior. */
+  protected fromStorage(document: T): T {
+    return document;
+  }
+
   /** Carga todos los documentos del workspace (la base ya tiene que estar abierta en Rust). */
   async open(): Promise<void> {
     this._previousPromise = waitForPreviousPromise(this._previousPromise, async () => {
       const documents = await invoke<T[]>('workspace_db_get_all', { workspaceId: this.workspaceId, dbType: this._dbType });
       this._itemsById.clear();
       for (const document of documents) {
-        this._itemsById.set(document._id, document);
+        this._itemsById.set(document._id, this.fromStorage(document));
       }
       this._rebuildIndexes();
       this._dataCache = null;

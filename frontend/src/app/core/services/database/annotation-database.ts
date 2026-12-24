@@ -1,3 +1,4 @@
+import { withTrackRoleColors } from '../../factories/rendering/field-options.factory';
 import { DatabaseIndexName } from '../../models/database/database-index.model';
 import { DatabaseType } from '../../models/database/database-type.model';
 import { AnnotationType } from '../../models/rendering/annotation-type.model';
@@ -63,6 +64,13 @@ export class AnnotationDatabase extends BaseDatabase<AnnotationDocument> {
 
   getDefaultDocument(id: string): AnnotationDocument {
     return AnnotationDatabase.GetDefaultDocument(id, this.workspaceId);
+  }
+
+  /** Los radares guardados con los colores de la referencia pasan a los de los recuadros (también al «Restablecer»). */
+  protected override fromStorage(document: AnnotationDocument): AnnotationDocument {
+    const { innerType, options, originalOptions, presetId } = document;
+    if (innerType !== VideoComponentType.FieldRadar && presetId !== 'builtin|field-radar-2d-team-size') return document;
+    return { ...document, ...(options && { options: withTrackRoleColors(innerType, options) }), ...(originalOptions && { originalOptions: withTrackRoleColors(innerType, originalOptions) }) };
   }
 
   /** Toda anotacion pertenece a un timeline y no puede ser su propio padre. */

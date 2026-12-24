@@ -309,6 +309,67 @@ describe('FieldRadarRenderer', () => {
     expect(engine.scenes.includes(originalScene as THREE.Scene)).toBe(true);
   });
 
+  /** Un radar y un dibujo 3D sueltos en el video, con el modo pedido. */
+  function radarWithBox(visibility: Visibility3dAnnotationsType) {
+    const engine = createEngine();
+    const context = createContext(engine, 1);
+    class Box3d extends BaseObjectRenderer {
+      constructor() {
+        super(context, 'box', createBaseRendererOptions({ is3d: { checked: true } }, 'box', 'db'), VideoComponentType.Shape3d);
+        this.addMesh(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial()), 'pieza', true, false, this.groupObject);
+      }
+    }
+    const radar = ready(new FieldRadarRenderer(context, 'radar', { ...createFieldRadarOptions(), visibility3dAnnotations: { selected: visibility } }));
+    const drawing = ready(new Box3d());
+    engine.render();
+    return { engine, radar, drawing, box: drawing.rootGroupObject };
+  }
+
+  it('oculto no toma prestados los dibujos del video (moverlos en cada cuadro frenaba la reproducción)', () => {
+    const { radar, box } = radarWithBox(Visibility3dAnnotationsType.VideoAndRadar);
+    const video = box.parent;
+    const whereWhileDrawing = () => {
+      (radar.scene.onBeforeRender as () => void)();
+      const where = box.parent;
+      (radar.scene.onAfterRender as () => void)();
+      expect(box.parent).toBe(video);
+      return where;
+    };
+    expect(whereWhileDrawing()).toBe(radar.groupObject);
+    radar.setVisible(false);
+    expect(whereWhileDrawing()).toBe(video);
+    // Desde el primer cuadro en que vuelve a verse.
+    radar.setVisible(true);
+    expect(whereWhileDrawing()).toBe(radar.groupObject);
+  });
+
+  it('«solo en el radar» ordena las escenas una vez, no en cada cuadro, y no deja salir los dibujos al video', () => {
+    const { engine, radar, box } = radarWithBox(Visibility3dAnnotationsType.RadarOnly);
+    let orders = 0;
+    engine.on('orderPreStage', () => (orders += 1));
+    radar.setVisible(false);
+    // Un solo cambio de orden, como al agregar otro dibujo.
+    engine.markOrderAsDirty();
+    for (let i = 0; i < 3; i += 1) {
+      engine.markRenderAsDirty();
+      engine.render();
+    }
+    expect(orders).toBe(1);
+    expect(box.parent).toBe(radar.groupObject);
+  });
+
+  it('los dibujos que solo viven en el radar se desvanecen con él, también si algo reordena las escenas a mitad', () => {
+    const { engine, radar, drawing } = radarWithBox(Visibility3dAnnotationsType.RadarOnly);
+    radar.setOpacity(0.25);
+    for (let i = 0; i < 2; i += 1) {
+      engine.markOrderAsDirty();
+      engine.render();
+      expect(drawing.opacity).toBe(0.25);
+    }
+    radar.setVisibility3dAnnotations(Visibility3dAnnotationsType.VideoOnly);
+    expect(drawing.opacity).toBe(1);
+  });
+
   it('un radar dentro de un grupo 3D no se traga a su propio grupo al crearse', () => {
     const { context } = createRadar(1);
     class Group3d extends BaseObjectRenderer {
