@@ -1,6 +1,12 @@
+import { colorToCss } from '../../components/controls/edit-event';
+import { TrackRoleColors } from '../../constants/tracking-data.constants';
+import { createFieldRadarOptions } from '../../factories/rendering/field-options.factory';
 import { createFreehandOptions, createLineOptions } from '../../factories/rendering/line-options.factory';
 import { shapeFromGesture } from './drawing-gesture';
 import { AnnotationDatabase } from '../database/annotation-database';
+import { toBuiltinVisualization } from '../visualization-catalog';
+import { BuiltinPresetsData } from '../visualization-catalog.data';
+import type { FieldRadarRenderer } from './fields/field-radar.renderer';
 import { createCircleOptions, createPolygonOptions, createRingAnnotationOptions, createShape3dOptions, createShapePlanarAnnotationOptions } from '../../factories/rendering/shape-options.factory';
 import { createGroupVideoAnnotationOptions } from '../../factories/rendering/group-options.factory';
 import { describe, expect, it, vi } from 'vitest';
@@ -566,6 +572,37 @@ describe('conexion con el reproductor', () => {
     expect(foot.x).not.toBeCloseTo(before);
     expect(ring.rootGroupObject.position.x).toBeCloseTo(foot.x);
     controller.tearDown();
+  });
+
+  it('en todos los radares del catálogo, cada punto tiene el color del recuadro de ese jugador', () => {
+    const { controller } = canvasFor();
+    vi.spyOn(controller.videoRenderers[0], 'media', 'get').mockReturnValue({ id: 'm-t1' } as any);
+    const roles = ['team0', 'team1', 'referee'] as const;
+    controller.setPlayerPositionSource({ boxOf: () => null, boxesAt: () => [], players: () => roles.map((role, id) => ({ id, role })) } as any);
+    const radars = BuiltinPresetsData.map(toBuiltinVisualization).flatMap((preset) => preset.items).filter((item) => item.innerType === VideoComponentType.FieldRadar);
+    expect(radars).toHaveLength(6);
+    controller.setAnnotations(radars.map((item, i) => doc(`annotation|radar-${i}`, item.innerType, createFieldRadarOptions(structuredClone(item.options)))));
+    radars.forEach((item, i) => {
+      const radar = controller.engine.getRendererObject(`annotation|radar-${i}`) as unknown as FieldRadarRenderer;
+      const dots = roles.map((role, id) => [role, radar.playerMeshes.get(String(id))!.material as THREE.MeshPhongMaterial] as const);
+      expect(dots.map(([role, dot]) => [item.name, role, `#${dot.color.getHexString()}`, dot.opacity])).toEqual(roles.map((role) => [item.name, role, TrackRoleColors[role], 1]));
+    });
+    controller.tearDown();
+  });
+
+  it('las áreas de equipo del radar van del color de los puntos de su equipo, y ninguna otra visualización cambia', () => {
+    const changed = BuiltinPresetsData.flatMap((data) => {
+      const { items } = toBuiltinVisualization(data);
+      return items.flatMap((item, i) => {
+        const team = items.find((parent) => parent.key === item.parentKey)?.options['metadata']?.teamType;
+        return item.innerType === VideoComponentType.Text || item.options === data.items[i].options ? [] : [[data.id, item.innerType, team, item.options['color']?.color]];
+      });
+    });
+    expect(changed.filter(([, type]) => type !== VideoComponentType.FieldRadar)).toEqual([
+      ['builtin|field-radar-2d-team-size', VideoComponentType.ShapePlanar, 'home', colorToCss({ color: TrackRoleColors.team0, opacity: 60 })],
+      ['builtin|field-radar-2d-team-size', VideoComponentType.ShapePlanar, 'away', colorToCss({ color: TrackRoleColors.team1, opacity: 60 })],
+    ]);
+    expect(changed).toHaveLength(8);
   });
 
   it('no guarda visualizaciones 3D sin calibración activa y explica el motivo', () => {

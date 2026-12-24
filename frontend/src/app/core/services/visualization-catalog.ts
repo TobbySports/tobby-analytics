@@ -1,4 +1,5 @@
 import { VisualizationGroupType } from '../../features/visualizations/models/visualization-group.model';
+import { withTrackRoleColors } from '../factories/rendering/field-options.factory';
 import type { VideoComponentType } from '../models/rendering/video-component-type.model';
 import type { VisualizationPreset, VisualizationPresetItem } from './visualization.service';
 
@@ -73,6 +74,12 @@ function describe(data: BuiltinPresetData): string {
  */
 const NamedLabels = new Set(['builtin|id-ring-1', 'builtin|id-ring-2']);
 
+/** Las opciones de la referencia, con lo que Tobby cambia de ellas. */
+function itemOptions(data: BuiltinPresetData, item: BuiltinPresetItemData): Record<string, any> {
+  if (NamedLabels.has(data.id) && item.innerType === 'text') return { ...item.options, text: { text: '%name%' } };
+  return withTrackRoleColors(item.innerType, item.options);
+}
+
 /** Convierte los datos del catálogo al formato de los presets. */
 export function toBuiltinVisualization(data: BuiltinPresetData): BuiltinVisualization {
   return {
@@ -96,7 +103,7 @@ export function toBuiltinVisualization(data: BuiltinPresetData): BuiltinVisualiz
       duration: BuiltinInsertDurationMs,
       order: item.order,
       favoriteOptionIds: item.favoriteOptionIds,
-      options: NamedLabels.has(data.id) && item.innerType === 'text' ? { ...item.options, text: { text: '%name%' } } : item.options,
+      options: itemOptions(data, item),
     })),
   };
 }

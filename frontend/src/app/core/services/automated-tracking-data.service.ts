@@ -2,6 +2,7 @@ import { mediaTimeAt, type SequencePause } from './playback/pauses';
 import { Injectable, computed, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { TrackRoleColors } from '../constants/tracking-data.constants';
 import { joinPath } from '../libs/path';
 import type { TimelineMedia } from '../models/database/media.model';
 import { getAbsolutePath } from '../utils/workspace.utils';
@@ -115,14 +116,6 @@ interface LoadedTracking {
   tracks: IndexedTrack[];
   byId: Map<number, IndexedTrack>;
 }
-
-/** Colores de los roles (paleta sin verde, como el prototipo). */
-export const TrackRoleColors: Readonly<Record<TrackRole, string>> = {
-  team0: '#ff3b30',
-  team1: '#32d2ff',
-  referee: '#ffd60a',
-  other: '#a0a4ab',
-};
 
 const EventName = 'player-tracking';
 const FollowEventName = 'player-follow';
