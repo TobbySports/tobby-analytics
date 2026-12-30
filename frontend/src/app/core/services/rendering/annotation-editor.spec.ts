@@ -1,3 +1,4 @@
+import { isShownAt } from './awake-range';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
@@ -462,7 +463,7 @@ describe('todas las herramientas y las operaciones de la lista', () => {
     const circle = editor.create(target, 'circle', 1000, 1); // 1–6 s
     const [right] = editor.split(target, [circle._id], 3000);
     const interval = (id: string) => editor.items(target).filter((d) => d._id === id).map((d) => [d.startTime, d.endTime, d.options!['startTime'], d.options!['endTime']]);
-    expect(interval(circle._id)).toEqual([[1000, 3000, 1000, 3000]]);
+    expect(interval(circle._id)).toEqual([[1000, 2999, 1000, 2999]]);
     expect(interval(right)).toEqual([[3000, 6000, 3000, 6000]]);
     // La aguja ya no cae dentro de ninguna: no hay nada que partir.
     expect(editor.split(target, [circle._id, right], 3000)).toEqual([]);
@@ -471,13 +472,21 @@ describe('todas las herramientas y las operaciones de la lista', () => {
     expect(interval(circle._id)).toEqual([[1000, 6000, 1000, 6000]]);
   });
 
+  it('al dividir, en cada cuadro se ve una sola mitad, en pausa y reproduciendo', () => {
+    const circle = editor.create(target, 'circle', 1000, 1); // 1–6 s
+    editor.split(target, [circle._id], 3000);
+    const seen = (time: number) => editor.items(target).filter((d) => isShownAt(d as { startTime: number; endTime: number }, time)).length;
+    for (let time = 2900; time <= 3100; time += 0.25) expect(seen(time)).toBe(1);
+    expect([seen(999.9), seen(1000), seen(6000), seen(6001)]).toEqual([0, 1, 1, 0]);
+  });
+
   it('dividir un grupo: lo que empieza después del corte pasa entero a la mitad de la derecha', () => {
     const a = editor.create(target, 'circle', 0, 1); // 0–5 s
     const b = editor.create(target, 'arrow', 4000, 1); // 4–9 s
     const group = editor.group(target, [a._id, b._id]);
     const [right] = editor.split(target, [group], 3000);
     const children = (id: string) => editor.items(target).filter((d) => d.parentId === id).map((d) => [d.startTime, d.endTime]).sort((x, y) => x[0] - y[0]);
-    expect(children(group)).toEqual([[0, 3000]]);
+    expect(children(group)).toEqual([[0, 2999]]);
     expect(children(right)).toEqual([[3000, 5000], [4000, 9000]]);
   });
 

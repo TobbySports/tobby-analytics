@@ -40,7 +40,7 @@ import { TrailRenderer, type TeamBounds, type TrackingOverlaySource, type TrailS
 import { SurfaceRenderer, type SurfaceFrames, type SurfaceSource } from './effects/surface.renderer';
 import { readSurfaceFile, SurfaceHandler, SurfaceLibrary } from './binary-data/surface-player';
 import { getAbsolutePath } from '../../utils/workspace.utils';
-import { awakeRanges } from './awake-range';
+import { awakeRanges, isShownAt } from './awake-range';
 import { mediaTimeAt, type SequencePause } from '../playback/pauses';
 
 /**
@@ -1699,7 +1699,7 @@ export class PlaybackCanvasController {
   private _updateAnnotationVisibility(): void {
     for (const item of this._rendered.values()) {
       const renderer = this._drawing.getRenderer(item._id, item.innerType);
-      const visible = item.options?.['isVisible']?.checked !== false && this._playback.time >= item.startTime && this._playback.time <= item.endTime;
+      const visible = item.options?.['isVisible']?.checked !== false && isShownAt(item, this._playback.time);
       if (renderer && renderer.shown !== visible) renderer.setVisible(visible);
     }
   }

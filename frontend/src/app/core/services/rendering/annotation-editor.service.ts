@@ -923,17 +923,18 @@ export class AnnotationEditorService {
 
   /**
    * Parte en dos, en `time`, los dibujos elegidos que están ahí. Cada mitad conserva sus ajustes, sus jugadores y lo que
-   * cuelga de ella, y en el corte no hay transición: el vídeo se ve igual que antes. Un solo paso de deshacer.
+   * cuelga de ella, y en el corte no hay transición: el vídeo se ve igual que antes. La izquierda acaba un
+   * milisegundo antes: con el mismo tiempo, las dos se verían en ese cuadro. Un solo paso de deshacer.
    * Devuelve los de la derecha.
    */
   split(target: WorkspaceTimeline, ids: readonly string[], time: number): string[] {
     const at = Math.round(time);
-    const crosses = (item: AnnotationDocument) => item.startTime < at && item.endTime > at;
+    const crosses = (item: AnnotationDocument) => item.startTime < at - 1 && item.endTime > at;
     const roots = this.items(target).filter((item) => ids.includes(item._id) && item.options && crosses(item));
     const tree = this.selectedTree(target, roots.map((item) => item._id));
     // Lo que dentro de un grupo empieza después del corte pasa entero a la mitad de la derecha.
     const later = tree.filter((item) => item.endTime > at);
-    const left = tree.filter(crosses).map((item) => withoutTransition(withInterval(item, { startTime: item.startTime, endTime: at }), 'Out'));
+    const left = tree.filter(crosses).map((item) => withoutTransition(withInterval(item, { startTime: item.startTime, endTime: at - 1 }), 'Out'));
     const right = this._cloneTree(target, later, 0, 0, 0).map((copy, index) => {
       const item = later[index];
       copy.order = item.order;

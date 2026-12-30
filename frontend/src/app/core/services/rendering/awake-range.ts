@@ -7,6 +7,16 @@ export const AwakeBeforeMs = 1000;
 /** Y duerme algo después de salir, para que su último cambio quede puesto. */
 export const AwakeAfterMs = 200;
 
+/**
+ * Un dibujo se ve desde su primer milisegundo hasta el último, los dos incluidos (como la referencia).
+ * Reproduciendo, el tiempo trae decimales: sin quitarlos, entre las dos mitades de un dibujo
+ * cortado (…999 y 1000…) habría un instante sin ninguna.
+ */
+export function isShownAt(item: { startTime: number; endTime: number }, time: number): boolean {
+  const at = Math.floor(time);
+  return at >= item.startTime && at <= item.endTime;
+}
+
 type TimedItem = Pick<AnnotationDocument, '_id' | 'startTime' | 'endTime'> & { parentId?: string | null; options?: AnnotationDocument['options'] };
 
 /**
