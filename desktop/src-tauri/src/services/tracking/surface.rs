@@ -255,7 +255,8 @@ mod tests {
 
     #[test]
     fn lee_superficies_grandes_y_solo_superficies() {
-        let dir = std::env::temp_dir().join(format!("tobby-srf-{}", std::process::id()));
+        // Una por prueba: con la misma, una se la borraba a la otra.
+        let dir = crate::state::test_support::temp_dir();
         std::fs::create_dir_all(&dir).unwrap();
         let big = dir.join("grande.srf");
         // Mas que el limite de las imagenes de los presets (24 MB).
@@ -303,7 +304,8 @@ mod tests {
 
     #[test]
     fn escribe_el_formato_de_metrica() {
-        let dir = std::env::temp_dir().join(format!("tobby-srf-{}", std::process::id()));
+        // Una por prueba: con la misma, una se la borraba a la otra.
+        let dir = crate::state::test_support::temp_dir();
         let json = dir.join("s.json");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&json, r#"{"fps":25,"width":2,"height":2,"low":0,"high":1,"startTime":2.5,"frames":[[0,0.25,0.5,1]]}"#).unwrap();
