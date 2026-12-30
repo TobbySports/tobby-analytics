@@ -112,7 +112,7 @@ export class ExplorerExportService {
     return sharedCodeName(events, data) ?? 'Exportación del Explorador';
   }
 
-  /** «Exportar Vídeo»: los tramos van al panel Exportar (como la ventana de ajustes de la referencia). */
+  /** «Exportar vídeo»: los tramos van al panel Exportar (como la ventana de ajustes de la referencia). */
   exportVideo(): void {
     const built = this._perEventItems();
     if (!built?.items.length) return;
@@ -122,7 +122,7 @@ export class ExplorerExportService {
     this._layout.reveal('export');
   }
 
-  /** «Exportar Contenedor»: un `.tobbycontainer` con un vídeo recortado por evento. */
+  /** «Exportar contenedor»: un `.tobbycontainer` con un vídeo recortado por evento. */
   exportContainer(): void {
     const built = this._perEventItems();
     if (!built?.items.length) return;
@@ -136,7 +136,7 @@ export class ExplorerExportService {
     return id;
   }
 
-  /** «Crear Lista de Reproducción»: carpeta nueva dentro de la abierta en el organizador, con un clip por evento. */
+  /** «Crear lista de reproducción»: carpeta nueva dentro de la abierta en el organizador, con un clip por evento. */
   async createPlaylist(parentId?: string | null): Promise<string | null> {
     const workspaceId = this._targetWorkspaceId();
     const data = this._explorer.data();
@@ -144,7 +144,7 @@ export class ExplorerExportService {
     const events = this._selectedEvents();
     const cutouts = buildCutouts(events.map((e) => e._id), data);
     if (!cutouts.size) return null;
-    const name = await this._ask.askName('Crear Lista de Reproducción', sharedCodeName(events, data) ?? '');
+    const name = await this._ask.askName('Crear lista de reproducción', sharedCodeName(events, data) ?? '');
     if (!name) return null;
     const undoRedoId = getUndoRedoId('explorer-create-playlist');
     const parent = parentId === undefined ? this._organizer.getDestinationContainerIdByWorkspaceId(workspaceId, null, true) : parentId;
@@ -174,7 +174,7 @@ export class ExplorerExportService {
     this._lastContainer.set(workspaceId, containerId);
   }
 
-  /** Menú ▾ de «Crear Lista de Reproducción», como la referencia. */
+  /** Menú ▾ de «Crear lista de reproducción», como la referencia. */
   playlistMenu(): ContextMenuElement[] {
     const workspaceId = this._organizer.focusedWorkspaceId;
     const containers = workspaceId

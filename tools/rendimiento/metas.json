@@ -1,0 +1,16 @@
+{
+  "reproduccion": {
+    "principal": "40 dibujos",
+    "mas_es_mejor": true,
+    "mejora_minima": 25,
+    "empeora_como_maximo": 8,
+    "meta": { "escenario": "40 dibujos", "fraccion": 0.9, "referencia": "0 dibujos", "mas_es_mejor": true }
+  },
+  "exportacion": {
+    "principal": "sin dibujos",
+    "mas_es_mejor": true,
+    "mejora_minima": 25,
+    "empeora_como_maximo": 8,
+    "meta": { "escenario": "sin dibujos", "valor": 400, "mas_es_mejor": true }
+  }
+}

@@ -399,6 +399,34 @@ describe('transiciones', () => {
     expect(box.opacity).toBeCloseTo(0.24);
     subscription.unsubscribe();
   });
+
+  it('al exportar, los bordes de un dibujo no destellan aunque se avance cuadro a cuadro', () => {
+    const borders = (continuous: boolean) => {
+      const animations = new RendererAnimationEngine();
+      const engine = createEngine();
+      const box = new Box(createContext(engine, animations), 'b', {
+        hasTransitionIn: { checked: true },
+        transitionsIn: { values: [fade(AnimationType.In)] },
+        hasTransitionOut: { checked: true },
+        transitionsOut: { values: [{ ...fade(AnimationType.Out), id: 'salida', targetParams: [{ container: 'opacity', from: 1, to: 0 }] }] },
+      });
+      box.create();
+      const playback = new Playback('p', PlaybackKind.Annotation);
+      playback.setTimes('t', { start: 0, startOffset: 0, end: 10000, endOffset: 0, fps: 25, length: 10000 });
+      const subscription = connectPlaybackToEngine(playback, engine, animations, undefined, undefined, continuous);
+      const range = box.getAnimationTimeRange()!;
+      const at = (time: number) => {
+        playback.seekTime(time, false, false, true);
+        return box.opacity;
+      };
+      const values = [at(range.start), at(range.end)];
+      subscription.unsubscribe();
+      return values;
+    };
+    // En pausa se ve completo justo en el borde, para poder editarlo.
+    expect(borders(false)).toEqual([1, 1]);
+    expect(borders(true)).toEqual([0, 0]);
+  });
 });
 
 describe('curvas de aceleracion', () => {
@@ -549,6 +577,24 @@ describe('controladores', () => {
     rendering.updateRenderer('r', VideoComponentType.FieldRadar, options, { ...options, backgroundPadding: { value: 0.1 } } as any);
     expect(spy).toHaveBeenCalledWith(0.1);
     expect(spyTeam).not.toHaveBeenCalled();
+  });
+});
+
+describe('RenderEngine: dibujos fuera de su tiempo', () => {
+  it('no los actualiza, y al acercarse los pone al día antes de mostrarlos', () => {
+    const engine = createEngine();
+    const context = createContext(engine);
+    const [near, always] = ['cerca', 'siempre'].map((id) => { const box = new Box(context, id); box.create(); box.markAsReady(); return box; });
+    near.setAwakeRange({ start: 4000, end: 6000 });
+    const at = (timeCount: number) => { const before = [near.updates, always.updates]; engine.seek({ timeCount } as any); return [near.updates - before[0], always.updates - before[1]]; };
+    expect(at(1000)).toEqual([0, 1]);
+    expect(at(4000)).toEqual([1, 1]);
+    expect(at(6000)).toEqual([1, 1]);
+    expect(at(6001)).toEqual([0, 1]);
+    near.setAwakeRange(null);
+    expect(at(5000)).toEqual([0, 1]);
+    near.setAwakeRange(undefined);
+    expect(at(5000)).toEqual([1, 1]);
   });
 });
 

@@ -69,8 +69,10 @@ impl SegmentProcessor {
             return self.finish_frame(img, dets, motion);
         }
         let (detector, camera, previous) = (&mut self.detector, &mut self.camera, &self.previous_boxes);
+        let priority = crate::pacing::Priority::current();
         let (dets, motion, detector_ms, camera_ms) = std::thread::scope(|s| {
             let cam = s.spawn(|| {
+                priority.apply();
                 let t = std::time::Instant::now();
                 let motion = camera.step(img, previous);
                 (motion, t.elapsed().as_secs_f64() * 1000.0)

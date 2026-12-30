@@ -167,7 +167,7 @@ pub fn thumbnail(path: &Path, time_ms: f64, width: u32, dir: &Path) -> Result<Pa
         return Ok(output);
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let result = ffmpeg::command("ffmpeg")
+    let result = ffmpeg::background_command("ffmpeg")
         .args([
             "-hide_banner",
             "-nostdin",

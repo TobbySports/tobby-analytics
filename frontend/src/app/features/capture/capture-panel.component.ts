@@ -1,3 +1,5 @@
+import { IconComponent } from '../../shared/ui/icon.component';
+import { MessageComponent } from '../../shared/ui/message.component';
 import { AfterViewInit, Component, computed, ElementRef, inject, input, OnDestroy, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { estimateVideoBitrate, LiveCaptureService, type LiveSource, type LiveUrlProbe } from '../../core/services/capture/live-capture.service';
@@ -32,47 +34,53 @@ const QualityLabels: readonly { id: CaptureQuality; label: string }[] = [
 /** Captura en vivo: fuente abierta con vista previa (cámara, URL o servidor) y su secuencia en el organizador desde que se graba. */
 @Component({
   selector: 'app-capture-panel',
-  imports: [FormsModule, TimelineComponent],
+  imports: [FormsModule, TimelineComponent, MessageComponent, IconComponent],
   template: `
     <section aria-label="Captura en vivo">
-      <div class="actions">
-        <button (click)="openSettings()">Ajustes de Live…</button>
-        <button (click)="newCapture()" [disabled]="isLiveActive()">Crear nueva captura</button>
-        @if (sourceOpen()) {
-          <button (click)="closeSource()" [disabled]="isLiveActive() || busy()">Cerrar fuente</button>
-        } @else if (live.sourceState() === 'error') {
-          <button (click)="reconnectSource()" [disabled]="busy()">Reconectar fuente</button>
-        } @else {
-          <button (click)="openSource()" [disabled]="busy()">Abrir fuente</button>
-        }
-        @if (isLiveActive()) {
-          <button (click)="togglePause()">{{ live.state() === 'paused' ? 'Reanudar grabación' : 'Pausar grabación' }}</button>
-          <button (click)="stopRecording()">Terminar grabación</button>
-        } @else {
-          <button (click)="startRecording()" [disabled]="busy() || live.state() === 'saving'">Grabar</button>
-        }
-      </div>
       <div class="preview" aria-label="Vista previa de la fuente">
         @if (live.preview(); as image) {
           <img [src]="image" alt="Vista previa en vivo">
+        } @else if (sourceOpen()) {
+          <p role="status"><span class="tb-spinner" aria-hidden="true"></span>{{ sourceTitle() }}</p>
         } @else {
-          <p>{{ sourceLabel() }}</p>
+          <p><tb-icon name="film"/>{{ sourceTitle() }}</p>
         }
       </div>
-      <p class="status" aria-live="polite">Fuente: {{ sourceLabel() }}@if (serverAddress() && sourceKind() === 'server' && sourceOpen()) { · Transmite a {{ serverAddress() }} }</p>
+      <div class="actions">
+        @if (isLiveActive()) {
+          <button type="button" tbButton="danger" (click)="stopRecording()">Terminar grabación</button>
+          <button type="button" tbButton="outline" (click)="togglePause()">{{ live.state() === 'paused' ? 'Reanudar grabación' : 'Pausar grabación' }}</button>
+        } @else {
+          <button type="button" tbButton="primary" (click)="startRecording()" [disabled]="busy() || live.state() === 'saving'"><tb-icon name="record"/>Grabar</button>
+          @if (sourceOpen()) {
+            <button type="button" tbButton="outline" (click)="closeSource()" [disabled]="busy()">Cerrar fuente</button>
+          } @else if (live.sourceState() === 'error') {
+            <button type="button" tbButton="outline" (click)="reconnectSource()" [disabled]="busy()">Reconectar fuente</button>
+          } @else {
+            <button type="button" tbButton="outline" (click)="openSource()" [disabled]="busy()">Abrir fuente</button>
+          }
+        }
+        <button type="button" tbButton="icon" class="last" title="Captura nueva: deja la actual y empieza otra" aria-label="Captura nueva" (click)="newCapture()" [disabled]="isLiveActive()"><tb-icon name="add"/></button>
+        <button type="button" tbButton="icon" title="Ajustes de captura" aria-label="Ajustes de captura" (click)="openSettings()"><tb-icon name="settings"/></button>
+      </div>
+      @if (serverAddress() && sourceKind() === 'server' && sourceOpen()) { <p class="status">Transmite a <strong>{{ serverAddress() }}</strong></p> }
       @if (isLiveActive() || elapsed() > 0) {
         <app-timeline [items]="captureItems()" [start]="0" [end]="Math.max(10_000, elapsed())" [time]="elapsed()"
           eventLabel="Grabación" [showTrackTabs]="false" [followLive]="followLive()" [zoomWindowMs]="zoomWhileRecording()" [tabMenus]="tabMenus()" (tabMenuAction)="tabMenuAction($event)" />
         <p class="status" aria-live="polite">{{ elapsedLabel() }}</p>
       }
-      @if (live.error()) { <p role="alert">{{ live.error() }}</p> }
-      @if (live.warning()) { <p role="alert">{{ live.warning() }}</p> }
-      @if (savedDeviceMissing()) { <p role="alert">{{ savedDeviceMissing() }}</p> }
-      @if (message()) { <p role="status">{{ message() }}</p> }
+      <tb-message [text]="live.error()"/>
+      <tb-message kind="warning" [text]="live.warning()"/>
+      <tb-message kind="warning" [text]="savedDeviceMissing()"/>
+      <tb-message [text]="message()" [closable]="true" (closed)="message.set('')"/>
 
-      <dialog #settings aria-labelledby="live-settings-title">
-        <h2 id="live-settings-title">Ajustes de Live</h2>
-        <fieldset [disabled]="sourceOpen()">
+      <dialog #settings class="tb-dialog" aria-labelledby="live-settings-title" (keydown.escape)="$event.preventDefault(); $event.stopPropagation(); closeSettings()">
+        <header>
+          <h2 id="live-settings-title">Ajustes de captura</h2>
+          <button type="button" tbButton="icon" aria-label="Cerrar" title="Cerrar" (click)="closeSettings()"><tb-icon name="close"/></button>
+        </header>
+        <div class="content">
+        <fieldset class="tb-form" [disabled]="sourceOpen()">
           <legend>Perfiles</legend>
           <label>Guardado
             <select [ngModel]="selectedProfileId()" (ngModelChange)="loadProfile($event)">
@@ -81,10 +89,10 @@ const QualityLabels: readonly { id: CaptureQuality; label: string }[] = [
             </select>
           </label>
           <label>Nombre <input type="text" [ngModel]="profileName()" (ngModelChange)="profileName.set($event)" placeholder="Ej. Cámara táctica"></label>
-          <button type="button" (click)="saveProfile()" [disabled]="!profileName().trim()">Guardar perfil</button>
-          <button type="button" (click)="removeProfile()" [disabled]="!selectedProfileId()">Eliminar perfil</button>
+          <div class="wide row"><button type="button" (click)="saveProfile()" [disabled]="!profileName().trim()">Guardar perfil</button>
+          <button type="button" (click)="removeProfile()" [disabled]="!selectedProfileId()">Eliminar perfil</button></div>
         </fieldset>
-        <fieldset [disabled]="sourceOpen()">
+        <fieldset class="tb-form" [disabled]="sourceOpen()">
           <legend>Fuente</legend>
           <label>Tipo
             <select #kind [ngModel]="sourceKind()" (ngModelChange)="setKind($event)">
@@ -94,14 +102,14 @@ const QualityLabels: readonly { id: CaptureQuality; label: string }[] = [
               <option value="none">Sin vídeo (solo codificar)</option>
             </select>
           </label>
-          @if (sourceOpen()) { <p>Cierra la fuente para cambiarla.</p> }
+          @if (sourceOpen()) { <p class="wide">Cierra la fuente para cambiarla.</p> }
         </fieldset>
         @if (sourceKind() === 'none') {
           <p>Se crea una secuencia de codificación que crece con el reloj. No se graba ningún archivo.</p>
         }
         @switch (sourceKind()) {
           @case ('device') {
-            <fieldset [disabled]="sourceOpen()">
+            <fieldset class="tb-form" [disabled]="sourceOpen()">
               <legend>Dispositivo</legend>
               <label>Cámara
                 <select [ngModel]="dsDevice()" (ngModelChange)="selectDsDevice($event)">
@@ -127,24 +135,24 @@ const QualityLabels: readonly { id: CaptureQuality; label: string }[] = [
                 </select>
               </label>
               <button type="button" (click)="devicesService.refresh()">Buscar dispositivos</button>
-              @if (devicesService.error()) { <p role="alert">{{ devicesService.error() }}</p> }
+              <tb-message class="wide" [text]="devicesService.error()"/>
             </fieldset>
           }
           @case ('url') {
-            <fieldset [disabled]="sourceOpen()">
+            <fieldset class="tb-form" [disabled]="sourceOpen()">
               <legend>Transmisión por URL</legend>
-              <label>Dirección
+              <label class="wide">Dirección
                 <input type="text" [ngModel]="url()" (ngModelChange)="setUrl($event)" placeholder="rtmp://, rtsp://, https://…m3u8, srt://">
               </label>
               <button type="button" (click)="probeUrl()" [disabled]="!url().trim() || busy()">Comprobar</button>
               @if (urlProbe(); as probe) {
-                <p>{{ probe.width }}×{{ probe.height }} a {{ probe.fps }} fps · {{ probe.audioStream === null ? 'sin audio' : 'con audio' }}</p>
+                <p class="wide">{{ probe.width }}×{{ probe.height }} a {{ probe.fps }} fps · {{ probe.audioStream === null ? 'sin audio' : 'con audio' }}</p>
               }
-              @if (urlMessage()) { <p role="alert">{{ urlMessage() }}</p> }
+              <tb-message class="wide" [text]="urlMessage()"/>
             </fieldset>
           }
           @case ('server') {
-            <fieldset [disabled]="sourceOpen()">
+            <fieldset class="tb-form" [disabled]="sourceOpen()">
               <legend>Servidor de captura</legend>
               <label>Puerto
                 <input type="number" min="1" max="65535" [ngModel]="serverPort()" (ngModelChange)="setServer({ serverPort: +$event })">
@@ -152,16 +160,16 @@ const QualityLabels: readonly { id: CaptureQuality; label: string }[] = [
               <label>Ruta
                 <input type="text" [ngModel]="serverPath()" (ngModelChange)="setServer({ serverPath: $event })">
               </label>
-              <label><input type="checkbox" [checked]="serverHasAudio()" (change)="setServer({ serverHasAudio: $any($event.target).checked })"> La transmisión trae audio</label>
+              <label class="check wide"><input type="checkbox" [checked]="serverHasAudio()" (change)="setServer({ serverHasAudio: $any($event.target).checked })"> La transmisión trae audio</label>
               <label>Ancho <input type="number" min="2" step="2" [ngModel]="serverWidth()" (ngModelChange)="setServer({ serverWidth: +$event })"></label>
               <label>Alto <input type="number" min="2" step="2" [ngModel]="serverHeight()" (ngModelChange)="setServer({ serverHeight: +$event })"></label>
               <label>FPS <input type="number" min="1" max="120" step="0.01" [ngModel]="serverFps()" (ngModelChange)="setServer({ serverFps: +$event })"></label>
-              <p>Transmite por RTMP a: <strong>{{ serverAddress() || '…' }}</strong></p>
-              <p>Se recibe a {{ serverFormat().width }}×{{ serverFormat().height }} y {{ serverFormat().fps }} fps.</p>
+              <p class="wide">Transmite por RTMP a: <strong>{{ serverAddress() || '…' }}</strong></p>
+              <p class="wide">Se recibe a {{ serverFormat().width }}×{{ serverFormat().height }} y {{ serverFormat().fps }} fps.</p>
             </fieldset>
           }
         }
-        <fieldset [disabled]="isLiveActive()">
+        <fieldset class="tb-form" [disabled]="isLiveActive()">
           <legend>Codificación de vídeo</legend>
           <label>Modo
             <select [ngModel]="encodingMode()" (ngModelChange)="setEncodingMode($event)">
@@ -183,11 +191,11 @@ const QualityLabels: readonly { id: CaptureQuality; label: string }[] = [
               <option value="h265">H.265/HEVC (archivo menor)</option>
             </select>
           </label>
-          <label><input type="checkbox" [checked]="hardwareAcceleration()" (change)="setHardwareAcceleration($any($event.target).checked)"> Aceleración por hardware</label>
+          <label class="check wide"><input type="checkbox" [checked]="hardwareAcceleration()" (change)="setHardwareAcceleration($any($event.target).checked)"> Aceleración por hardware</label>
         </fieldset>
-        <fieldset>
+        <fieldset class="tb-form">
           <legend>Línea de tiempo</legend>
-          <label><input type="checkbox" [checked]="followLive()" (change)="setFollowLive($any($event.target).checked)"> Seguir borde en vivo (zoom al grabar)</label>
+          <label class="check wide"><input type="checkbox" [checked]="followLive()" (change)="setFollowLive($any($event.target).checked)"> Seguir borde en vivo (zoom al grabar)</label>
         </fieldset>
         <fieldset>
           <legend>Estado</legend>
@@ -197,18 +205,25 @@ const QualityLabels: readonly { id: CaptureQuality; label: string }[] = [
             <li>Tiempo grabado: {{ elapsedLabel() }}</li>
           </ul>
         </fieldset>
-        <div class="buttons"><button type="button" (click)="closeSettings()">Cerrar</button></div>
+        </div>
+        <footer><button type="button" tbButton="primary" (click)="closeSettings()">Listo</button></footer>
       </dialog>
     </section>
   `,
   styles: `
-    .preview { display: grid; place-items: center; width: min(100%, 36rem); aspect-ratio: 16 / 9; background: #101a1a; color: #c8d3d3; margin-top: .5rem; }
+    section { padding: 4px 8px 10px; }
+    .preview { display: grid; place-items: center; width: min(100%, 36rem); aspect-ratio: 16 / 9; border: 1px solid var(--edge, #cbd4d7); border-radius: 8px; overflow: hidden; background: var(--canvas-bg, #101a1a); color: var(--muted, #c8d3d3); }
     .preview img { width: 100%; height: 100%; object-fit: contain; }
-    .actions { display: flex; flex-wrap: wrap; gap: .4rem; }
-    dialog { width: min(36rem, 100%); }
-    fieldset { margin: .5rem 0; display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; }
-    fieldset p, fieldset ul { flex-basis: 100%; margin: 0; }
-    .buttons { display: flex; justify-content: flex-end; }
+    .preview p { display: grid; justify-items: center; gap: 8px; max-width: 16rem; margin: 0; padding: 8px; text-align: center; --icon: 26px; --spinner: 22px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 8px; }
+    .actions button { gap: 5px; padding-inline: 8px; }
+    .actions button[tbButton=icon] { padding: 0; }
+    .actions .last { margin-left: auto; }
+    .status { margin: 6px 0; overflow-wrap: anywhere; }
+    dialog { width: min(38rem, calc(100vw - 32px)); }
+    fieldset { margin: 0 0 10px; }
+    ul { margin: 0; padding-left: 1.1rem; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; }
   `,
 })
 export class CapturePanelComponent implements AfterViewInit, OnDestroy {
@@ -261,7 +276,7 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
   protected readonly followLive = signal(this.storage.app.followLiveTime);
   protected readonly tabMenus = computed<Partial<Record<'all', readonly TabMenuItem[]>>>(() => ({
     all: [
-      { id: 'live-settings', label: 'Ajustes de Live…' },
+      { id: 'live-settings', label: 'Ajustes de captura…' },
       { id: 'follow-live', label: 'Seguir Borde en Vivo (zoom al grabar)', checked: this.followLive() },
     ],
   }));
@@ -274,6 +289,12 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
   protected readonly sourceLabel = computed(() => ({
     closed: 'cerrada', opening: 'abriendo…', ready: this.sourceKind() === 'none' ? 'sin vídeo, lista para codificar' : 'con señal', error: 'con error',
     waiting: this.sourceKind() === 'server' ? 'esperando a que alguien transmita…' : 'conectando…',
+  })[this.live.sourceState()]);
+  /** Lo mismo, dicho entero donde iría la imagen. */
+  protected readonly sourceTitle = computed(() => ({
+    closed: 'La fuente está cerrada. Ábrela para ver la imagen, o graba y se abre sola.', opening: 'Abriendo la fuente…',
+    ready: this.sourceKind() === 'none' ? 'Sin vídeo: lista para codificar' : 'Con señal', error: 'La fuente falló. Reconéctala o revisa los ajustes.',
+    waiting: this.sourceKind() === 'server' ? 'Esperando a que alguien transmita…' : 'Conectando…',
   })[this.live.sourceState()]);
   protected readonly recordingLabel = computed(() => ({ recording: 'grabando', paused: 'en pausa', saving: 'guardando' } as Record<string, string>)[this.live.state()] ?? 'parada');
   /** Zoom al grabar (como Metrica): al empezar, la vista muestra el tramo grabado y sigue el borde mientras «Seguir borde» esté activo. */
@@ -459,7 +480,7 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
     }
     const source = this.buildSource();
     if (!source) {
-      this.message.set(this.sourceKind() === 'device' ? 'Elige una cámara y un formato en Ajustes de Live' : 'Completa la fuente en Ajustes de Live');
+      this.message.set(this.sourceKind() === 'device' ? 'Elige una cámara y un formato en los ajustes de captura' : 'Completa la fuente en los ajustes de captura');
       return false;
     }
     this.busy.set(true);
@@ -672,7 +693,7 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
     if (saved.sourceKind !== 'device' || !saved.videoName) return;
     await this.devicesService.refresh();
     if (!this.dsVideoDevices().some((device) => device.name === saved.videoName)) {
-      if (saved.sourceKind === 'device') this.savedDeviceMissing.set(`La cámara «${saved.videoName}» no está conectada. Conéctala o elige otra en Ajustes de Live.`);
+      if (saved.sourceKind === 'device') this.savedDeviceMissing.set(`La cámara «${saved.videoName}» no está conectada. Conéctala o elige otra en los ajustes de captura.`);
       return;
     }
     this.savedDeviceMissing.set('');

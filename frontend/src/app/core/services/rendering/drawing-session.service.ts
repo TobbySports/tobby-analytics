@@ -1,4 +1,7 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { linksPlayers } from './element-settings/track-list';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { BehaviorSubject, map, of, Subject, switchMap } from 'rxjs';
 import { VideoComponentType } from '../../models/rendering/video-component-type.model';
 import type { AnnotationDocument } from '../database/annotation-database';
 import type { WorkspaceTimeline } from '../organizer/organizer-bridges';
@@ -10,7 +13,13 @@ import { DatabaseType } from '../../models/database/database-type.model';
 import { DatabaseService } from '../database/database-service/database.service';
 import { UndoRedoService } from '../undo-redo.service';
 import { OrganizerService } from '../organizer/organizer.service';
+import { TimelineTracksService } from '../timeline-tracks.service';
 import type { OrganizerElement } from '../../utils/organizer/organizer-item.utils';
+
+/** Lo que se hace con el puntero sobre el vídeo y no es dibujar: rodear, borrar, señalar o elegir dónde va una visualización. */
+export type CanvasGesture = 'lasso' | 'eraser' | 'laser' | 'place';
+
+const NoPreview: ReadonlyMap<string, AnnotationDocument> = new Map();
 
 /**
  * Estado compartido de la edición de dibujos de la secuencia abierta: lo
@@ -23,34 +32,46 @@ export class DrawingSessionService {
   private readonly _databases = inject(DatabaseService);
   private readonly _history = inject(UndoRedoService);
   private readonly _organizer = inject(OrganizerService);
+  private readonly _tracks = inject(TimelineTracksService);
   private readonly _chromaRevision = signal(0);
   private _controller: PlaybackCanvasController | null = null;
-  private _playback: Playback | null = null;
+  private readonly _player = new BehaviorSubject<Playback | null>(null);
+  private readonly _revealDrawing = new Subject<string>();
+  readonly revealDrawing$ = this._revealDrawing.asObservable();
+  readonly frameTime = toSignal(this._player.pipe(switchMap(player =>
+    player ? player.timeCodeState$.pipe(map(() => player.time)) : of(0)
+  )), { initialValue: 0 });
 
   readonly target = signal<WorkspaceTimeline | null>(null);
   readonly selection = signal<readonly string[]>([]);
+  readonly playerPickId = signal<string | null>(null);
+  /** Elegidos desde la barra: un clic fuera de los recuadros no crea a nadie. */
+  readonly playerPickBoxesOnly = signal(false);
   readonly tool = signal<DrawingTool | null>(null);
   /**
    * Visualización de dibujo elegida en el catálogo (flechas, polígono, mano
    * alzada): la herramienta activa dibuja con su estilo, como la referencia.
    */
   readonly presetDrawing = signal<string | null>(null);
+  /** Gesto activo de la barra flotante (`null` = seleccionar y mover, o la herramienta de dibujo). */
+  readonly gesture = signal<CanvasGesture | null>(null);
   /** Vértices del polígono en curso (0 = no se está dibujando uno). */
   readonly polygonPoints = signal(0);
   /** Se está esperando un clic sobre el video para tomar un color. */
   readonly pickingColor = signal(false);
   /** Hay lienzo (WebGL) donde dibujar. */
   readonly canvasReady = signal(false);
-  /** Dibujo que se está editando, mostrado sin guardar (vista previa de los controles). */
-  private readonly _preview = signal<AnnotationDocument | null>(null);
+  /** Dibujos que se están editando, mostrados sin guardar (vista previa de los controles). */
+  private readonly _preview = signal<ReadonlyMap<string, AnnotationDocument>>(NoPreview);
   /** Colores del chroma key en vista previa, por secuencia (`proyecto|secuencia`). */
   private readonly _chromaPreview = signal<{ key: string; colors: readonly ChromaKeyColor[] } | null>(null);
   readonly items = computed<readonly AnnotationDocument[]>(() => {
     const target = this.target();
     const items = target ? this._editor.items(target) : [];
     const preview = this._preview();
-    // La vista previa solo vale para la secuencia de ese dibujo.
-    return preview && target && preview.timelineId === target.timeline._id && preview.workspaceId === target.workspace.id ? items.map((item) => (item._id === preview._id ? preview : item)) : items;
+    const [first] = preview.values();
+    // La vista previa solo vale para la secuencia de esos dibujos.
+    return first && target && first.timelineId === target.timeline._id && first.workspaceId === target.workspace.id ? items.map((item) => preview.get(item._id) ?? item) : items;
   });
   readonly selectedItems = computed(() => {
     const ids = new Set(this.selection());
@@ -70,7 +91,12 @@ export class DrawingSessionService {
 
   /** Muestra ese dibujo en lugar del guardado (`null` = volver al guardado). */
   previewItem(document: AnnotationDocument | null): void {
-    this._preview.set(document ? structuredClone(document) : null);
+    this.previewItems(document ? [document] : []);
+  }
+
+  /** Lo mismo con varios a la vez: las piezas de una visualización que cambian juntas. */
+  previewItems(documents: readonly AnnotationDocument[]): void {
+    this._preview.set(documents.length ? new Map(documents.map((document) => [document._id, structuredClone(document)])) : NoPreview);
   }
 
   /** Muestra esos colores de chroma key sin guardarlos (`null` = los guardados). */
@@ -100,14 +126,37 @@ export class DrawingSessionService {
     this._history.add({ groupId: null, undo: () => apply(before), redo: () => apply(after) });
   }
 
+  /** Deshacer o rehacer deja elegido lo que devolvió, y nunca algo que ya no está. */
+  private readonly _followHistory = effect(() => {
+    const travelled = this._editor.travelled();
+    if (travelled) untracked(() => this._selectAfterHistory(travelled));
+  });
+
+  private _selectAfterHistory({ workspaceId, ids, revived }: { workspaceId: string; ids: readonly string[]; revived: boolean }): void {
+    if (this.target()?.workspace.id !== workspaceId) return;
+    const items = new Map(this.items().map((item) => [item._id, item]));
+    const selection = this.selection();
+    const alive = selection.filter((id) => items.has(id));
+    if (!revived && alive.length === selection.length) return;
+    const changed = new Set(ids.filter((id) => items.has(id)));
+    // De un grupo que volvió, el grupo; no cada una de sus piezas.
+    const roots = [...changed].filter((id) => !changed.has(items.get(id)!.parentId ?? ''));
+    const next = roots.length ? roots : alive;
+    // Sin `select`: deshacer no suelta la herramienta con la que se está dibujando.
+    this._controller?.input.setSelection(next);
+    this.selection.set(next);
+  }
+
   /** El reproductor avisa su lienzo (o que ya no lo tiene). */
   attach(controller: PlaybackCanvasController | null, playback: Playback | null): void {
     this._controller = controller;
-    this._playback = playback;
+    this._player.next(playback);
     this.canvasReady.set(!!controller);
     if (!controller) {
+      this.playerPickId.set(null);
       this.selection.set([]);
       this.tool.set(null);
+      this.gesture.set(null);
       this.polygonPoints.set(0);
     }
   }
@@ -118,7 +167,7 @@ export class DrawingSessionService {
 
   /** Tiempo actual del reproductor (ms). */
   currentTime(): number {
-    return this._playback?.time ?? 0;
+    return this._player.value?.time ?? 0;
   }
 
   /** Proporción del lienzo (los dibujos nuevos se centran con ella). */
@@ -132,10 +181,38 @@ export class DrawingSessionService {
     this.selection.set(ids);
   }
 
+  /** Recién puesto en el vídeo, lo que une a varios jugadores pasa directo a elegirlos. */
+  pickLinked(ids: readonly string[]): void {
+    const items = this.items();
+    const root = ids.length === 1 ? items.find(item => item._id === ids[0]) : null;
+    if (linksPlayers(items, root)) this.togglePlayerPick(ids[0], true);
+  }
+
+  togglePlayerPick(id: string, boxesOnly = false): void {
+    const cancel = this.playerPickId() === id;
+    this.setTool(null);
+    if (cancel) return;
+    const item = this.items().find(item => item._id === id);
+    if (!item) return;
+    const time = this.currentTime();
+    if (time < item.startTime || time > item.endTime) this.seekTo(item);
+    else this._player.value?.pause(false);
+    this.playerPickBoxesOnly.set(boxesOnly);
+    this.playerPickId.set(id);
+  }
+
   setTool(tool: DrawingTool | null): void {
+    this.playerPickId.set(null);
     this._controller?.setDrawingTool(tool);
     this.tool.set(tool);
     this.presetDrawing.set(null);
+    this.gesture.set(null);
+  }
+
+  /** Suelta la herramienta de dibujo y pasa a ese gesto (`null` = seleccionar y mover). */
+  setGesture(gesture: CanvasGesture | null): void {
+    this.setTool(null);
+    this.gesture.set(gesture);
   }
 
   /** Activa la herramienta para dibujar con el estilo de una visualización del catálogo. */
@@ -146,8 +223,9 @@ export class DrawingSessionService {
 
   /** Lleva el reproductor al inicio del dibujo (para verlo y editarlo). */
   seekTo(item: AnnotationDocument): void {
-    this._playback?.pause(false);
-    this._playback?.seekTime(item.startTime);
+    this._player.value?.pause(false);
+    this._player.value?.seekTime(item.startTime);
+    this._revealDrawing.next(item._id);
   }
 
   /** El próximo clic sobre el video devuelve el color que más se repite ahí (RGB 0..1). */
@@ -171,7 +249,9 @@ export class DrawingSessionService {
 
   remove(): void {
     const target = this.target();
-    if (target && this.selection().length) this._editor.remove(target, this.selection());
+    if (!target || !this.selection().length) return;
+    if (this._tracks.isLocked('drawing')) throw new Error('Los dibujos están bloqueados: quítales el candado en la línea de tiempo');
+    this._editor.remove(target, this.selection());
   }
 
   duplicate(): void {
@@ -196,8 +276,10 @@ export class DrawingSessionService {
 
   ungroup(): void {
     const target = this.target();
-    const group = this.selectedItems().find((item) => item.innerType === VideoComponentType.Group);
-    if (target && group) this.select(this._editor.ungroup(target, group._id));
+    const groups = this.selectedItems().filter((item) => item.innerType === VideoComponentType.Group).map((item) => item._id);
+    if (!target || !groups.length) return;
+    const others = this.selection().filter((id) => !groups.includes(id));
+    this.select([...new Set([...others, ...this._editor.ungroup(target, groups)])]);
   }
 
   /** Hay un dibujo elegido que puede ser padre de los otros elegidos (como la referencia). */

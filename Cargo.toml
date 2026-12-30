@@ -5,6 +5,7 @@ members = [
     "crates/binary-format",
     "crates/core-db",
     "crates/tracking-engine",
+    "crates/frame-compose",
     "backend",
     "desktop/src-tauri",
 ]
@@ -31,3 +32,15 @@ lto = "thin"
 # 10-50 veces más lento: el motor de tracking se compila optimizado igual.
 [profile.dev.package.tracking-engine]
 opt-level = 3
+
+[profile.dev.package.frame-compose]
+opt-level = 3
+
+# El canal local desenmascara cada byte que llega del navegador.
+[profile.dev.package.tungstenite]
+opt-level = 3
+
+# Al exportar, cada cuadro cruza el canal local dos veces: sin optimizar costaba unos 33 ms
+# por cuadro y optimizado unos 6 (medido el 2026-12-23 con un clip con dibujos).
+[profile.dev.package.app]
+opt-level = 2

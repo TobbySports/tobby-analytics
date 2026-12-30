@@ -223,6 +223,40 @@ describe('Playback: reproduccion', () => {
     expect(playback.isPlaying).toBe(false);
   });
 
+  it('cuando el clip termina, reproducir lo arranca otra vez desde el inicio', () => {
+    vi.useFakeTimers();
+    for (const fps of [25, 29.97, 50, 59.94]) {
+      const { playback, tick } = createPlayback();
+      playback.setTimes('t2', { ...TIMES, fps });
+      playback.seekTime(7900);
+      playback.togglePlay();
+      for (let i = 0; i < 10; i++) tick(40);
+      expect(playback.isPlaying).toBe(false);
+      expect(Math.abs(playback.time - 8000)).toBeLessThan(40);
+      playback.togglePlay();
+      playback.markSeekAsReady();
+      expect(playback.isPlaying).toBe(true);
+      expect(Math.abs(playback.time - 1000)).toBeLessThan(40);
+      // A mitad sigue donde iba.
+      playback.togglePlay();
+      playback.seekTime(5000);
+      playback.togglePlay();
+      expect(Math.abs(playback.time - 5000)).toBeLessThan(40);
+    }
+  });
+
+  it('soltar la aguja en el final no vuelve al inicio, y en una captura en vivo tampoco reproducir', () => {
+    const { playback } = createPlayback();
+    playback.play();
+    playback.seekTime(8000, true);
+    playback.seekTime(8000, false);
+    expect(playback.time).toBe(8000);
+    const live = createPlayback(PlaybackKind.Capture).playback;
+    live.seekTime(8000);
+    live.togglePlay();
+    expect(live.time).toBe(8000);
+  });
+
   it('sin zona enfocada no reproduce', () => {
     const playback = new Playback('p', PlaybackKind.Annotation);
     playback.setTimes('t', { start: 0, startOffset: 5000, end: 5000, endOffset: 0, fps: 25, length: 5000 });

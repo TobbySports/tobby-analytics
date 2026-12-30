@@ -249,7 +249,7 @@ export class CodingService {
   }
 
   /** Ajusta el intervalo de un evento y lo guarda como un paso de deshacer. */
-  setEventInterval(id: string, startTime: number, endTime: number): void {
+  setEventInterval(id: string, startTime: number, endTime: number, stepId: string | null = null): void {
     const ref = this.active();
     const event = this.events().find((item) => item._id === id);
     if (!event) throw new Error('El evento ya no existe');
@@ -257,7 +257,7 @@ export class CodingService {
       throw new Error('El intervalo del evento no es válido');
     }
     if (event.startTime === startTime && event.endTime === endTime) return;
-    this.elements.save(ref.workspaceId, [{ ...event, startTime, endTime, eventTime: (startTime + endTime) / 2 }]);
+    this.elements.save(ref.workspaceId, [{ ...event, startTime, endTime, eventTime: (startTime + endTime) / 2 }], [], stepId ?? undefined);
   }
 
   pressTag(id: string): void {
@@ -270,6 +270,16 @@ export class CodingService {
       const event = this.events().find(item => item._id === this.lastEventId);
       if (event && !event.tagIds.includes(id)) this.elements.save(timeline.workspaceId, [{ ...event, tagIds: [...event.tagIds, id] }]);
     }
+  }
+
+  /** Quita una etiqueta de las que llevará el próximo evento. */
+  releaseTag(id: string): void {
+    this.pendingTags.update(ids => new Set([...ids].filter(other => other !== id)));
+  }
+
+  /** Descarta el intervalo abierto sin crear el evento. */
+  cancelRecording(): void {
+    this.recording.set(null);
   }
 
   private codeAt(id: string, time: number) {
@@ -613,6 +623,19 @@ export class CodingService {
     return event._id;
   }
 
+  /** Parte en dos, en `time`, los eventos elegidos que están ahí (un paso de deshacer). Devuelve los de la derecha. */
+  splitEvents(ids: readonly string[], time: number): string[] {
+    const ref = this.active();
+    const at = Math.round(time);
+    const wanted = new Set(ids);
+    const codes = new Map(this.codes().map((code) => [code._id, code]));
+    const crossed = this.events().filter((event) => wanted.has(event._id) && codes.has(event.codeId) && event.startTime < at && event.endTime > at);
+    const left = crossed.map((event) => ({ ...event, endTime: at, eventTime: event.eventTime > at ? Math.floor((event.startTime + at) / 2) : event.eventTime }));
+    const right = crossed.map((event) => createCodingEvent({ ...structuredClone(event), startTime: at, dateCreation: Date.now(), dateUpdate: Date.now() }, ref._id, codes.get(event.codeId)!, at));
+    if (crossed.length) this.elements.save(ref.workspaceId, [...left, ...right]);
+    return right.map((event) => event._id);
+  }
+
   /** Vuelve al orden en que se crearon los códigos. */
   resetCodeOrder(): void {
     this.saveCodeOrder([...this.codes()].sort((a, b) => (a.originalOrder ?? a.order) - (b.originalOrder ?? b.order)));
@@ -641,7 +664,7 @@ export class CodingService {
    * - al ajustar un borde, el momento solo se toca si queda fuera del intervalo
    *   (pasa al punto medio).
    */
-  private updateEventTimes(changes: readonly { id: string; startTime: number; endTime: number; codeId?: string }[], move = false): number {
+  private updateEventTimes(changes: readonly { id: string; startTime: number; endTime: number; codeId?: string }[], move = false, stepId: string | null = null): number {
     const ref = this.active();
     const byId = new Map(this.events().map((event) => [event._id, event]));
     const codes = new Set(this.codes().map((code) => code._id));
@@ -655,16 +678,17 @@ export class CodingService {
       const eventTime = move ? shifted : event.eventTime < start || event.eventTime > end ? Math.floor((start + end) * 0.5) : event.eventTime;
       return [{ ...event, startTime: start, endTime: end, eventTime, ...(newCode ? { codeId: newCode } : {}) }];
     });
-    if (updated.length) this.elements.save(ref.workspaceId, updated);
+    if (updated.length) this.elements.save(ref.workspaceId, updated, [], stepId ?? undefined);
     return updated.length;
   }
 
   /**
    * Eventos arrastrados en la línea de tiempo: nuevos tiempos y, si se soltaron
-   * en la fila de otro código, ese código. Todo en un paso de deshacer.
+   * en la fila de otro código, ese código. Todo en un paso de deshacer. Al recortarlos, `move` es `false`.
+   * Los cambios seguidos con el mismo `stepId` (una tecla repetida) se deshacen juntos.
    */
-  moveEvents(changes: readonly { id: string; startTime: number; endTime: number; codeId?: string }[]): number {
-    return this.updateEventTimes(changes, true);
+  moveEvents(changes: readonly { id: string; startTime: number; endTime: number; codeId?: string }[], move = true, stepId: string | null = null): number {
+    return this.updateEventTimes(changes, move, stepId);
   }
 
   /**

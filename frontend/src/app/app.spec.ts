@@ -21,7 +21,10 @@ describe('App', () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('h1')?.textContent).toContain('Tobby Analytics');
+    // El nombre va en dos piezas de distinto grosor: lo que se lee en voz alta es la etiqueta.
+    const title = compiled.querySelector('h1')!;
+    expect(title.getAttribute('aria-label')).toBe('Tobby Analytics');
+    expect([...title.querySelectorAll('span')].map((part) => part.textContent)).toEqual(['Tobby', 'Analytics']);
   });
 
   it('shows the Tobby start screen while no project is open', () => {

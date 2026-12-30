@@ -1,10 +1,12 @@
 import { Directive, TemplateRef, inject, input } from '@angular/core';
+import type { TableNode } from '../models/table.model';
 
 /** Contexto de una plantilla de celda. */
 export interface TableCellContext<T = any> {
   $implicit: unknown;
   rowId: string;
   row: T;
+  node: TableNode<T>;
   index: number;
   columnId: string;
   isSelected: () => boolean;

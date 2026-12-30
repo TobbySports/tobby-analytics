@@ -77,24 +77,41 @@ export function favoriteIds(item: AnnotationDocument): readonly string[] {
  * Con componentes, la pestaña Componentes lleva las secciones de cada uno
  * (las del propio dibujo primero).
  */
-export function buildSettingsTabs(item: AnnotationDocument, items: readonly AnnotationDocument[], env: SettingsEnvironment): BuiltTab[] {
+export function buildSettingsTabs(item: AnnotationDocument, items: readonly AnnotationDocument[], env: SettingsEnvironment, includeMemberEffects = false): BuiltTab[] {
   const layout = settingsLayout(item);
   if (!layout) return [];
   const hierarchy = settingsHierarchy(items, item);
-  const byId = new Map(items.map((v) => [v._id, v]));
+  // Los grupos estándar no tienen animaciones propias. Abrir Efectos debe
+  // editar las listas reales de sus piezas sin cambiar la selección del lienzo.
+  const members = hierarchy.filter(child => child !== item && !isStandardGroup(child));
+  const memberLayouts = new Map(members.map(child => [child, settingsLayout(child) ?? []]));
+  const effects = includeMemberEffects ? members.flatMap(data =>
+    (memberLayouts.get(data)?.find(t => t.type === 'Effects')?.groups ?? []).map(group => ({ group, data }))
+  ) : [];
+  if (effects.length && !layout.some(tab => tab.type === 'Effects')) {
+    layout.push({ type: 'Effects', label: 'Efectos', groups: [] });
+  }
   const tabs: BuiltTab[] = layout.map((tab) => {
     let sources: { group: SettingsGroup; data: AnnotationDocument }[];
     if (tab.type === 'Components' && (hierarchy.length > 1 || isStandardGroup(item))) {
       // Un grupo estándar muestra sólo lo de sus dibujos (no los grupos que contiene).
-      const members = isStandardGroup(item) ? hierarchy.filter((child) => child.innerType !== VideoComponentType.Group) : hierarchy;
-      sources = members.flatMap((child) => (settingsLayout(child)?.find((t) => t.type === 'Components')?.groups ?? []).map((group) => ({ group, data: child })));
+      const pieces = isStandardGroup(item) ? hierarchy.filter((child) => child.innerType !== VideoComponentType.Group) : hierarchy;
+      sources = pieces.flatMap((child) => ((child === item ? layout : memberLayouts.get(child))?.find((t) => t.type === 'Components')?.groups ?? []).map((group) => ({ group, data: child })));
     } else {
       sources = tab.groups.map((group) => ({ group, data: item }));
+      if (tab.type === 'Effects') sources.push(...effects);
     }
     return {
       type: tab.type,
       label: tab.label,
-      groups: sources.map(({ group, data }) => buildGroup(group, byId.get(data._id) ?? data, { ...env, item: byId.get(data._id) ?? data, items }, data._id !== item._id)),
+      groups: sources.map(({ group, data }) => {
+        const built = buildGroup(group, data, { ...env, item: data, items }, data._id !== item._id);
+        if (tab.type === 'Effects' && data !== item) {
+          const name = data.name || 'Sin nombre';
+          built.componentName = data.innerType === VideoComponentType.Group ? 'Grupo · ' + name : name;
+        }
+        return built;
+      }),
     };
   });
   const all = tabs.flatMap((tab) => tab.groups);

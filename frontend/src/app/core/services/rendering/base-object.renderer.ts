@@ -8,6 +8,7 @@ import { generateObjectId } from '../../utils/object-id.utils';
 import { AnimationType } from '../../models/rendering/animations/animation-type.model';
 import type { ReadonlyTimeCode } from '../playback/playback.class';
 import type { AnimatableRenderer, RendererAnimation, RendererAnimationEngine } from './animations/renderer-animation-engine';
+import type { AwakeRange } from './awake-range';
 import type { EngineRenderer, RenderEngine } from './render-engine';
 import { InputOrder, RendererUserData, RenderingCanvasType, RenderingType } from './rendering.model';
 
@@ -38,6 +39,8 @@ export interface RenderingContext {
   getTimelineInfo?(): { name: string; notes: string; tags: readonly string[] } | null;
   /** Unidades elegidas en los ajustes (los textos con `default-` las usan, como la referencia). */
   getUnits?(): { speedUnit: import('../../models/units.model').SpeedType; distanceUnit: import('../../models/units.model').DistanceType };
+  /** Lo que muestra un texto donde falta una medida (por defecto «–»). */
+  readonly noMeasureText?: string;
   /** Transiciones de este lienzo (sin motor, los objetos no se animan). */
   readonly animationEngine?: RendererAnimationEngine;
   /**
@@ -146,6 +149,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   private _localOpacity = 1.0;
   private _ancestorsOpacity = 1.0;
   private _updateIsDirty = false;
+  private _awakeRange: AwakeRange | null | undefined = undefined;
   private _hierarchyIsDirty = false;
   private _opacityIsDirty = false;
   private _media: TimelineMedia | null;
@@ -292,6 +296,16 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     this.markRenderAsDirty();
   }
 
+  /** Cuándo hay que actualizarlo; `undefined`, siempre; `null`, nunca (no se ve en ningún momento). */
+  setAwakeRange(range: AwakeRange | null | undefined): void {
+    this._awakeRange = range;
+  }
+
+  isAsleep(time: number): boolean {
+    const range = this._awakeRange;
+    return range === null || (range !== undefined && (time < range.start || time > range.end));
+  }
+
   /** Actualiza al tiempo del reproductor (si esta listo). */
   update(timeCode: ReadonlyTimeCode | null): void {
     if (!this.isReady) {
@@ -301,6 +315,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     this.onUpdate(timeCode);
     this._applyTracking();
     this._applyAnimationTransforms();
+    this.onPlaced();
     if (this._opacityIsDirty) {
       this._opacityIsDirty = false;
       this.setOpacity(this._localOpacity, true);
@@ -762,7 +777,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
       this.renderEngine.setParentId(this._objectId, this._type, null);
       this._ancestorsOpacity = 1.0;
     }
-    this._propagateOpacity();
+    this.propagateOpacity();
     this.markUpdateAsDirty();
     this.markOrderAsDirty();
     this.markRenderAsDirty();
@@ -773,7 +788,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
       return;
     }
     this._localOpacity = opacity;
-    this._propagateOpacity();
+    this.propagateOpacity();
     this.onOpacity(this.opacity);
     this.markRenderAsDirty();
   }
@@ -786,7 +801,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   /** Lo llama el padre cuando cambia su opacidad. */
   updateAncestorsOpacity(opacity: number): void {
     this._ancestorsOpacity = opacity;
-    this._propagateOpacity();
+    this.propagateOpacity();
     this.onOpacity(this.opacity);
   }
 
@@ -893,6 +908,8 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   protected onDestroy(): void {}
   protected onResize(_width: number, _height: number): void {}
   protected onUpdate(_timeCode: ReadonlyTimeCode | null): void {}
+  /** El objeto ya está en su sitio de este cuadro (con el jugador que sigue y sus animaciones). */
+  protected onPlaced(): void {}
   protected onOpacity(_opacity: number): void {}
   protected on3dPerspective(_is3d: boolean): void {}
   protected onMedia(): void {}
@@ -915,7 +932,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   }
 
   /** Pasa la opacidad final a los renderers hijos directos (y ellos a los suyos). */
-  private _propagateOpacity(): void {
+  protected propagateOpacity(): void {
     const opacity = this.opacity;
     for (const child of this._anchorGroupObject.children) {
       const data = child.userData as RendererUserData;

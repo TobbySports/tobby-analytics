@@ -24,6 +24,79 @@ async function openSender(window = 2) {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('FrameSocketSender', () => {
+  const info = { port: 4321, token: 'secreto', sharedSlots: 3 };
+  class View extends EventTarget {
+    released = 0;
+    releaseBuffer() { this.released++; }
+    offer(data: ArrayBuffer, port = info.port) {
+      this.dispatchEvent(Object.assign(new Event('sharedbufferreceived'), {
+        additionalData: { tobbyExport: port, size: 2 }, getBuffer: () => data,
+      }));
+    }
+  }
+
+  it('espera el ok antes de reutilizar un espacio compartido y libera la vista', async () => {
+    const { sender, socket } = await openSender(8);
+    const view = new View();
+    const data = new ArrayBuffer(6);
+    const negotiation = sender.enableShared(info, view);
+    view.offer(data, 9999);
+    expect(sender.shared).toBe(false);
+    view.offer(data);
+    await negotiation;
+    await expect(sender.send(new Uint8Array(3))).rejects.toThrow('Tamaño');
+    await sender.send(new Uint8Array([1, 2]));
+    await sender.send(new Uint8Array([3, 4]));
+    let ready = false;
+    const third = sender.send(new Uint8Array([5, 6])).then(() => ready = true);
+    await tick();
+    expect(ready).toBe(false);
+    expect([...new Uint8Array(data)]).toEqual([1, 2, 3, 4, 5, 6]);
+    socket.reply('ok');
+    await third;
+    const fourth = sender.send(new Uint8Array([7, 8]));
+    expect(socket.sent.slice(1)).toEqual(['shared', 'slot:0', 'slot:1', 'slot:2', 'slot:0']);
+    expect([...new Uint8Array(data)]).toEqual([7, 8, 3, 4, 5, 6]);
+    sender.close();
+    await expect(fourth).rejects.toThrow('cerrado');
+    sender.close();
+    expect(view.released).toBe(1);
+  });
+
+  it('permite escribir directamente en el espacio libre y protege los pendientes', async () => {
+    const { sender, socket } = await openSender(8);
+    const view = new View();
+    const data = new ArrayBuffer(6);
+    const negotiation = sender.enableShared(info, view);
+    view.offer(data);
+    await negotiation;
+    expect(() => sender.acquireShared(4)).toThrow();
+    for (let i = 0; i < 2; i++) {
+      const dest = sender.acquireShared(2);
+      expect(dest.buffer).toBe(data);
+      dest.set([i, i + 1]);
+      await sender.send(dest);
+    }
+    const third = sender.send(sender.acquireShared(2));
+    expect(() => sender.acquireShared(2)).toThrow();
+    socket.reply('ok');
+    await third;
+    expect(sender.acquireShared(2).byteOffset).toBe(0);
+    expect([...new Uint8Array(data)]).toEqual([0, 1, 1, 2, 0, 0]);
+    sender.close();
+    expect(() => sender.acquireShared(2)).toThrow();
+  });
+
+  it('vuelve a mensajes binarios si WebView2 rechaza la vista', async () => {
+    const { sender, socket } = await openSender();
+    const pending = sender.enableShared(info, new View());
+    socket.reply('fallback');
+    await pending;
+    await sender.send(new Uint8Array([9, 1]));
+    expect(socket.sent[2]).toEqual(new Uint8Array([9, 1]));
+    sender.close();
+  });
+
   it('se presenta con el token y deja como mucho `window` cuadros sin confirmar', async () => {
     const { sender, socket } = await openSender(2);
     expect(socket.url).toBe('ws://127.0.0.1:4321');
@@ -58,6 +131,30 @@ describe('FrameSocketSender', () => {
     const waiting = other.sender.send(new Uint8Array(4));
     other.socket.onclose?.();
     await expect(waiting).rejects.toThrow('Se cerró el canal');
+  });
+
+  it('un tramo sin dibujos se pide por texto, avisa el avance y espera el final', async () => {
+    const { sender, socket } = await openSender(2);
+    await sender.send(new Uint8Array(4));
+    const steps: number[] = [];
+    let done = false;
+    const copy = sender.copyVideo('C:/v.mp4', 12.5, 30, (n) => steps.push(n)).then(() => (done = true));
+    await tick();
+    expect(socket.sent).toHaveLength(2); // primero terminan los cuadros dibujados
+    socket.reply('ok');
+    await tick();
+    expect(JSON.parse(socket.sent[2] as string)).toEqual({ path: 'C:/v.mp4', seconds: 12.5, frames: 30 });
+    socket.reply('copied:10');
+    socket.reply('copied:30');
+    await tick();
+    expect(done).toBe(false);
+    socket.reply('ok');
+    await copy;
+    expect(steps).toEqual([10, 30]);
+    const failed = sender.copyVideo('C:/no.mp4', 0, 1, () => undefined);
+    await tick();
+    socket.reply('error: no existe el video');
+    await expect(failed).rejects.toThrow('no existe el video');
   });
 
   it('falla si no se puede conectar', async () => {

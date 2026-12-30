@@ -42,6 +42,28 @@ pub struct Observation {
     pub referee: f64,
 }
 
+/// Cada cuantos cuadros se guarda el color de un track (ver `ColorSample`).
+const COLOR_SAMPLE_EVERY: usize = 3;
+
+/// Color de un track en un cuadro, a un byte por valor: sirve para ver si a mitad de camino
+/// el numero paso a un jugador del otro equipo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorSample {
+    pub frame: usize,
+    values: [u8; appearance::SIGNATURE_LEN],
+}
+
+impl ColorSample {
+    pub(crate) fn new(frame: usize, signature: &Signature) -> Self {
+        Self { frame, values: signature.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8) }
+    }
+    pub fn signature(&self) -> Signature {
+        let mut s = self.values.map(f32::from);
+        appearance::normalize(&mut s);
+        s
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Tracklet {
     pub id: u32,
@@ -53,6 +75,8 @@ pub struct Tracklet {
     pub observations: BTreeMap<usize, Observation>,
     /// Suma de las firmas no vacias de sus observaciones (ver `mean_signature`).
     pub signature_sum: Signature,
+    /// Color cada `COLOR_SAMPLE_EVERY` cuadros, en orden.
+    pub colors: Vec<ColorSample>,
     /// Cuadros donde empieza una union dudosa (se llenan en la etapa offline).
     pub review: Vec<usize>,
 }
@@ -76,12 +100,17 @@ impl Tracklet {
     pub(crate) fn observe(&mut self, frame: usize, det: &FrameDetection) {
         add_signature(&mut self.signature_sum, &det.signature);
         self.observations.insert(frame, observation(det));
+        if !appearance::is_empty(&det.signature) && self.colors.last().is_none_or(|c| frame >= c.frame + COLOR_SAMPLE_EVERY) {
+            self.colors.push(ColorSample::new(frame, &det.signature));
+        }
     }
 
     /// Une las observaciones de `other` (otro fragmento del mismo jugador).
     pub(crate) fn absorb(&mut self, other: &mut Tracklet) {
         let moved = std::mem::take(&mut other.observations);
         self.observations.extend(moved);
+        self.colors.append(&mut other.colors);
+        self.colors.sort_by_key(|c| c.frame);
         let sum = other.signature_sum;
         add_signature(&mut self.signature_sum, &sum);
         other.signature_sum = [0.0; appearance::SIGNATURE_LEN];
@@ -102,6 +131,7 @@ impl Tracklet {
             confirmed: true,
             observations: boxes.iter().map(|&(f, bbox)| (f, Observation { bbox, confidence: 0.9, referee: 0.0 })).collect(),
             signature_sum: [0.0; appearance::SIGNATURE_LEN],
+            colors: Vec::new(),
             review: Vec::new(),
         }
     }
@@ -254,6 +284,7 @@ impl OnlineTracker {
                 confirmed: n_confirm <= 1,
                 observations: BTreeMap::new(),
                 signature_sum: [0.0; appearance::SIGNATURE_LEN],
+                colors: Vec::new(),
                 review: Vec::new(),
             };
             track.observe(frame, det);
@@ -326,6 +357,7 @@ mod tests {
             confirmed: true,
             observations: BTreeMap::new(),
             signature_sum: [0.0; appearance::SIGNATURE_LEN],
+            colors: Vec::new(),
             review: Vec::new(),
         }
     }

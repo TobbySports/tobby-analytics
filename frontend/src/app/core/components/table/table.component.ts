@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, DestroyRef, ElementRef, OnDestroy, OnInit, computed, contentChildren, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { AfterViewInit, Component, DestroyRef, ElementRef, OnDestroy, OnInit, computed, contentChildren, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { GeneralShortcutAction, TableShortcutAction } from '../../models/shortcuts/shortcut-actions.model';
 import { LanguageService } from '../../services/language.service';
 import { ShortcutService, type ActionDescriptor } from '../../services/shortcut.service';
@@ -27,10 +27,10 @@ const ColumnDragMime = 'application/x-tobby-table-column';
       tabindex="0" (focusin)="onFocusIn()" (focusout)="onFocusOut($event)">
       <div #scroller class="scroll" (scroll)="onScroll()" (click)="state.clearSelection()" (contextmenu)="onBackgroundContextMenu($event)"
         (dragover)="onBackgroundDragOver($event)" (dragleave)="onBackgroundDragLeave($event)" (drop)="onBackgroundDrop($event)">
-        <div class="header" role="row" (dragover)="onHeaderDragOver($event)" (drop)="onHeaderDrop($event)">
+        <div #header class="header" role="row" (dragover)="onHeaderDragOver($event)" (drop)="onHeaderDrop($event)">
           @for (column of state.columns(); track column.id; let i = $index) {
             <div class="header-cell" role="columnheader" [class.sortable]="isSortable(column)" draggable="true"
-              [attr.aria-sort]="ariaSort(column)" [attr.data-index]="i" (click)="onSort(column, $event)" (dragstart)="onColumnDragStart(i, $event)">
+              [attr.aria-sort]="ariaSort(column)" [attr.data-index]="i" [attr.data-column]="column.id" (click)="onSort(column, $event)" (dragstart)="onColumnDragStart(i, $event)">
               @if (headerTemplate(column); as template) {
                 <ng-container *ngTemplateOutlet="template; context: { $implicit: column }" />
               } @else {
@@ -53,7 +53,7 @@ const ColumnDragMime = 'application/x-tobby-table-column';
               (mouseenter)="mouseEnterElement.emit(node.data)" (mouseleave)="mouseLeaveElement.emit(node.data)"
               (dragstart)="onRowDragStart(node, $event)" (dragover)="onRowDragOver(node, $event)" (dragend)="onRowDragEnd()" (drop)="onRowDrop(node, $event)">
               @for (column of state.columns(); track column.id) {
-                <div class="cell" role="gridcell" [class.actionable]="column.actionable" [attr.data-type]="column.type">
+                <div class="cell" role="gridcell" [class.actionable]="column.actionable" [attr.data-type]="column.type" [attr.data-column]="column.id">
                   @if (cellTemplate(column); as template) {
                     <ng-container *ngTemplateOutlet="template; context: cellContext(node, column, range().start + i)" />
                   } @else {
@@ -81,7 +81,9 @@ const ColumnDragMime = 'application/x-tobby-table-column';
                 </div>
               }
             </div>
-          } @empty {
+          }
+          @if (!state.nodes().length) {
+            <ng-content select="[tableEmpty]" />
             @if (emptyText()) { <div class="empty">{{ emptyText() }}</div> }
           }
         </div>
@@ -92,7 +94,7 @@ const ColumnDragMime = 'application/x-tobby-table-column';
     :host { display: block; min-height: 0; height: 100%; }
     .table { height: 100%; display: flex; flex-direction: column; overflow: hidden; border: 1px solid #cbd4d7; border-radius: .3rem; background: #fff; outline: none; }
     .table:focus-visible { outline: 2px solid #2f7d6d; outline-offset: 1px; }
-    .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; }
+    .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; container-type: inline-size; }
     .header, .row { display: grid; grid-template-columns: var(--table-columns); width: max-content; min-width: 100%; }
     .header { position: sticky; top: 0; z-index: 1; background: #edf3f2; border-bottom: 1px solid #cbd4d7; }
     .header-cell { position: relative; display: flex; align-items: center; gap: .25rem; height: 24px; padding: 0 .5rem; font-size: .85rem; font-weight: 600; white-space: nowrap; overflow: hidden; user-select: none; }
@@ -128,7 +130,7 @@ const ColumnDragMime = 'application/x-tobby-table-column';
     .empty { padding: .75rem; opacity: .7; }
   `,
 })
-export class TableComponent<T = any> implements OnInit, OnDestroy {
+export class TableComponent<T = any> implements OnInit, AfterViewInit, OnDestroy {
   readonly columns = input.required<TableColumn<T>[]>();
   readonly data = input.required<readonly T[]>();
   readonly getId = input<(item: T) => string>((item) => (item as { id?: string; _id?: string }).id ?? (item as { _id: string })._id);
@@ -176,6 +178,7 @@ export class TableComponent<T = any> implements OnInit, OnDestroy {
   private readonly _shortcuts = inject(ShortcutService);
   private readonly _host = inject(ElementRef<HTMLElement>);
   private readonly _scroller = viewChild<ElementRef<HTMLElement>>('scroller');
+  private readonly _header = viewChild<ElementRef<HTMLElement>>('header');
   private readonly _cellDefs = contentChildren(CellDefDirective);
   private readonly _headerDefs = contentChildren(HeaderCellDefDirective);
   private readonly _scrollTop = signal(0);
@@ -258,6 +261,9 @@ export class TableComponent<T = any> implements OnInit, OnDestroy {
       this._descriptors = this._buildShortcuts();
       this._shortcuts.addByComponentId(id, this._descriptors);
     }
+  }
+
+  ngAfterViewInit(): void {
     const scroller = this._scroller()?.nativeElement;
     if (scroller && typeof ResizeObserver !== 'undefined') {
       this._observer = new ResizeObserver(() => this._viewportHeight.set(scroller.clientHeight || 600));
@@ -279,7 +285,7 @@ export class TableComponent<T = any> implements OnInit, OnDestroy {
     const scroller = this._scroller()?.nativeElement;
     if (!scroller) return;
     const height = this.state.rowHeight();
-    const header = 24;
+    const header = this._header()?.nativeElement.offsetHeight || 24;
     const top = index * height;
     if (top < scroller.scrollTop) scroller.scrollTop = top;
     else if (top + height > scroller.scrollTop + scroller.clientHeight - header) scroller.scrollTop = top + height - scroller.clientHeight + header;
@@ -337,7 +343,7 @@ export class TableComponent<T = any> implements OnInit, OnDestroy {
 
   protected cellContext(node: TableNode<T>, column: TableColumn<T>, index: number): TableCellContext<T> {
     const id = this.rowId(node);
-    return { $implicit: this.value(node, column), rowId: id, row: node.data, index, columnId: column.id, isSelected: () => this.state.isSelected(id), toggle: () => this.state.toggleNode(node) };
+    return { $implicit: this.value(node, column), rowId: id, row: node.data, node, index, columnId: column.id, isSelected: () => this.state.isSelected(id), toggle: () => this.state.toggleNode(node) };
   }
 
   protected isSortable(column: TableColumn<T>): boolean {

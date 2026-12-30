@@ -194,7 +194,7 @@ export class ExplorerService {
   }
 
   /**
-   * Lo que se suelta o se elige en «Seleccionar Proyectos»: archivos
+   * Lo que se suelta o se elige en «Seleccionar proyectos»: archivos
    * .tobbyworkspace o carpetas de proyecto. Devuelve cuántos se cargaron.
    */
   async openPaths(paths: readonly string[]): Promise<number> {
@@ -352,7 +352,7 @@ export class ExplorerService {
     this._sessionsVersion.update((v) => v + 1);
   }
 
-  /** «+ Nueva Sesión»: en blanco (vuelve a elegir proyectos) o copiando la actual. */
+  /** «Sesión nueva»: en blanco (vuelve a elegir proyectos) o copiando la actual. */
   async startNewSession(name: string, copySettings: boolean): Promise<void> {
     this._discardCurrentSessionIfTransient();
     const state = copySettings ? this.serializeState() : EmptyState;

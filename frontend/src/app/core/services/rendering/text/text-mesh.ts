@@ -75,11 +75,17 @@ export async function prepareFont(fontFamily: string | null | undefined, typefac
   await preloaded.get(url);
 }
 
+/** Textos que troika está armando ahora: el export los espera al llegar a un tramo con dibujos. */
+export const PendingTexts = { count: 0 };
+
 /** Texto real de troika con la fuente local. */
 export const createTroikaText: TextMeshFactory = () => {
   const text = new Text() as unknown as TextMeshLike;
   text.font = getFontUrl(DEFAULT_FONT_ID);
   text.sdfGlyphSize = TextGlyphSize;
+  const events = text as unknown as { addEventListener(type: string, listener: () => void): void };
+  events.addEventListener('syncstart', () => PendingTexts.count++);
+  events.addEventListener('synccomplete', () => PendingTexts.count--);
   return text;
 };
 

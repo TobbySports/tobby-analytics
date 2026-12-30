@@ -1,6 +1,12 @@
+import { colorToCss } from '../../components/controls/edit-event';
+import { TrackRoleColors } from '../../constants/tracking-data.constants';
+import { createFieldRadarOptions } from '../../factories/rendering/field-options.factory';
 import { createFreehandOptions, createLineOptions } from '../../factories/rendering/line-options.factory';
 import { shapeFromGesture } from './drawing-gesture';
 import { AnnotationDatabase } from '../database/annotation-database';
+import { toBuiltinVisualization } from '../visualization-catalog';
+import { BuiltinPresetsData } from '../visualization-catalog.data';
+import type { FieldRadarRenderer } from './fields/field-radar.renderer';
 import { createCircleOptions, createPolygonOptions, createRingAnnotationOptions, createShape3dOptions, createShapePlanarAnnotationOptions } from '../../factories/rendering/shape-options.factory';
 import { createGroupVideoAnnotationOptions } from '../../factories/rendering/group-options.factory';
 import { describe, expect, it, vi } from 'vitest';
@@ -20,6 +26,7 @@ import { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.cla
 import { BaseObjectRenderer, RendererState, RenderingContext } from './base-object.renderer';
 import { computeCamera2dFrustum, computeCanvasZoom, fitBoxZoom, fitMediaInCanvas, screenToWorld, zoomAroundPoint } from './camera.utils';
 import { VideoRenderer } from './media/video.renderer';
+import { FieldCalibrationPlayer } from './binary-data/field-calibration-player';
 import { connectPlaybackToEngine, PlaybackCanvasController, resizeByCorner } from './playback-canvas.controller';
 import { compareRenderObjects, computeRenderOrder, needsNewScene } from './render-order.utils';
 import { GpuRenderer, RenderEngine } from './render-engine';
@@ -351,6 +358,18 @@ describe('VideoRenderer', () => {
     return { engine, video: ready(new VideoRenderer(context, 'v1', options)) };
   }
 
+  it('mantiene la calibración en el cuadro presentado durante un salto y en pausa', () => {
+    const element = document.createElement('video');
+    let present!: VideoFrameRequestCallback;
+    element.requestVideoFrameCallback = (cb) => { present = cb; return 1; };
+    const { video } = createVideo(media(1280, 720), element);
+    present(0, { mediaTime: 1666.16 } as VideoFrameCallbackMetadata);
+    element.currentTime = 1680;
+    expect(video.displayedSeconds).toBe(1666.16);
+    present(1, { mediaTime: 1680 } as VideoFrameCallbackMetadata);
+    expect(video.displayedSeconds).toBe(1680);
+  });
+
   it('usa el <video> como textura, derecho (la camara tiene la Y hacia abajo)', () => {
     const element = document.createElement('video');
     const { video } = createVideo(media(1920, 1080), element);
@@ -540,6 +559,65 @@ describe('conexion con el reproductor', () => {
     return item;
   }
 
+  it('al saltar en pausa, el anillo va a los pies del jugador en el cuadro que llega después', () => {
+    const { playback, controller } = canvasFor();
+    const video = document.createElement('video');
+    let shown = 0;
+    Object.defineProperties(video, { currentTime: { get: () => shown }, paused: { value: true }, seeking: { value: false } });
+    controller.setMediaElement('m-t1', video);
+    vi.spyOn(controller.videoRenderers[0], 'media', 'get').mockReturnValue({ id: 'm-t1' } as any);
+    const boxOf = (_: string, seconds: number) => { const u = seconds < 1 ? 0.2 : 0.6; return { id: 7, u1: u, u2: u + 0.1, v1: 0.3, v2: 0.5 }; };
+    controller.setPlayerPositionSource({ boxOf, boxesAt: () => [] } as any);
+    controller.setAnnotations([doc('annotation|sigue', VideoComponentType.Ring, createRingAnnotationOptions({ isTracking: { checked: true }, trackIds: { values: ['7'] }, position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } } } as any, null, null, null, null))]);
+    const clock = { t: performance.now() + 100 };
+    (playback as any)._now = () => clock.t;
+    playback.startAnimation();
+    playback.animate();
+    clock.t += 40;
+    playback.animate();
+    const ring = controller.engine.getRendererObject('annotation|sigue') as BaseObjectRenderer;
+    const before = ring.rootGroupObject.position.x;
+    // El tiempo del reproductor ya no cambia: solo llega el cuadro nuevo.
+    shown = 3;
+    clock.t += 40;
+    playback.animate();
+    const foot = (controller as any)._playerPosition('7');
+    expect(foot.x).not.toBeCloseTo(before);
+    expect(ring.rootGroupObject.position.x).toBeCloseTo(foot.x);
+    controller.tearDown();
+  });
+
+  it('en todos los radares del catálogo, cada punto tiene el color del recuadro de ese jugador', () => {
+    const { controller } = canvasFor();
+    vi.spyOn(controller.videoRenderers[0], 'media', 'get').mockReturnValue({ id: 'm-t1' } as any);
+    const roles = ['team0', 'team1', 'referee'] as const;
+    controller.setPlayerPositionSource({ boxOf: () => null, boxesAt: () => [], players: () => roles.map((role, id) => ({ id, role })) } as any);
+    const radars = BuiltinPresetsData.map(toBuiltinVisualization).flatMap((preset) => preset.items).filter((item) => item.innerType === VideoComponentType.FieldRadar);
+    expect(radars).toHaveLength(6);
+    controller.setAnnotations(radars.map((item, i) => doc(`annotation|radar-${i}`, item.innerType, createFieldRadarOptions(structuredClone(item.options)))));
+    radars.forEach((item, i) => {
+      const radar = controller.engine.getRendererObject(`annotation|radar-${i}`) as unknown as FieldRadarRenderer;
+      const dots = roles.map((role, id) => [role, radar.playerMeshes.get(String(id))!.material as THREE.MeshPhongMaterial] as const);
+      expect(dots.map(([role, dot]) => [item.name, role, `#${dot.color.getHexString()}`, dot.opacity])).toEqual(roles.map((role) => [item.name, role, TrackRoleColors[role], 1]));
+    });
+    controller.tearDown();
+  });
+
+  it('las áreas de equipo del radar van del color de los puntos de su equipo, y ninguna otra visualización cambia', () => {
+    const changed = BuiltinPresetsData.flatMap((data) => {
+      const { items } = toBuiltinVisualization(data);
+      return items.flatMap((item, i) => {
+        const team = items.find((parent) => parent.key === item.parentKey)?.options['metadata']?.teamType;
+        return item.innerType === VideoComponentType.Text || item.options === data.items[i].options ? [] : [[data.id, item.innerType, team, item.options['color']?.color]];
+      });
+    });
+    expect(changed.filter(([, type]) => type !== VideoComponentType.FieldRadar)).toEqual([
+      ['builtin|field-radar-2d-team-size', VideoComponentType.ShapePlanar, 'home', colorToCss({ color: TrackRoleColors.team0, opacity: 60 })],
+      ['builtin|field-radar-2d-team-size', VideoComponentType.ShapePlanar, 'away', colorToCss({ color: TrackRoleColors.team1, opacity: 60 })],
+    ]);
+    expect(changed).toHaveLength(8);
+  });
+
   it('no guarda visualizaciones 3D sin calibración activa y explica el motivo', () => {
     const rejected = vi.fn();
     const { controller, save } = canvasFor({ onDrawingRejected: rejected });
@@ -608,6 +686,48 @@ describe('conexion con el reproductor', () => {
     controller.tearDown();
   });
 
+  it('agrupar no cambia la escena ni el sitio de cada dibujo, y uno de cancha se sigue arrastrando sobre el césped', () => {
+    const { controller, save, emit } = canvasFor();
+    (controller as any)._hasActiveFieldCalibration = () => true;
+    vi.spyOn(controller.engine, 'canvasPointOfGround').mockImplementation((x, y) => ({ x: x * 2, y: y * 2 }));
+    vi.spyOn(controller.engine, 'groundPointAtCanvas').mockImplementation((x, y) => ({ x: x / 2, y: y / 2 }));
+    const at = (x: number, y: number) => ({ x: { value: x }, y: { value: y }, z: { value: 0 } });
+    const zone = doc('annotation|zona', VideoComponentType.ShapePlanar, createShapePlanarAnnotationOptions({ is3d: { checked: true }, position: at(0.6, 0.3), size: { x: { value: 0.1 }, y: { value: 0.1 } } } as any, null, 'annotation|zona', 'db', null));
+    const circle = doc('annotation|circulo', VideoComponentType.Circle, createCircleOptions({ position: at(0.4, 0.5), radius: { x: { value: 0.1 }, y: { value: 0.1 } } } as any));
+    const cube = doc('annotation|cubo', VideoComponentType.Shape3d, createShape3dOptions({ position: at(0.5, 0.5) } as any));
+    const all = [zone, circle, cube];
+    const places = () => all.map(({ _id }) => {
+      const { rootGroupObject } = controller.engine.getRendererObject(_id) as BaseObjectRenderer;
+      let top: THREE.Object3D = rootGroupObject;
+      while (top.parent) top = top.parent;
+      return [!!top.userData['is3d'], ...rootGroupObject.getWorldPosition(new THREE.Vector3()).toArray()];
+    });
+    controller.setAnnotations(all);
+    const before = places();
+    expect(before.map(([is3d]) => is3d)).toEqual([true, false, true]);
+    const group = (type: AnnotationType) => {
+      const item = doc(`annotation|${type}`, VideoComponentType.Group, createGroupVideoAnnotationOptions({ position: at(0, 0), endTime: 5000 }, null, `annotation|${type}`, 'db', null));
+      item.type = type;
+      return [item, ...all.map((v) => ({ ...v, parentId: item._id }))];
+    };
+    // También un grupo de los que se guardaron antes (enlazado y plano).
+    for (const type of [AnnotationType.Video, AnnotationType.Group]) {
+      controller.setAnnotations(group(type));
+      expect(places()).toEqual(before);
+      expect(controller.selectionTarget(zone._id, false)).toBe(zone._id);
+    }
+    // 0,2 del lienzo son 0,1 de cancha: antes, dentro de un grupo, se sumaba 0,2 y saltaba.
+    vi.spyOn(controller as any, '_fieldPointAtCanvas').mockReturnValue({ x: 0.55, y: 0.2 });
+    for (const { _id } of [zone, cube]) {
+      emit('dragstart', { x: 0, y: 0 }, { rendererId: _id });
+      emit('dragend', { x: 0.2, y: 0 }, { rendererId: _id }, { x: 0.2, y: 0 });
+    }
+    expect(save.mock.calls[0][0]._id).toBe(zone._id);
+    expect(save.mock.calls[0][0].options.position.x.value).toBeCloseTo(0.7);
+    expect(save.mock.calls[1][0].options.fieldPosition).toEqual({ x: 0.55, y: 0.2 });
+    controller.tearDown();
+  });
+
   it('guarda la Forma 3D con la posición estable que entrega la calibración', () => {
     const rejected = vi.fn();
     const { controller, save } = canvasFor({ onDrawingRejected: rejected });
@@ -621,6 +741,30 @@ describe('conexion con el reproductor', () => {
     expect(rejected).not.toHaveBeenCalled();
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.calls[0][0].options.fieldPosition).toEqual({ x: 0.42, y: 0.31 });
+    controller.tearDown();
+  });
+
+  it('el Círculo del catálogo queda sobre el césped donde se arrastró, y sin cancha donde se ve', () => {
+    let id = 0;
+    const circle = () => doc(`annotation|circle-${id++}`, VideoComponentType.Circle, createCircleOptions({ is3d: { checked: true } } as any, null, 'circle', null, null));
+    const { controller, save, emit } = canvasFor({ newAnnotation: circle });
+    const drag = () => {
+      controller.setDrawingTool('circle');
+      emit('dragstart', { x: 0.4, y: 0.6 });
+      emit('dragend', { x: 0.8, y: 0.4 });
+      return save.mock.calls.at(-1)![0].options;
+    };
+    const plain = drag();
+    expect(plain.position.x.value).toBeCloseTo(0.6);
+    expect(plain.radius.x.value).toBeCloseTo(0.2);
+
+    vi.spyOn(controller as any, '_hasActiveFieldCalibration').mockReturnValue(true);
+    vi.spyOn(controller.engine, 'groundPointAtCanvas').mockImplementation((x: number, y: number) => ({ x: x / 2 + 0.1, y: y / 4 }) as any);
+    const ground = drag();
+    expect(ground.position.x.value).toBeCloseTo(0.4);
+    expect(ground.position.y.value).toBeCloseTo(0.125);
+    expect(ground.radius.x.value).toBeCloseTo(0.1);
+    expect(ground.radius.y.value).toBeCloseTo(0.025);
     controller.tearDown();
   });
 
@@ -716,6 +860,36 @@ describe('conexion con el reproductor', () => {
     emit('dragstart', { x: 0, y: 0 }, { rendererId: piece._id });
     emit('dragend', { x: 0.1, y: 0 }, { rendererId: piece._id }, { x: 0.1, y: 0 });
     expect(save.mock.calls[1][0]._id).toBe(piece._id);
+    controller.tearDown();
+  });
+
+  it('al quitar la selección se borran las esquinas y la marca del anclaje, que no sale en un grupo estándar', () => {
+    const { controller } = canvasFor();
+    const shape = doc('annotation|cubo', VideoComponentType.Shape3d, createShape3dOptions({ position: { x: { value: 0.5 }, y: { value: 0.5 }, z: { value: 0 } } } as any));
+    const standard = doc('annotation|s', VideoComponentType.Group, createGroupVideoAnnotationOptions({ position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } }, endTime: 5000 }, null, 'annotation|s', 'db', null));
+    standard.type = AnnotationType.Group;
+    const flat = doc('annotation|plano', VideoComponentType.Circle, createCircleOptions({ radius: { x: { value: 0.1 }, y: { value: 0.1 } } }));
+    controller.setAnnotations([shape, flat, standard, { ...shape, _id: 'annotation|pieza', parentId: standard._id }]);
+    controller.setShowAnchorPoint(true);
+    // Sin avisar al motor, lo quitado seguía pintado hasta que cambiaba el video.
+    const painted = vi.spyOn(controller.engine as any, '_doRender');
+    for (const { _id } of [shape, flat]) {
+      controller.input.setSelection([_id]);
+      expect(controller.anchorMarker).not.toBeNull();
+      expect((controller as any)._handles.length).toBe(_id === flat._id ? 4 : 0);
+      painted.mockClear();
+      controller.input.setSelection([]);
+      expect(controller.anchorMarker).toBeNull();
+      expect((controller as any)._handles.length).toBe(0);
+      expect(painted).toHaveBeenCalledTimes(1);
+    }
+    controller.input.setSelection([standard._id]);
+    expect(controller.anchorMarker).toBeNull();
+    controller.input.setSelection([shape._id]);
+    painted.mockClear();
+    controller.setShowAnchorPoint(false);
+    expect(controller.anchorMarker).toBeNull();
+    expect(painted).toHaveBeenCalledTimes(1);
     controller.tearDown();
   });
 
@@ -912,6 +1086,31 @@ describe('conexion con el reproductor', () => {
     expect(controller.chromaKey?.colorCount).toBe(1);
     controller.setChromaKeyColors([]);
     expect(controller.chromaKey).toBeNull();
+    controller.tearDown();
+  });
+
+  it('con croma, las líneas y los puntos de la cancha van encima del recorte y vuelven al quitarlo', () => {
+    // La línea del medio campo cae sobre la pintura blanca: el recorte la repinta y la tapaba.
+    const { controller, playback } = canvasFor();
+    controller.setFieldCalibrationPlayer(new FieldCalibrationPlayer({
+      videoWidth: 1050, videoHeight: 680, fieldLengthM: 105, fieldWidthM: 68, fps: 25, startMs: 0, endMs: 1000,
+      frames: [{ frame_index: 0, timestamp_ms: 0, scene_id: 0, state: 'confirmed', source: 'manual', observations: [], field_to_video_homography: [10, 0, 0, 0, 10, 0, 0, 0, 1] }],
+    } as any), true);
+    playback.seekTime(0);
+    controller.setFieldCalibrationPoints([{ x: 525, y: 340 }], 1050, 680, 0);
+    const image = controller.videoRenderers[0].mesh;
+    const guides = () => [(controller as any)._fieldCalibrationOverlay, (controller as any)._fieldCalibrationMarkers] as THREE.Object3D[];
+    expect(guides().map((guide) => guide.parent)).toEqual([image, image]);
+    controller.setChromaKeyColors([{ r: 0.1, g: 0.5, b: 0.1 }]);
+    const chroma = controller.chromaKey!;
+    for (const guide of guides()) {
+      expect(guide.parent).toBe(chroma.rootGroupObject);
+      guide.traverse((part) => { if (part !== guide || !guide.children.length) expect(part.renderOrder).toBeGreaterThan(chroma.frameMesh.renderOrder); });
+      guide.updateWorldMatrix(true, false);
+      expect(guide.matrixWorld.elements).toEqual(image.matrixWorld.elements);
+    }
+    controller.setChromaKeyColors([]);
+    expect(guides().map((guide) => guide.parent)).toEqual([image, image]);
     controller.tearDown();
   });
 

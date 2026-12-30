@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,6 +58,37 @@ describe('contexto real del catálogo de visualizaciones', () => {
 
     expect(service.sceneContext(target, 2000)).toEqual({ hasCalibration: true, hasTracking: true });
     expect(service.sceneContext(target, 2500)).toEqual({ hasCalibration: false, hasTracking: true });
+  });
+
+  it('«Distancia» y «Velocidad» se pueden poner sin cancha, pero avisan que todavía no miden', async () => {
+    await service.builtinsReady;
+    const target = { timeline: { medias: [{ id: 'video-1', video: { fromTime: 0 } }] } } as any;
+    const measuring = service.builtins().filter((v) => ['Distancia', 'Velocidad'].includes(v.name));
+    expect(measuring).toHaveLength(2);
+    for (const { id } of measuring) {
+      expect(service.unavailableReason(id, target, 0)).toBeNull();
+      expect(service.measureNotice(id, target, 0)).toContain('cancha calibrada');
+    }
+    expect(service.measureNotice('builtin|ring-1', target, 0)).toBeNull();
+    calibration = { frameAt: () => ({ frame_index: 0 }) };
+    for (const { id } of measuring) expect(service.measureNotice(id, target, 0)).toBeNull();
+  });
+
+  it('actualiza los huecos de calibración al buscar en un clip sin releer las pausas en cada cuadro', () => {
+    const frameTime = signal(0);
+    const target = signal({ timeline: { medias: [{ id: 'video-1', video: { fromTime: 5000 } }] } } as any);
+    const pauses = vi.spyOn(TestBed.inject(AnnotationEditorService), 'sequencePauses');
+    calibration = { frameAt: (ms: number) => ms >= 5100 && ms <= 5500 ? {} : null };
+    const scene = service.observeScene({ frameTime, target });
+    expect(scene().hasCalibration).toBe(false);
+    frameTime.set(100);
+    const valid = scene();
+    expect(valid.hasCalibration).toBe(true);
+    frameTime.set(120);
+    expect(scene()).toBe(valid);
+    frameTime.set(720);
+    expect(scene().hasCalibration).toBe(false);
+    expect(pauses).toHaveBeenCalledTimes(1);
   });
 
   it('no inventa disponibilidad sin secuencia', () => {

@@ -1,3 +1,4 @@
+import { MessageComponent } from '../../shared/ui/message.component';
 import { Component, inject, signal } from '@angular/core';
 import { DistanceType, SpeedType } from '../../core/models/units.model';
 import { CanvasService } from '../../core/services/canvas.service';
@@ -12,7 +13,7 @@ const toHex = (c: ChromaKeyColor) => `#${[c.r, c.g, c.b].map((v) => Math.round(M
 /** Opciones de cómo se ve el lienzo, del chroma key y del modo presentación. */
 @Component({
   selector: 'app-canvas-options',
-  imports: [NumberFieldComponent],
+  imports: [NumberFieldComponent, MessageComponent],
   template: `
     <section aria-label="Opciones del lienzo">
       <fieldset>
@@ -25,7 +26,7 @@ const toHex = (c: ChromaKeyColor) => `#${[c.r, c.g, c.b].map((v) => Math.round(M
         <output>Estado: {{ canvas.isAllHardwareAccelerationEnabled() ? 'aceleración activa' : 'aceleración parcial o desactivada' }} · {{ canvas.isAllDirectGpuRenderingEnabled() ? 'GPU directa activa' : 'GPU directa parcial o desactivada' }}</output>
         <label>Distancias
           <select [value]="canvas.distanceUnit()" (change)="canvas.setDistanceUnit($any($event.target).value)">
-            <option [value]="distance.Meters">metros</option><option [value]="distance.Yards">yardas</option>
+            <option [value]="distance.Meters" [selected]="distance.Meters === canvas.distanceUnit()">metros</option><option [value]="distance.Yards" [selected]="distance.Yards === canvas.distanceUnit()">yardas</option>
           </select>
         </label>
         <label>Velocidades
@@ -53,8 +54,8 @@ const toHex = (c: ChromaKeyColor) => `#${[c.r, c.g, c.b].map((v) => Math.round(M
         <legend>Presentación</legend>
         <label>Visualizar controles
           <select [value]="showcase.layoutPosition()" (change)="showcase.setLayoutPosition($any($event.target).value)">
-            <option [value]="layout.Left">Izquierda</option><option [value]="layout.Right">Derecha</option>
-            <option [value]="layout.Both">Ambos</option><option [value]="layout.Hidden">Ninguno</option>
+            <option [value]="layout.Left" [selected]="layout.Left === showcase.layoutPosition()">Izquierda</option><option [value]="layout.Right" [selected]="layout.Right === showcase.layoutPosition()">Derecha</option>
+            <option [value]="layout.Both" [selected]="layout.Both === showcase.layoutPosition()">Ambos</option><option [value]="layout.Hidden" [selected]="layout.Hidden === showcase.layoutPosition()">Ninguno</option>
           </select>
         </label>
         <label><input type="checkbox" [checked]="showcase.touchMode()" (change)="showcase.setTouchMode($any($event.target).checked)"> Modo táctil</label>
@@ -64,7 +65,7 @@ const toHex = (c: ChromaKeyColor) => `#${[c.r, c.g, c.b].map((v) => Math.round(M
         <label><input type="checkbox" [checked]="showcase.showPlayerTracks()" (change)="showcase.setShowPlayerTracks($any($event.target).checked)"> Mostrar tracks de jugadores</label>
         <label><input type="checkbox" [checked]="showcase.autoClearAnnotations()" (change)="showcase.setAutoClearAnnotations($any($event.target).checked)"> Borrar visualizaciones al reproducir</label>
       </fieldset>
-      @if (error()) { <p role="alert">{{ error() }}</p> }
+      <tb-message [text]="error()" [closable]="true" (closed)="error.set('')"/>
     </section>
   `,
   styles: `

@@ -5,6 +5,7 @@ import type {
   FieldCalibrationEvent, FieldCalibrationFrame, FieldCalibrationJob, FieldCalibrationRequest,
   ImproveCalibrationRequest, LocalFieldCalibration, ManualCalibrationRequest,
 } from './local-field-calibration.model';
+import { MaxLensCurvature, MaxShotCurvature } from '../lens';
 
 const EventName = 'field-calibration';
 
@@ -102,8 +103,18 @@ export class LocalFieldCalibrationQueue {
   }
 }
 export function validateCalibrationFile(value: LocalFieldCalibration): void {
-  if (![1, 2].includes(value.version) || !Array.isArray(value.frames)) throw new Error('Archivo de calibración incompatible');
+  if (![1, 2, 3, 4].includes(value.version) || !Array.isArray(value.frames)) throw new Error('Archivo de calibración incompatible');
   if (!(value.fps > 0) || !(value.videoWidth > 0) || !(value.videoHeight > 0)) throw new Error('Metadatos de calibración inválidos');
+  if (!(Math.abs(value.lensCurvature ?? 0) <= MaxLensCurvature)) throw new Error('Curvatura de la lente inválida');
+  if (value.sourceRate && !(value.sourceRate[0] > 0 && value.sourceRate[1] > 0)) throw new Error('Cuadros por segundo del video inválidos');
+  let end = -1;
+  for (const shot of value.shots ?? []) {
+    const numbers = [shot.firstFrame, shot.lastFrame, ...(shot.center ?? []), ...(shot.curvature ?? []), ...(shot.crown ?? [])];
+    const valid = numbers.length === 9 && numbers.every(Number.isFinite) && shot.firstFrame > end && shot.lastFrame >= shot.firstFrame;
+    // La cámara está sobre el césped, y la altura se mide hacia abajo.
+    if (!valid || !(shot.center[2] < 0) || shot.curvature.some((term) => Math.abs(term) > MaxShotCurvature)) throw new Error('Plano de calibración inválido');
+    end = shot.lastFrame;
+  }
   let previous = -1;
   for (const frame of value.frames) {
     if (!Number.isFinite(frame.timestamp_ms) || frame.timestamp_ms < previous) throw new Error('Cuadros de calibración desordenados');

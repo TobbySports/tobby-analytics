@@ -1,6 +1,9 @@
-main { max-width: 110rem; margin: 1rem auto; padding: 0 1rem 2.5rem; color: #1d2933; font-family: Inter, system-ui, sans-serif; }
+h1 { display:flex; align-items:center; gap:8px; }
+main:not(.studio-shell) h1 .brand { height: 1.35em; fill: #1aa385; }
+h1 .light { font-weight: 400; }
+main:not(.studio-shell) { max-width: 110rem; margin: 1rem auto; padding: 0 1rem 2.5rem; color: #1d2933; font-family: Inter, system-ui, sans-serif; }
 header, nav, .pad { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-header { justify-content: space-between; border-bottom: 1px solid #cbd4d7; }
+main:not(.studio-shell) > header { justify-content: space-between; border-bottom: 1px solid #cbd4d7; }
 .project-tabs { margin: .65rem 0; gap: .2rem; border-bottom: 1px solid #cbd4d7; }
 .project-tab { display: inline-flex; align-items: stretch; border: 1px solid #acc7c0; border-bottom: 0; border-radius: .35rem .35rem 0 0; background: #edf3f2; }
 .project-tab.active { background: #fff; box-shadow: inset 0 .2rem #0d8173; }
@@ -24,16 +27,3 @@ fieldset.plain { border: none; margin: 0; padding: 0; }
 .startup-loading { display: grid; min-height: 24rem; place-items: center; margin-top: 1rem; border: 1px solid #c8d8d4; border-radius: 1rem; background: #f6faf9; color: #55706a; }
 /* Foco visible y consistente para controles de lienzo y líneas de tiempo. */
 button:focus-visible, [tabindex]:focus-visible { outline: 2px solid #0aa6bd; outline-offset: 2px; }
-
-/* Formulario de merge de secuencias */
-.merge-form { display: flex; flex-direction: column; gap: .5rem; padding: .6rem 0 .4rem; }
-.merge-form label { display: flex; align-items: center; gap: .4rem; }
-.merge-form input[type=number] { width: 7rem; }
-
-/* Ajustes de evento seleccionado */
-.event-settings { margin-top: .75rem; padding: .75rem 1rem; border: 1px solid #c4d8d4; border-radius: .4rem; background: #f4faf8; }
-.event-settings h4 { margin: 0 0 .5rem; font-size: .95rem; color: #164c44; }
-.event-settings label { display: flex; align-items: center; gap: .4rem; margin-bottom: .3rem; }
-.event-tags { border: 1px solid #c4d8d4; border-radius: .3rem; padding: .4rem .7rem; margin-top: .4rem; }
-.event-tags legend { font-weight: 600; font-size: .9rem; }
-.tag-check { display: flex; align-items: center; gap: .4rem; margin: .2rem 0; }

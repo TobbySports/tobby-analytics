@@ -100,6 +100,7 @@ export function rowHeightForScale(scale: number, base = BaseRowHeightPixels): nu
 /** Ancho de la columna en la grilla; la última ocupa el resto. */
 export function columnTrack(column: TableColumn, isLast: boolean): string {
   const width = column.width && column.width > 0 ? column.width : ((DefaultColumnWidths as Partial<Record<ColumnType, number>>)[column.type] ?? FallbackColumnWidth);
+  if (column.track) return column.track;
   return isLast ? `minmax(${width}px, 1fr)` : `${width}px`;
 }
 

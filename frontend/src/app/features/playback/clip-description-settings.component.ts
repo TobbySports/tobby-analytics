@@ -1,3 +1,4 @@
+import { IconComponent } from '../../shared/ui/icon.component';
 import { Component, computed, inject, output } from '@angular/core';
 import type { EditEvent } from '../../core/components/controls';
 import { CanvasService } from '../../core/services/canvas.service';
@@ -40,15 +41,15 @@ const Groups: readonly Group[] = [
  */
 @Component({
   selector: 'app-clip-description-settings',
-  imports: [SettingsControlComponent],
+  imports: [SettingsControlComponent, IconComponent],
   template: `
-    <div class="dialog" role="dialog" aria-modal="false" aria-labelledby="clip-description-title" (keydown.escape)="closed.emit()">
+    <div class="tb-dialog" role="dialog" aria-modal="false" aria-labelledby="clip-description-title" (keydown.escape)="closed.emit()">
       <header>
-        <h2 id="clip-description-title">Ajustes de Descripción de Clip</h2>
-        <button type="button" class="close" aria-label="Cerrar" (click)="closed.emit()">✕</button>
+        <h2 id="clip-description-title">Descripción del clip</h2>
+        <button type="button" tbButton="icon" aria-label="Cerrar" title="Cerrar" (click)="closed.emit()"><tb-icon name="close"/></button>
       </header>
       @if (settings(); as s) {
-        <div class="groups">
+        <div class="content groups">
           @for (group of groups; track group.id) {
             <section class="group" [attr.aria-label]="group.label">
               <header>
@@ -65,21 +66,17 @@ const Groups: readonly Group[] = [
           }
         </div>
       } @else {
-        <p>Abre un proyecto para cambiar estos ajustes.</p>
+        <div class="content"><p>Abre un proyecto para cambiar estos ajustes.</p></div>
       }
-      <footer><button type="button" class="primary" (click)="closed.emit()">Aceptar</button></footer>
+      <footer><button type="button" tbButton="primary" (click)="closed.emit()">Listo</button></footer>
     </div>
   `,
   styles: `
     :host { position: absolute; z-index: 30; top: .5rem; right: .5rem; width: min(26rem, calc(100% - 1rem)); max-height: calc(100% - 1rem); display: flex; }
-    .dialog { display: flex; flex-direction: column; width: 100%; background: #fff; border: 1px solid #acc7c0; border-radius: .4rem; box-shadow: 0 6px 24px #0004; overflow: hidden; }
-    .dialog > header { display: flex; align-items: center; justify-content: space-between; padding: .4rem .6rem; background: #e3efec; }
-    h2 { margin: 0; font-size: 1rem; }
-    .close { border: none; background: none; }
-    .groups { overflow: auto; padding: .4rem; display: flex; flex-direction: column; gap: .4rem; }
-    .group { border: 1px solid #cbd8d4; border-radius: .35rem; padding: .2rem .5rem .4rem; }
-    .group > header { display: flex; align-items: center; gap: .35rem; font-weight: 600; padding: .15rem 0; }
-    footer { display: flex; justify-content: flex-end; padding: .4rem .6rem; border-top: 1px solid #cbd8d4; }
+    .tb-dialog { width: 100%; max-width: none; max-height: none; }
+    .groups { display: flex; flex-direction: column; gap: 6px; }
+    .group { border: 1px solid var(--edge, #cbd8d4); border-radius: var(--radius, .35rem); padding: 4px 8px 8px; }
+    .group > header { display: flex; align-items: center; gap: 6px; font-weight: 600; padding: 3px 0; }
   `,
 })
 export class ClipDescriptionSettingsComponent {

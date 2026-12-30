@@ -1,3 +1,4 @@
+import { MessageComponent } from '../../shared/ui/message.component';
 import { CodingFiltersComponent } from '../coding-search/coding-filters.component';
 import { DefaultCodingFilters, filterCodingEvents, hasActiveCodingFilter, type CodingFilters } from '../coding-search/utils/coding-filter.utils';
 import { Component, computed, effect, inject, input, OnDestroy, OnInit, signal, untracked, viewChild } from '@angular/core';
@@ -6,7 +7,7 @@ import { ExportContainerService } from '../../core/services/export/export-contai
 import { ShareClipsService } from '../../core/services/communication/share-clips.service';
 import { CommunicationService } from '../../core/services/communication/communication.service';
 import { Subscription } from 'rxjs';
-import { TimelineComponent, timelineShortcutLabel, type TabMenuItem, type TimelineLane, type TimelineLaneEvent, type TimelineLaneMenuEvent, type TimelineLaneMoveEvent, type TimelineLaneToolEvent, type TimelineLaneTools, type TimelineStrip, type TimelineCommand, type TimelineIntervalEdit, type TimelineItem, type TimelineMenuEvent, type TimelineTrack, type TimelineView } from '../../core/components/timeline/timeline.component';
+import { TimelineComponent, timelineShortcutLabel, type TabMenuItem, type TimelineLane, type TimelineLaneEvent, type TimelineLaneMenuEvent, type TimelineLaneMoveEvent, type TimelineLaneToolEvent, type TimelineLaneTools, type TimelineStrip, type TimelineCommand, type TimelineIntervalEdit, type TimelineItem, type TimelineMenuEvent, type TimelineTrack, type TimelineTrackEvent, type TimelineTrackHead, type TimelineView, type TimelineWorkspaceTab } from '../../core/components/timeline/timeline.component';
 import type { MergeSequenceMode, MergeSequenceStopConditions } from '../../core/services/coding/utils/coding-merge-sequences.utils';
 import { OrganizerService } from '../../core/services/organizer/organizer.service';
 import { CodingPadService } from '../../core/services/coding/coding-pad.service';
@@ -29,9 +30,13 @@ const MergeModes: readonly { id: string; label: string; tooltip: string; mode: M
   { id: 'unordered-strict', label: 'Sin orden estricto', tooltip: 'Tienen que estar todos los códigos, en cualquier orden', mode: { ordered: false, strict: true } },
   { id: 'unordered-loose', label: 'Sin orden flexible', tooltip: 'Cualquier combinación de los códigos, en cualquier orden', mode: { ordered: false, strict: false } },
 ];
-import { getContrastColor } from '../../core/utils/color.utils';
+import { CanvasService } from '../../core/services/canvas.service';
+import { StudioState } from '../../core/services/studio-state';
+import { TimelineTracksService, type TimelineTrackId } from '../../core/services/timeline-tracks.service';
+import { quickColors, quickPieces, quickSymbol } from '../../core/services/rendering/element-settings/quick-settings';
+import { drawingIcon } from '../../shared/ui/drawing-icon';
 import { LocalStorageService } from '../../core/services/local-storage/local-storage.service';
-import type { RenamePopupData } from '../../core/components/blocking-popup/blocking-popup.component';
+import type { PitchSizePopupData, RenamePopupData } from '../../core/components/blocking-popup/blocking-popup.component';
 import { ActionPopupType, ComponentPopupType } from '../../core/models/blocking-popup/blocking-popup.model';
 import { BlockingPopupService } from '../../core/services/blocking-popup.service';
 import { ContextMenuSeparator, ContextMenuService, type ContextMenuElement } from '../../core/services/context-menu.service';
@@ -42,10 +47,11 @@ import { FlexibleLayoutService } from '../../core/services/flexible-layout.servi
 import { MediaType } from '../../core/models/database/media.model';
 import { CodingService } from '../../core/services/coding/coding.service';
 import type { Playback } from '../../core/services/playback/playback.class';
+import { mediaTimeAt, timelineTimeAt } from '../../core/services/playback/pauses';
 import { AnnotationEditorService } from '../../core/services/rendering/annotation-editor.service';
 import { DrawingSessionService } from '../../core/services/rendering/drawing-session.service';
 import { ComponentType } from '../../core/models/flexible-layout/component-type.model';
-import { CodingTimelineShortcutAction } from '../../core/models/shortcuts/shortcut-actions.model';
+import { CodingTimelineShortcutAction, VideoShortcutAction } from '../../core/models/shortcuts/shortcut-actions.model';
 import { ContainerActionType } from '../../core/services/coding/models/container-action.model';
 import { ClipRecorderService } from '../../core/services/recording/clip-recorder.service';
 import { ShortcutService } from '../../core/services/shortcut.service';
@@ -56,36 +62,46 @@ import type { WorkspaceTimeline } from '../../core/services/organizer/organizer-
 import {
   FieldCalibrationSecondsPerVideoSecond, FieldTrackingService, LongFieldCalibrationMs, fieldCalibrationRange, fieldCalibrationSequenceMs,
 } from '../../core/services/field-tracking.service';
+import { pitchLabel, pitchOrigin, type PitchDimensions } from '../../core/services/pitch-size';
 import { DuplicateCodingImportError } from '../../core/services/coding/coding-import';
 import { FileDialogService } from '../../core/services/file-dialog.service';
 import { CodingTemplateExtension } from '../../core/services/coding/coding-export';
 import { containerActionOfMenuId, flashStatus, saveAsClipMenuItems, saveEventsAsClips, type ClipMenuTarget } from '../coding-events/save-events-as-clips';
 import { drawingTimelineVisual } from './timeline-drawing.utils';
+import { trackedRanges } from './player-tracking-band.utils';
 import { RecordingService } from '../../core/services/recording/recording.service';
 import { LiveCaptureService } from '../../core/services/capture/live-capture.service';
 import { timelineWorkspaceTabs } from './timeline-workspace-tabs.utils';
-import { fieldCalibrationStripVisuals } from './field-calibration-strip.utils';
+import { FieldCalibrationVersion } from '../../core/services/rendering/binary-data/local-field-calibration.model';
+import { fieldCalibrationStripVisuals, fieldCancelLabel, misalignedRanges } from './field-calibration-strip.utils';
 
-/** Dueño del mensaje de la barra de estado que pone la línea de tiempo. */
-const HintId = 'timeline-hint';
+/** Nombre de cada pista, como en su columna. */
+const TrackNames: Record<TimelineTrackId, string> = { video: 'Vídeo', event: 'Eventos', drawing: 'Dibujos', field: 'Calibración', players: 'Jugadores' };
+/** Lo que cambia o borra lo que ya hay en una pista (con el candado puesto no se hace). */
+const DrawingEdits: ReadonlySet<string> = new Set(['delete', 'cut', 'rename', 'group', 'group-standard', 'group-parental', 'ungroup', 'bringFront', 'sendBack', 'snapIn', 'snapOut', 'alignIn', 'alignOut', 'split']);
+const EventEdits: ReadonlySet<string> = new Set(['delete', 'rename', 'duplicate', 'snapIn', 'snapOut', 'alignIn', 'alignOut', 'syncAll', 'syncClicked', 'merge-overlapping']);
+/** Órdenes de teclado que, con eventos elegidos en la vista de pistas, son para ellos. */
+const EventCommands: ReadonlySet<TimelineCommand> = new Set(['delete', 'selectAll', 'snapIn', 'snapOut', 'alignIn', 'alignOut', 'exportVideo', 'exportContainer']);
 
 /** Conecta los carriles reutilizables con la secuencia abierta y su reproductor. */
 @Component({
   selector: 'app-timeline-panel',
-  imports: [TimelineComponent, CodingFiltersComponent],
+  imports: [TimelineComponent, CodingFiltersComponent, MessageComponent],
   template: `
-    @if (coding.timeline() && filter().enabled) {
-      <app-coding-filters [filters]="filter()" [passingDurations]="passingDurations()" (filtersChange)="setFilter($event)" (add)="openFilterAddMenu($event)" />
-    }
     <app-timeline [items]="items()" [start]="range().start" [end]="range().end" [time]="time()" [fps]="playback().fps" [playing]="playing()"
       [focusStart]="focus().start" [focusEnd]="focus().end" [focusMax]="baseRange().end"
       [showMedia]="!!media()" [recordingStart]="clips.state()?.recordingStartTime ?? null" [lanes]="lanes()" (laneChoose)="chooseLane($event)" (laneMenu)="openLaneMenu($event)"
-      (seek)="seek($event)" (scrub)="seek($event)" (focusEdit)="editFocus($event)" (choose)="choose($event)" (itemToggle)="toggle($event)"
-      (clearSelection)="clearSelection()" (toggleExpand)="toggleExpand($event)" (menu)="openMenu($event)" (shortcutCommand)="runCommand($event)" [strips]="strips()" (stripMenu)="openStripMenu($event)" [mediaLabel]="mediaLabel()" [mediaTitle]="drawings.target()?.timeline?.name ?? ''" [codingTitle]="codingTitle()" [tabMenus]="tabMenus()" (tabMenuAction)="tabMenuAction($event)" (edit)="edit($event)" (editMany)="editMany($event)" (viewChange)="view.set($event)"
-      [activeTab]="activeWorkspace()" [workspaceTabs]="workspaceTabs()" [contextKey]="contextKey()" (workspaceTab)="openWorkspace($event)"
-      (trackChange)="selectTrack($event)" (hint)="showHint($event)"
-      (activate)="onActivate($event)" [codingActive]="!!coding.timeline()" [laneTools]="laneTools()" (laneTool)="onLaneTool($event)" (laneMove)="onLaneMove($event)" />
-    @if (error() || clips.error()) { <p role="alert">{{ error() || clips.error() }}</p> }
+      (seek)="seek($event)" (scrub)="seek($event)" (focusEdit)="editFocus($event)" (choose)="choose($event)" (chooseMany)="chooseMany($event)" (itemToggle)="toggle($event)"
+      (clearSelection)="clearSelection()" (toggleExpand)="toggleExpand($event)" (menu)="openMenu($event)" (shortcutCommand)="runCommand($event)" [mediaLabel]="mediaLabel()" [mediaTitle]="drawings.target()?.timeline?.name ?? ''" [mediaNote]="mediaNote()"
+      [tracks]="tracks()" (trackAct)="onTrack($event)" [strips]="strips()" (bandRun)="runBand($event)" [chips]="chips()" (chipMenu)="onChip($event)"
+      [magnet]="trackState.magnet()" (magnetToggle)="trackState.toggleMagnet()" [canSplit]="canSplit()" (split)="splitAtNeedle()" [tabMenus]="tabMenus()" (tabMenuAction)="tabMenuAction($event)" (edit)="edit($event)" (editMany)="editMany($event)" (lockedDrag)="explainLock($event)" (viewChange)="view.set($event)"
+      [contextKey]="contextKey()" [sequence]="sequence()" (trackChange)="track.set($event)"
+      (activate)="onActivate($event)" [codingActive]="!!coding.timeline()" [laneTools]="laneTools()" (laneTool)="onLaneTool($event)" (laneMove)="onLaneMove($event)">
+      @if (coding.timeline() && filter().enabled) {
+        <app-coding-filters [filters]="filter()" [passingDurations]="passingDurations()" (filtersChange)="setFilter($event)" (add)="openFilterAddMenu($event)" />
+      }
+    </app-timeline>
+    <tb-message style="margin:0 8px" [text]="error() || clips.error()" [closable]="true" (closed)="error.set(''); clips.error.set('')"/>
   `,
 })
 export class TimelinePanelComponent implements OnInit, OnDestroy {
@@ -104,45 +120,125 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   /** Tracking de clip completo (motor de Rust). */
   private readonly playerTracking = inject(AutomatedTrackingDataService);
   private readonly fieldTracking = inject(FieldTrackingService);
+  private readonly canvas = inject(CanvasService);
+  private readonly studio = inject(StudioState);
+  protected readonly trackState = inject(TimelineTracksService);
   private readonly dialogs = inject(FileDialogService);
   private addedShortcuts: ReturnType<ShortcutService['addByScopes']> | null = null;
-  /** Nombre de la secuencia de codificación abierta (para su pestaña). */
-  protected readonly codingTitle = computed(() => {
+  /** Nombre de la secuencia de codificación abierta (para los archivos que se exportan). */
+  private readonly codingTitle = computed(() => {
     const ref = this.coding.timeline();
     if (!ref) return '';
     this.editor.revision();
     const doc = this.databases.get(ref.workspaceId)?.getById(DatabaseType.Timeline, ref._id) as { name?: string } | null | undefined;
     return doc?.name ?? '';
   });
-  /** Franjas de procesamiento encima de la línea de tiempo. */
-  protected readonly strips = computed<readonly TimelineStrip[]>(() => {
-    const chroma = this.drawings.chromaColors().length;
+  // -- Pistas --------------------------------------------------------------------------
+
+  /** Las pistas de la secuencia abierta: qué se ve en el reproductor y qué está protegido. */
+  protected readonly tracks = computed<readonly TimelineTrackHead[]>(() => {
+    if (!this.drawings.target()) return [];
+    const head = (id: TimelineTrackId, eye: string, lock: string, visible = !this.trackState.isHidden(id)): TimelineTrackHead =>
+      ({ id, label: TrackNames[id], eye, lock, visible, locked: this.trackState.isLocked(id) });
     return [
-      { id: 'chroma', label: 'Croma', color: '#c3e64b', active: chroma > 0,
-        hint: chroma ? `Croma: ${chroma} color${chroma > 1 ? 'es' : ''} recortado${chroma > 1 ? 's' : ''}` : 'Croma: sin colores' },
-      this.fieldTrackingStrip(),
-      this.playerTrackingStrip(),
-      this.clipTrackingStrip(),
+      head('video', 'la imagen del vídeo (al exportar sale igual)', 'las pausas y el tramo de reproducción'),
+      head('event', 'el nombre de los eventos sobre el vídeo', 'los eventos', this.canvas.showCodingEventDescription()),
+      head('drawing', 'los dibujos sobre el vídeo (al exportar salen igual)', 'los dibujos'),
+      head('field', 'las líneas de la cancha (I)', 'la calibración', this.fieldTracking.linesVisible()),
+      head('players', 'los recuadros de los jugadores (U)', 'los jugadores detectados', this.playerTracking.showHint()),
     ];
   });
-  private fieldTrackingStrip(): TimelineStrip {
+
+  protected onTrack({ id, action, x, y }: TimelineTrackEvent): void {
+    if (action === 'menu') return this.openTrackMenu(id, x, y);
+    if (action === 'lock') return this.trackState.toggleLocked(id);
+    if (id === 'event') this.canvas.toggleCodingEventDescription();
+    else if (id === 'field') this.fieldTrackingAction('lines');
+    else if (id === 'players') this.playerTracking.toggleHint();
+    else this.trackState.toggleHidden(id);
+  }
+
+  /** Con el candado puesto se dice por qué no pasa nada. */
+  private blocked(id: TimelineTrackId): boolean {
+    if (!this.trackState.isLocked(id)) return false;
+    flashStatus(this.statusBar, `La pista «${TrackNames[id]}» está bloqueada: quítale el candado para cambiarla`);
+    return true;
+  }
+
+  protected explainLock({ kind, label }: TimelineItem): void {
+    if (kind === 'pause') flashStatus(this.statusBar, 'Las pausas no se arrastran: quítala con clic derecho y ponla con P donde esté la aguja');
+    else if (!this.blocked(kind)) flashStatus(this.statusBar, `«${label}» está bloqueado: quítale el candado en Propiedades`);
+  }
+
+  protected openTrackMenu(id: TimelineTrackId, x: number, y: number): void {
+    if (id === 'field') return this.openFieldTrackingMenu(x, y);
+    if (id === 'players') return this.openPlayersMenu(x, y);
+    if (id !== 'video') return this.openMenu({ item: null, time: this.time(), x, y, track: id });
+    const colors = this.drawings.chromaColors().length;
+    this.contextMenu.open(x, y, { id, label: TrackNames[id], children: [
+      { id: 'addPause', label: 'Añadir pausa en la aguja (5 s)', shortcutLabel: timelineShortcutLabel('addPause') },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'chroma', label: colors ? `Ajustes de croma (${colors} color${colors > 1 ? 'es' : ''})…` : 'Ajustes de croma…', disabled: !this.media(), shortcutLabel: timelineShortcutLabel('chroma') },
+      ...(this.media() ? [] : [{ id: 'link-video', label: 'Añadir vídeo a la secuencia…' }]),
+    ] }, (choice) => (choice === 'link-video' ? void this.linkVideo() : void this.menuAction(choice, this.time())));
+  }
+
+  /** Calibración y jugadores, a lo largo del vídeo. */
+  protected readonly strips = computed<readonly TimelineStrip[]>(() => [this.fieldBand(), this.playersBand()]);
+  /** El croma vuelve a pintar lo que no es césped por encima de los dibujos: se avisa en la pista del vídeo. */
+  protected readonly mediaNote = computed(() => (this.drawings.chromaColors().length ? 'Croma' : ''));
+  /** Lo que está en marcha o falló: en la cabecera se ve aunque su pista no esté a la vista. */
+  protected readonly chips = computed<readonly TimelineWorkspaceTab[]>(() => [
+    ...this.strips().flatMap(({ id, label, progress, error, hint }): TimelineWorkspaceTab[] =>
+      (progress != null ? [{ id, label, badge: `${(progress * 100).toFixed(0)} %`, hint }] : error ? [{ id, label, badge: 'Error', error: true, hint: error }] : [])),
+    ...timelineWorkspaceTabs(this.recording.state(), this.recording.error(), this.exportVideo.jobs()),
+  ]);
+
+  protected onChip({ id, x, y }: { id: string; x: number; y: number }): void {
+    if (id === 'live' || id === 'export') this.layout.reveal(id === 'live' ? 'capture' : 'export');
+    else this.openTrackMenu(id as TimelineTrackId, x, y);
+  }
+
+  /** El botón de una pista que todavía no tiene resultado. */
+  protected runBand(id: TimelineTrackId): void {
+    if (id === 'field') this.fieldTrackingAction('process');
+    else this.clipTrackingAction('process');
+  }
+
+  /** Momento de la secuencia en que se ve un instante del archivo: con sus pausas y desde donde empieza el recorte. */
+  private sequenceTime(from: number): (ms: number) => number {
     const target = this.drawings.target();
-    const media = target?.timeline.medias[0];
+    const pauses = target ? this.editor.sequencePauses(target) : [];
+    return (ms) => timelineTimeAt(ms - from, pauses);
+  }
+
+  private fieldBand(): TimelineStrip {
+    const media = this.drawings.target()?.timeline.medias[0];
     const job = this.fieldTracking.job(media?.id);
     const result = this.fieldTracking.result(media?.id);
-    const base = { id: 'field-tracking', label: 'Tracking de campo', color: '#ff4fc4' };
-    if (!this.media() || !media) return { ...base, active: false, disabled: true, hint: 'Necesita una secuencia con video' };
-    if (job?.status === 'running') return { ...base, active: false, progress: job.progress,
-      hint: `Calibrando campo: ${(job.progress * 100).toFixed(1)} %${job.message ? ` · ${job.message}` : ''}` };
-    if (job?.status === 'error') return { ...base, active: !!result, hint: `Falló la calibración: ${job.message ?? 'error'}` };
-    if (result) {
-      const usable = result.confirmedAnchors + result.propagatedFrames;
-      const visuals = fieldCalibrationStripVisuals(result);
-      return { ...base, active: usable > 0, segments: visuals.segments, markers: visuals.markers,
-        hint: `${result.confirmedAnchors} anclas, ${result.propagatedFrames} propagados, ${result.gaps} huecos · ${result.device || 'dispositivo anterior'}${result.resumedFrames ? ` · ${result.resumedFrames} reutilizados` : ''}` };
+    const base = { id: 'field', label: TrackNames.field, action: 'Calibrar la cancha' };
+    if (!this.media() || !media) return { ...base, disabled: true, hint: 'La secuencia no tiene vídeo' };
+    if (job?.status === 'running') {
+      const percent = (job.progress * 100).toFixed(0);
+      // Mientras mide la cancha aún no hay porcentaje que mostrar.
+      const running = percent === '0' && job.message ? job.message[0].toUpperCase() + job.message.slice(1) : `Calibrando la cancha · ${percent} %`;
+      return { ...base, progress: job.progress, running, hint: `${running}${job.message && percent !== '0' ? ` · ${job.message}` : ''}. En el menú de la pista se puede cancelar` };
     }
-    return { ...base, active: false, hint: 'Calibrar automáticamente el campo' };
+    const error = job?.status === 'error' ? `No se pudo calibrar: ${job.message ?? 'error'}` : undefined;
+    if (!result) return { ...base, error, hint: error ?? 'Encuentra la cancha en cada cuadro: hace falta para medir y para fijar dibujos al césped' };
+    const visuals = fieldCalibrationStripVisuals(result);
+    const { start, end } = this.baseRange();
+    // Como al leer la calibración: si sus tiempos ya son los de la secuencia, no se descuenta el recorte.
+    const at = this.sequenceTime(result.startMs < end && result.endMs > start ? 0 : media.video.fromTime ?? 0);
+    const misalignedMs = misalignedRanges(result.alignment ?? []).reduce((total, range) => total + range.end - range.start, 0);
+    const summary = `${result.confirmedAnchors} puntos medidos, ${result.propagatedFrames} cuadros seguidos y ${result.gaps} huecos${misalignedMs > 0 ? ` · ${(misalignedMs / 1000).toFixed(1)} s desalineados` : ''}`;
+    // Las de antes se dibujan corridas y nada lo decía: parecía que fallaba la calibración de hoy.
+    const old = result.version < FieldCalibrationVersion;
+    return { ...base, error, ...(old ? { renew: 'Calibración antigua: volver a calibrar' } : {}),
+      hint: old ? `Se hizo con una versión anterior de Tobby y las líneas pueden quedar corridas. ${summary}` : summary, segments: visuals.segments.map((segment) => ({ ...segment, start: at(segment.start), end: at(segment.end) })),
+      markers: visuals.markers.map((marker) => ({ ...marker, time: at(marker.time) })) };
   }
+
   /** Dibujo elegido con «Tracking de Jugadores» marcado (sus jugadores son los que se siguen). */
   private followItem() {
     const ids = this.drawings.selection();
@@ -150,53 +246,40 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const item = this.drawings.items().find((v) => v._id === ids[0]);
     return item?.options?.['isTracking']?.checked ? item : null;
   }
-  /** Franja del Tracking de Jugadores (elegidos con clics): con progreso mientras sigue. */
-  private playerTrackingStrip(): TimelineStrip {
+
+  private playersBand(): TimelineStrip {
     const media = this.drawings.target()?.timeline.medias[0];
-    const job = this.playerTracking.followJob(media?.id);
-    const base = { id: 'player-tracking', label: 'Tracking de jugadores', color: '#ff8a00' };
-    if (!this.media() || !media) return { ...base, active: false, disabled: true, hint: 'Necesita una secuencia con video' };
+    const base = { id: 'players', label: TrackNames.players, action: 'Detectar jugadores' };
+    if (!this.media() || !media) return { ...base, disabled: true, hint: 'La secuencia no tiene vídeo' };
+    const follow = this.playerTracking.followJob(media.id);
+    if (follow?.status === 'running') {
+      const span = Math.max(follow.endSeconds - follow.startSeconds, 1e-3);
+      const players = `${follow.trackIds.length} jugador${follow.trackIds.length > 1 ? 'es' : ''}`;
+      const back = follow.message === 'verificando';
+      // La vuelta va del final al principio: el avance es lo que ya se revisó.
+      const done = back ? follow.endSeconds - follow.seconds : follow.seconds - follow.startSeconds;
+      return { ...base, progress: Math.min(1, Math.max(0, done / span)), running: back ? `Comprobando a ${players}` : `Siguiendo a ${players} · ${done.toFixed(1)} s`,
+        hint: `${back ? `Verificando hacia atrás a ${players} (que no haya cambiado de persona)` : `Siguiendo a ${players}`}. Cualquier clic o tecla lo detiene` };
+    }
+    const job = this.playerTracking.job(media.id);
     if (job?.status === 'running') {
-      const span = Math.max(job.endSeconds - job.startSeconds, 1e-3);
-      const players = `${job.trackIds.length} jugador${job.trackIds.length > 1 ? 'es' : ''}`;
-      if (job.message === 'verificando') {
-        // La vuelta va del final al principio: el avance es lo que ya se revisó.
-        return { ...base, active: true, progress: Math.min(1, Math.max(0, (job.endSeconds - job.seconds) / span)),
-          hint: `Verificando hacia atrás a ${players} (que no haya cambiado de persona): falta ${(job.seconds - job.startSeconds).toFixed(1)} s. Cualquier clic o tecla lo detiene` };
-      }
-      return { ...base, active: true, progress: Math.min(1, (job.seconds - job.startSeconds) / span),
-        hint: `Siguiendo a ${players}: ${(job.seconds - job.startSeconds).toFixed(1)} s. Cualquier clic o tecla lo detiene` };
+      const running = job.message ? job.message[0].toUpperCase() + job.message.slice(1) : `Detectando jugadores · ${(job.progress * 100).toFixed(0)} %`;
+      return { ...base, progress: job.progress, running, hint: `${running}. En el menú de la pista se puede cancelar` };
     }
-    if (job?.status === 'error') return { ...base, label: 'Tracking de jugadores ⚠', active: false, hint: `No se pudo seguir: ${job.message ?? 'error'}` };
-    const item = this.followItem();
-    const players = trackIdsOf(item).length;
-    return { ...base, active: players > 0,
-      hint: item ? (players ? `${players} jugador${players > 1 ? 'es' : ''} en el dibujo: abre el menú para seguirlos desde aquí` : 'Haz clic sobre los jugadores en el video para elegirlos')
-        : 'Elige un dibujo con «Tracking de Jugadores» marcado y haz clic sobre los jugadores' };
-  }
-  /** Franja del tracking de clip completo: activa si el video ya tiene jugadores seguidos; con progreso mientras procesa. */
-  private clipTrackingStrip(): TimelineStrip {
-    const target = this.drawings.target();
-    const media = target?.timeline.medias[0];
-    const job = this.playerTracking.job(media?.id);
-    const result = this.playerTracking.result(media?.id);
-    const base = { id: 'clip-tracking', label: 'Tracking de clip completo', color: '#ffd84d' };
-    if (!this.media() || !media) return { ...base, active: false, disabled: true, hint: 'Necesita una secuencia con video' };
-    if (job?.status === 'running') {
-      return { ...base, active: false, progress: job.progress, hint: `Procesando tracking de clip completo: ${(job.progress * 100).toFixed(1)} %. Abre el menú para cancelar` };
-    }
-    if (job?.status === 'error') return { ...base, label: 'Tracking de clip completo ⚠', active: !!result, hint: `No se pudo procesar: ${job.message ?? 'error'}` };
-    if (result) {
-      const s = result.tracks.stats;
-      return { ...base, active: true, hint: `Tracking de clip completo: ${s.tracks} jugadores (${s.team0} + ${s.team1}, ${s.referees} árbitros, ${s.others} otros) en ${result.seconds.toFixed(0)} s con ${result.device}` };
-    }
-    return { ...base, active: false, hint: 'Procesar tracking de clip completo para fútbol' };
+    const failed = follow?.status === 'error' ? follow : job?.status === 'error' ? job : null;
+    const error = failed ? `No se pudo seguir a los jugadores: ${failed.message ?? 'error'}` : undefined;
+    const result = this.playerTracking.result(media.id);
+    if (!result) return { ...base, error, hint: error ?? 'Encuentra y sigue a todos los jugadores del clip' };
+    const s = result.tracks.stats;
+    const label = `${s.tracks} jugadores: ${s.team0} y ${s.team1} por equipo, ${s.referees} árbitros y ${s.others} otros`;
+    const at = this.sequenceTime(media.video.fromTime ?? 0);
+    return { ...base, error, hint: label, segments: trackedRanges(result).map(({ startMs, endMs }) => ({ start: at(startMs), end: at(endMs), kind: 'confirmed' as const, label })) };
   }
 
   private readonly storage = inject(LocalStorageService);
   /** Ocultar los códigos sin eventos (como «Ocultar códigos vacíos» de la referencia; se recuerda). */
   protected readonly hideEmptyCodes = signal(false);
-  /** Pestaña abierta en la línea de tiempo: los atajos actúan sobre ella. */
+  /** Vista abierta: 'drawing', las pistas; 'event', una fila por código. */
   protected readonly track = signal<TimelineTrack>('drawing');
   /** Eventos por código, ordenados como los numera la referencia (por inicio; a igual inicio, por id). */
   private readonly eventsByCode = computed(() => {
@@ -212,20 +295,8 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   private readonly padService = inject(CodingPadService);
   private readonly exportVideo = inject(ExportVideoService);
   private readonly recording = inject(RecordingService);
-  protected readonly activeWorkspace = signal<'media' | 'coding' | 'live' | 'export'>('media');
-  protected readonly workspaceTabs = computed(() => timelineWorkspaceTabs(this.recording.state(), this.recording.error(), this.exportVideo.jobs()));
-  protected readonly contextKey = computed(() => `${this.drawings.target()?.workspace.id ?? ''}|${this.drawings.target()?.timeline._id ?? ''}|${this.coding.timeline()?._id ?? ''}|${this.activeWorkspace()}`);
-
-  protected selectTrack(track: TimelineTrack): void {
-    this.track.set(track);
-    this.activeWorkspace.set(track === 'drawing' ? 'media' : 'coding');
-  }
-
-  protected openWorkspace(id: string): void {
-    if (id !== 'live' && id !== 'export') return;
-    this.activeWorkspace.set(id);
-    this.layout.reveal(id === 'live' ? 'capture' : 'export');
-  }
+  protected readonly sequence = computed(() => this.drawings.target()?.timeline._id ?? this.coding.timeline()?._id ?? '');
+  protected readonly contextKey = computed(() => `${this.drawings.target()?.workspace.id ?? ''}|${this.drawings.target()?.timeline._id ?? ''}|${this.coding.timeline()?._id ?? ''}|${this.track()}`);
   protected readonly containers = inject(ExportContainerService);
   protected readonly sharing = inject(ShareClipsService);
   protected readonly communication = inject(CommunicationService);
@@ -255,8 +326,8 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   /** Estado de los botones de la columna de códigos. */
   protected readonly laneTools = computed<TimelineLaneTools | null>(() => {
     if (!this.coding.timeline()) return null;
-    const pad = this.layout.layout().columns.flatMap((column) => column.panels).find((panel) => panel.id === 'coding');
-    return { recording: !this.padService.editing(), pad: !!pad && !pad.collapsed, filter: this.filter().enabled, hideEmpty: this.hideEmptyCodes() };
+    return { recording: !this.padService.editing(), pad: this.layout.isShown('coding'), filter: this.filter().enabled, hideEmpty: this.hideEmptyCodes(),
+      hidden: this.coding.codes().length - this.lanes().length };
   });
   /** Una fila por código, en el orden de la secuencia: número original, nombre y cuántos eventos tiene. */
   protected readonly lanes = computed<readonly TimelineLane[]>(() => {
@@ -274,7 +345,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       const color = String((code.options as Record<string, any>)['color']?.color ?? '#2e4580');
       const number = (code.originalOrder ?? code.order) + 1;
       return {
-        id: code._id, label: code.name, color, textColor: getContrastColor(color), selected: selected.has(code._id),
+        id: code._id, label: code.name, color, selected: selected.has(code._id),
         number, count: byCode.get(code._id)?.length ?? 0, hint: `#${number} ${code.name}`,
         shortcut: recording ? String((code.options as Record<string, any>)['shortcut']?.text ?? '') || undefined : undefined,
       };
@@ -296,7 +367,14 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   protected readonly view = signal<TimelineView>({ start: 0, end: 30_000, zoom: 24 });
   /** La secuencia tiene video (se muestra su fila con el nombre). */
   protected readonly media = computed(() => !!this.drawings.target()?.timeline.medias.some((item) => item.type === MediaType.Video && item.video.filePath));
+  /** Con qué color y figura se reconoce cada dibujo (los mismos de Propiedades). Solo cambia al editarlos. */
+  private readonly looks = computed(() => {
+    const all = this.drawings.items();
+    return new Map(all.map((item) => [item._id, { color: quickColors(quickPieces(all, item))[0]?.color ?? '#8b93a1', icon: drawingIcon(quickSymbol(all, item)) }]));
+  });
   protected readonly items = computed<readonly TimelineItem[]>(() => {
+    const locked = { event: this.trackState.isLocked('event'), drawing: this.trackState.isLocked('drawing') };
+    const looks = this.looks();
     const lanes = new Map(this.lanes().map((lane) => [lane.id, lane]));
     const names = this.coding.codeNames();
     const tagNames = new Map(this.coding.tags().map((tag) => [tag._id, tag.name]));
@@ -309,15 +387,15 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const active = this.filterActive();
     const passing = this.passingEventIds();
     const played = this.coding.eventIdPlayed();
-    // Como Metrica: cada evento muestra su número dentro del código; la barra de estado dice «#n Código: orden › etiquetas».
+    // Como Metrica: cada evento muestra su número dentro del código; el texto emergente dice «#n Código: orden › etiquetas».
     const events = [...this.eventsByCode().values()].flatMap((list) => list.map((event, index) => {
       const lane = lanes.get(event.codeId);
       const order = String(index + 1);
       const hint = [`#${lane?.number ?? ''} ${names.get(event.codeId) ?? 'Evento'}: ${order}`, ...event.tagIds.flatMap((id) => tagNames.get(id) ?? [])].join(' › ');
       return {
-        id: event._id, kind: 'event' as const, label: order, laneId: event.codeId, hint,
+        id: event._id, kind: 'event' as const, label: order, name: names.get(event.codeId) ?? 'Evento', locked: locked.event, laneId: event.codeId, hint,
         start: event.startTime, end: event.endTime, color: event.options.color?.color || '#08788a', selected: selectedEvents.has(event._id),
-        textColor: getContrastColor(event.options.color?.color || '#08788a'), dimmed: active && !passing.has(event._id), playing: event._id === played,
+        dimmed: active && !passing.has(event._id), playing: event._id === played,
       };
     }));
     return [
@@ -332,11 +410,11 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
         const visual = drawingTimelineVisual(item, hasChildren);
         return {
           id: item._id, kind: 'drawing' as const, label: item.name || 'Dibujo',
-          start: item.startTime, end: item.endTime, color: '#664399',
+          start: item.startTime, end: item.endTime, ...looks.get(item._id)!, hidden: item.options?.['isVisible']?.checked === false,
           // Como en Metrica: en la línea de tiempo sólo frena el bloqueo (grupos y visualizaciones también se mueven).
-          locked: !item.options || !!item.options['isLocked']?.checked, selected: selection.has(item._id),
+          locked: locked.drawing || !item.options || !!item.options['isLocked']?.checked, selected: selection.has(item._id),
           parentId: item.parentId, hasChildren, expanded: expanded.has(item._id),
-          transitionIn: visual.transitionIn, transitionOut: visual.transitionOut, states: visual.states, hint: visual.hint,
+          transitionIn: visual.transitionIn, transitionOut: visual.transitionOut, hint: visual.hint,
         };
       }),
     ];
@@ -347,6 +425,8 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   }));
 
   ngOnInit(): void {
+    this.subscriptions.add(this.drawings.revealDrawing$.subscribe(id => this.timelineView()?.revealDrawing(id)));
+    this.subscriptions.add(this.layout.trackingMenu.subscribe(({ id, x, y }) => this.openTrackMenu(id === 'field-tracking' ? 'field' : 'players', x, y)));
     this.hideEmptyCodes.set(!!this.storage.coding?.data?.filters?.hideEmpty);
     const playback = this.playback();
     const sync = () => {
@@ -373,6 +453,9 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       { shortcut: CodingTimelineShortcutAction.SaveAsClipToCurrentContainer, handler: () => void this.saveEvents(ContainerActionType.Current) },
       { shortcut: CodingTimelineShortcutAction.SaveAsClipToLastContainer, handler: () => void this.saveEvents(ContainerActionType.Last) },
       { shortcut: CodingTimelineShortcutAction.SaveAsClipToNewContainer, handler: () => void this.saveEvents(ContainerActionType.New) },
+      // También con el ratón sobre el video, que es donde se ven.
+      { shortcut: VideoShortcutAction.PlayerTrackingHint, handler: () => this.playerTrackingAction('hint') },
+      { shortcut: VideoShortcutAction.FieldTrackingHint, handler: () => this.fieldTrackingAction('lines') },
     ]);
   }
 
@@ -381,7 +464,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     try {
       const created = await saveEventsAsClips(this.coding, this.popups, action);
       this.error.set('');
-      if (created) flashStatus(this.statusBar, `${created} clip${created === 1 ? '' : 's'} guardado${created === 1 ? '' : 's'} en el organizador`, 4000);
+      if (created) flashStatus(this.statusBar, `${created} clip${created === 1 ? '' : 's'} guardado${created === 1 ? '' : 's'} en el organizador`);
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : String(error));
     }
@@ -396,7 +479,6 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.subscriptions.unsubscribe();
     if (this.addedShortcuts) this.shortcuts.removeByScopes(this.addedShortcuts);
-    this.statusBar.unsetMessage(HintId);
   }
 
   /** Doble clic o Ctrl+clic en un evento: queda «en reproducción» (el reproductor ya fue a su inicio). */
@@ -431,6 +513,12 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   }
 
   constructor() {
+    const shownMediaId = computed(() => this.drawings.target()?.timeline.medias[0]?.id);
+    effect((onCleanup) => {
+      const id = shownMediaId();
+      onCleanup(this.playerTracking.hold(id));
+      onCleanup(this.fieldTracking.hold(id));
+    });
     effect(() => {
       const target = this.drawings.target();
       if (target) untracked(() => void this.fieldTracking.load(target).catch((error) => console.warn('No se pudo leer la calibración de campo', error)));
@@ -449,21 +537,37 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       untracked(() => {
         if (state === 'recording' && liveId && liveId !== this.liveCodingFor) {
           this.liveCodingFor = liveId;
-          this.showCodingTrack();
+          this.showView('event');
           this.padService.editing.set(false);
         } else if (state === 'idle' && this.liveCodingFor) {
           this.liveCodingFor = null;
-          this.showCodingTrack();
+          this.showView('event');
         }
       });
+    });
+    // El modo del estudio elige la vista: Codificación, una fila por código; Análisis, las pistas. Después se cambia a mano.
+    let mode: string | null = null;
+    effect(() => {
+      const next = this.studio.mode().label;
+      const changed = mode !== null && mode !== next;
+      mode = next;
+      if (changed && (next === 'Codificación' || next === 'Análisis')) untracked(() => this.showView(next === 'Codificación' ? 'event' : 'drawing'));
+    });
+    // Dibujar algo con la pista oculta la vuelve a mostrar: si no, parecería que no se dibujó.
+    let known: { sequence: string; ids: ReadonlySet<string> } | null = null;
+    effect(() => {
+      const now = { sequence: this.sequence(), ids: new Set(this.drawings.items().map((item) => item._id)) };
+      const added = known?.sequence === now.sequence && [...now.ids].some((id) => !known!.ids.has(id));
+      known = now;
+      untracked(() => { if (added && this.trackState.isHidden('drawing')) this.trackState.toggleHidden('drawing'); });
     });
   }
   private readonly live = inject(LiveCaptureService);
 
-  /** Muestra la secuencia de codificación (también en la línea de tiempo, que puede dibujarse después). */
-  private showCodingTrack(): void {
-    this.selectTrack('event');
-    const apply = () => this.timelineView()?.setTrack('event');
+  /** Cambia de vista (también en la línea de tiempo, que puede dibujarse después). */
+  private showView(track: 'drawing' | 'event'): void {
+    this.track.set(track);
+    const apply = () => this.timelineView()?.setTrack(track);
     apply();
     setTimeout(apply);
   }
@@ -488,7 +592,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const built = this.coding.eventExportTimelines();
     if (!target || !built) return;
     this.containers.prepareTimelines(target, built.timelines, built.title);
-    flashStatus(this.statusBar, `Revisa ${built.timelines.length} elemento${built.timelines.length === 1 ? '' : 's'} del contenedor`, 4000);
+    flashStatus(this.statusBar, `Revisa ${built.timelines.length} elemento${built.timelines.length === 1 ? '' : 's'} del contenedor`);
   }
 
   /** «Compartir al móvil»: exporta los eventos elegidos y se los ofrece a los celulares de la sala. */
@@ -497,18 +601,12 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const built = this.coding.eventExportTimelines();
     if (!target || !built) return;
     try {
-      flashStatus(this.statusBar, `Preparando ${built.timelines.length} clip${built.timelines.length === 1 ? '' : 's'} para el celular…`, 4000);
+      flashStatus(this.statusBar, `Preparando ${built.timelines.length} clip${built.timelines.length === 1 ? '' : 's'} para el celular…`);
       await this.sharing.share(target, built.timelines, built.sourceTimelineId);
       this.error.set('');
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : String(error));
     }
-  }
-
-  /** Lo que está bajo el ratón (código o evento) en la barra de estado, como Metrica. */
-  protected showHint(text: string | null): void {
-    if (text) this.statusBar.setMessage(HintId, text);
-    else this.statusBar.unsetMessage(HintId);
   }
 
   /** Botones de la columna de códigos y acciones de los estados vacíos (como Metrica). */
@@ -673,10 +771,11 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     };
     const report = (promise: Promise<number>) => void promise.then((count) => {
       this.error.set('');
-      flashStatus(this.statusBar, count ? `${count} evento${count === 1 ? '' : 's'} fusionado${count === 1 ? '' : 's'} en un código nuevo` : 'No se encontraron secuencias para fusionar', 4000);
+      flashStatus(this.statusBar, count ? `${count} evento${count === 1 ? '' : 's'} fusionado${count === 1 ? '' : 's'} en un código nuevo` : 'No se encontraron secuencias para fusionar');
     }, (error) => this.error.set(error instanceof Error ? error.message : String(error)));
     if (id === 'merge-overlapping') {
-      this.run(() => { const removed = this.coding.mergeOverlappingEvents(); flashStatus(this.statusBar, removed ? `${removed} evento${removed === 1 ? '' : 's'} unido${removed === 1 ? '' : 's'} a otro` : 'No hay eventos superpuestos', 4000); });
+      if (this.blocked('event')) return true;
+      this.run(() => { const removed = this.coding.mergeOverlappingEvents(); flashStatus(this.statusBar, removed ? `${removed} evento${removed === 1 ? '' : 's'} unido${removed === 1 ? '' : 's'} a otro` : 'No hay eventos superpuestos'); });
       return true;
     }
     if (id === 'merge-stop-interrupt-foreign') { save({ ...stop, interruptOnForeignEvent: !stop.interruptOnForeignEvent }); return true; }
@@ -729,22 +828,23 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   }
 
   protected editFocus({ start, end }: { start: number; end: number }): void {
+    if (this.blocked('video')) return;
     this.playback().setFocusTimes(start, end);
     this.focus.set({ start: this.playback().startFocus, end: this.playback().endFocus });
   }
 
-  /** Opciones extra de los ≡ de las pestañas, como en Metrica: clips (los atajos de siempre) y, en medios, pausa y cerrar. */
+  /** Lo que se agrega a «Más opciones» en cada vista: clips (los atajos de siempre), pausa y ocultar. */
   protected readonly tabMenus = computed(() => {
     const clipItems: TabMenuItem[] = [
-      { id: 'record-clip', label: 'Grabar Clip', shortcut: 'R' },
-      { id: 'save-clip', label: 'Guardar Clip', shortcut: 'S' },
-      { id: 'record-clip-in-container', label: 'Grabar Clip en la Carpeta Seleccionada', shortcut: 'Ctrl+Mayús+R' },
-      { id: 'save-clip-in-container', label: 'Guardar Clip en la Carpeta Seleccionada', shortcut: 'Ctrl+Mayús+S' },
-      { id: 'clip-settings', label: 'Ajustes de Guardar Clip…', shortcut: 'Ctrl+Alt+Mayús+S' },
+      { id: 'record-clip', label: 'Grabar clip', shortcut: 'R' },
+      { id: 'save-clip', label: 'Guardar clip', shortcut: 'S' },
+      { id: 'record-clip-in-container', label: 'Grabar clip en la carpeta elegida', shortcut: 'Ctrl+Mayús+R' },
+      { id: 'save-clip-in-container', label: 'Guardar clip en la carpeta elegida', shortcut: 'Ctrl+Mayús+S' },
+      { id: 'clip-settings', label: 'Ajustes de guardar clip…', shortcut: 'Ctrl+Alt+Mayús+S' },
     ];
-    const close: TabMenuItem = { id: 'close', label: 'Cerrar' };
+    const close: TabMenuItem = { id: 'close', label: 'Ocultar la línea de tiempo' };
     const sep: TabMenuItem = { id: 'sep', label: '' };
-    const pause: TabMenuItem = { id: 'addPause', label: 'Añadir Pausa', shortcut: 'P' };
+    const pause: TabMenuItem = { id: 'addPause', label: 'Añadir pausa', shortcut: 'P' };
     return {
       event: [...clipItems, sep, close],
       drawing: [pause, sep, ...clipItems, sep, close],
@@ -799,7 +899,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       ] }, (id) => this.run(() => {
         const target = this.drawings.target();
         if (id === 'seek') this.seek(item.start);
-        else if (id === 'remove' && target) this.editor.removePause(target, item.id);
+        else if (id === 'remove' && target && !this.blocked('video')) this.editor.removePause(target, item.id);
       }));
       return;
     }
@@ -812,6 +912,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
         { id: ContextMenuSeparator, label: '' },
         { id: 'snapIn', label: 'Ajustar inicio a la aguja', shortcutLabel: key('snapIn') },
         { id: 'snapOut', label: 'Ajustar fin a la aguja', shortcutLabel: key('snapOut') },
+        { id: 'split', label: 'Dividir en la aguja', disabled: !this.canSplit() },
         { id: 'alignIn', label: `Alinear inicios con «${name}»`, disabled: !many, shortcutLabel: key('alignIn') },
         { id: 'alignOut', label: `Alinear fines con «${name}»`, disabled: !many, shortcutLabel: key('alignOut') },
         { id: ContextMenuSeparator, label: '' },
@@ -843,6 +944,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
         else if (id === 'export-as-container') this.exportEventsAsContainer();
         else if (id === 'share-to-mobile') void this.shareEventsToMobile();
         else if (id === 'share-settings') void this.sharing.showSettings();
+        else if (id === 'split') this.splitAtNeedle();
         else if (!this.sharedCodingAction(id)) this.run(() => this.eventAction(id, item));
       });
       return;
@@ -870,8 +972,9 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       return;
     }
     if (!item && track === 'event') {
-      this.contextMenu.open(x, y, { id: 'coding', label: 'Secuencia de codificación', children: this.codingMenu(null) },
-        (id) => void this.codeAction(id, null));
+      const codes: ContextMenuElement[] = this.track() === 'event' ? [] : [{ id: 'codes', label: 'Ver una fila por código' }, { id: ContextMenuSeparator, label: '' }];
+      this.contextMenu.open(x, y, { id: 'coding', label: 'Secuencia de codificación', children: [...codes, ...this.codingMenu(null)] },
+        (id) => (id === 'codes' ? this.showView('event') : void this.codeAction(id, null)));
       return;
     }
     if (!item) {
@@ -897,16 +1000,17 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       { id: ContextMenuSeparator, label: '' },
       { id: 'group', label: 'Agrupar', disabled: !this.drawings.canGroup() && !this.drawings.canGroupParental(item?.id ?? ''), children: [
         { id: 'group-standard', label: 'Estándar (sin padre)', disabled: !this.drawings.canGroup(), shortcutLabel: key('group') },
-        { id: 'group-parental', label: `Parental ('${item?.label ?? ''}')`, disabled: !this.drawings.canGroupParental(item?.id ?? '') },
+        { id: 'group-parental', label: `Parental ('${item?.label ?? ''}')`, disabled: !this.drawings.canGroupParental(item?.id ?? ''), shortcutLabel: key('group-parental') },
       ] },
       { id: 'ungroup', label: 'Desagrupar', disabled: !this.drawings.canUngroup(), shortcutLabel: key('ungroup') },
       { id: 'locked', label: 'Bloqueado en el lienzo', checked: locked },
-      ...(item.hasChildren ? [{ id: 'expand', label: item.expanded ? 'Plegar' : 'Desplegar' }] : []),
-      { id: 'preset', label: 'Guardar como preset…' },
+      ...(item.hasChildren ? [{ id: 'expand', label: item.expanded ? 'Plegar' : 'Desplegar', shortcutLabel: key(item.expanded ? 'collapse' : 'expand') }] : []),
+      { id: 'preset', label: 'Guardar como preset…', shortcutLabel: key('preset') },
       ...(this.updatePresetEligible(item) ? [{ id: 'update-preset', label: 'Actualizar preset' }] : []),
       { id: ContextMenuSeparator, label: '' },
       { id: 'snapIn', label: 'Ajustar inicio a la aguja', shortcutLabel: key('snapIn') },
       { id: 'snapOut', label: 'Ajustar fin a la aguja', shortcutLabel: key('snapOut') },
+      { id: 'split', label: 'Dividir en la aguja', disabled: !this.canSplit() },
       { id: 'alignIn', label: 'Alinear inicios con el primero', disabled: !many },
       { id: 'alignOut', label: 'Alinear fines con el primero', disabled: !many },
       { id: ContextMenuSeparator, label: '' },
@@ -993,6 +1097,8 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
         return this.run(() => {
           const created = this.coding.addCodeAt(name, id === 'new-element' || index < 0 ? null : id === 'new-above' ? index : index + 1);
           this.coding.selectCodes([created]);
+          // Un código nuevo no tiene eventos: con los vacíos ocultos no se vería.
+          if (this.hideEmptyCodes()) this.toggleHideEmptyCodes();
           // Como Metrica: la vista baja hasta el código nuevo (después de dibujar su fila).
           setTimeout(() => this.timelineView()?.reveal(created));
         });
@@ -1005,6 +1111,8 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       }
       case 'duplicate': return this.run(() => { this.coding.selectCodes(this.coding.duplicateCodes()); });
       case 'delete': {
+        // Con el código se van sus eventos.
+        if (this.blocked('event')) return;
         if ((await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement)).actionType !== 'ok') return;
         return this.run(() => void this.coding.removeCodes());
       }
@@ -1034,7 +1142,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Plantillas y exportaciones: piden el archivo y avisan el resultado en la barra de estado. */
+  /** Plantillas y exportaciones: piden el archivo y avisan el resultado. */
   private async fileAction(id: string): Promise<void> {
     const name = this.codingTitle() || 'codificacion';
     try {
@@ -1070,7 +1178,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
         if (path) { const events = await this.coding.exportCsv(path); message = `CSV exportado con ${events} evento${events === 1 ? '' : 's'}`; }
       }
       this.error.set('');
-      if (message) flashStatus(this.statusBar, message, 5000);
+      if (message) flashStatus(this.statusBar, message);
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : String(error));
     }
@@ -1083,48 +1191,26 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     return !!doc?.presetId && !doc.parentId && this.visualizations.presets().some((p) => p.id === doc.presetId);
   }
 
-  protected openStripMenu({ strip, x, y }: { strip: TimelineStrip; x: number; y: number }): void {
-    if (strip.id === 'chroma') {
-      this.contextMenu.open(x, y, { id: 'chroma', label: 'Croma', children: [
-        { id: 'settings', label: 'Ir a ajustes de croma', disabled: !this.media() },
-      ] }, (id) => { if (id === 'settings') this.layout.reveal('canvas-options'); });
-      return;
-    }
-    if (strip.id === 'field-tracking') {
-      this.openFieldTrackingMenu(strip, x, y);
-      return;
-    }
-    if (strip.id === 'player-tracking') return this.openPlayerTrackingMenu(strip, x, y);
-    this.openClipTrackingMenu(strip, x, y);
-  }
-
-  /** Como la referencia: iniciar el tracking automático de los jugadores del dibujo elegido, o detenerlo. */
-  private openPlayerTrackingMenu(strip: TimelineStrip, x: number, y: number): void {
+  /** Lo que hace la franja de los jugadores, desde su menú o con el teclado (que no muestra qué está apagado: se dice). */
+  private playerTrackingAction(id: string): void {
+    if (id === 'hint') return this.playerTracking.toggleHint();
     const target = this.drawings.target();
     const media = target?.timeline.medias[0];
-    const following = this.playerTracking.isFollowing(media?.id);
+    if (!target || !media) return;
     const item = this.followItem();
     const ids = trackIdsOf(item).map(Number);
-    const children = [
-      following
-        ? { id: 'stop', label: 'Detener Tracking de Jugadores' }
-        : { id: 'auto', label: 'Iniciar Tracking Automático de Jugadores', disabled: !target || !media || !ids.length || this.playerTracking.isRunning(media?.id) },
-      { id: ContextMenuSeparator, label: '' },
-      { id: 'hint', label: 'Mostrar Indicación de Tracking de Jugadores', checked: this.playerTracking.showHint() },
-    ];
-    this.contextMenu.open(x, y, { id: strip.id, label: strip.label, children }, (id) => {
-      if (!target) return;
-      if (id === 'stop') void this.playerTracking.cancelFollow(target);
-      else if (id === 'hint') this.playerTracking.toggleHint();
-      else if (id === 'auto' && item) {
-        void this.playerTracking.startFollow(target, ids, this.playerTracking.mediaSecondsAt(target, this.time(), this.editor.sequencePauses(target)), item._id)
-          .then(({ skipped }) => { if (skipped.length) this.statusBar.setMessage('player-follow', `Sin caja en este cuadro (no se siguen): ${skipped.join(', ')}`); })
-          .catch((error) => this.statusBar.setMessage('player-follow', `No se pudo iniciar: ${error instanceof Error ? error.message : error}`));
-      }
-    });
+    if (id === 'stop') void this.playerTracking.cancelFollow(target);
+    else if (this.blocked('players')) return;
+    else if (!item || !ids.length) flashStatus(this.statusBar, 'Elige un dibujo asignado a los jugadores que quieres seguir');
+    else if (this.playerTracking.isRunning(media.id)) flashStatus(this.statusBar, 'Los jugadores de este video ya se están procesando');
+    else {
+      void this.playerTracking.startFollow(target, ids, this.playerTracking.mediaSecondsAt(target, this.time(), this.editor.sequencePauses(target)), item._id)
+        .then(({ skipped }) => { if (skipped.length) this.statusBar.setMessage('player-follow', `Sin caja en este cuadro (no se siguen): ${skipped.join(', ')}`); })
+        .catch((error) => this.statusBar.setMessage('player-follow', `No se pudo iniciar: ${error instanceof Error ? error.message : error}`));
+    }
   }
 
-  private openFieldTrackingMenu(strip: TimelineStrip, x: number, y: number): void {
+  private openFieldTrackingMenu(x: number, y: number): void {
     const target = this.drawings.target();
     const media = target?.timeline.medias[0];
     const running = this.fieldTracking.isRunning(media?.id);
@@ -1133,30 +1219,61 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const children = [
       ...(job?.status === 'error' && job.message ? [{ id: 'error', label: job.message, disabled: true }, { id: ContextMenuSeparator, label: '' }] : []),
       running
-        ? { id: 'cancel', label: `Cancelar calibración (${((job?.progress ?? 0) * 100).toFixed(0)} %)${job?.message ? ` · ${job.message}` : ''}` }
-        : { id: 'process', label: result ? 'Volver a calibrar el clip' : 'Calibrar campo automáticamente', disabled: !target || !media },
-      { id: 'manual', label: 'Corregir cuadro manualmente', disabled: !result || running },
-      { id: 'improve', label: 'Mejorar este cuadro con W18', disabled: !result || running },
-      { id: 'lines', label: 'Mostrar líneas de calibración', checked: this.fieldTracking.linesVisible(), disabled: !result },
+        ? { id: 'cancel', label: fieldCancelLabel(job) }
+        : { id: 'process', label: result ? 'Volver a calibrar el clip' : 'Calibrar campo automáticamente', disabled: !target || !media, shortcutLabel: timelineShortcutLabel('field-automatic') },
+      { id: 'pitch', label: `Medidas de la cancha: ${pitchLabel(this.fieldTracking.pitchDimensions(target))}…`, disabled: !target || !media || running },
+      { id: 'manual', label: 'Corregir cuadro manualmente', disabled: !result || running, shortcutLabel: timelineShortcutLabel('field-manual') },
+      { id: 'improve', label: 'Mejorar este cuadro con W18', disabled: !result || running, shortcutLabel: timelineShortcutLabel('field-improve') },
+      { id: 'lines', label: 'Mostrar líneas de calibración', checked: this.fieldTracking.linesVisible(), disabled: !result, shortcutLabel: 'I' },
       { id: ContextMenuSeparator, label: '' },
       { id: 'delete', label: 'Borrar calibración de campo', disabled: !result || running },
     ];
-    this.contextMenu.open(x, y, { id: strip.id, label: strip.label, children }, (id) => {
-      if (!target) return;
-      if (id === 'process') void this.startFieldCalibration(target);
-      else if (id === 'cancel') void this.fieldTracking.cancel(target);
-      else if (id === 'manual') this.fieldTracking.requestManual(target, this.time());
-      else if (id === 'improve') void this.fieldTracking.improveAt(target, this.time()).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo mejorar el cuadro: ${error}`));
-      else if (id === 'lines') this.fieldTracking.setLinesVisible(!this.fieldTracking.linesVisible());
-      else if (id === 'delete') void this.fieldTracking.remove(target);
+    this.contextMenu.open(x, y, { id: 'field-tracking', label: TrackNames.field, children }, (id) => this.fieldTrackingAction(id));
+  }
+
+  /** Lo que hace la franja de la cancha, desde su menú o con el teclado (que no muestra qué está apagado: se dice). */
+  private fieldTrackingAction(id: string): void {
+    const target = this.drawings.target();
+    const media = target?.timeline.medias[0];
+    if (!target || !media) return;
+    if (!['lines', 'cancel'].includes(id) && this.blocked('field')) return;
+    if (['manual', 'improve', 'lines'].includes(id) && !this.fieldTracking.result(media.id)) return flashStatus(this.statusBar, 'Primero calibra la cancha de este clip');
+    if (['process', 'manual', 'improve'].includes(id) && this.fieldTracking.isRunning(media.id)) return flashStatus(this.statusBar, 'La cancha de este clip se está calibrando');
+    if (id === 'process') void this.startFieldCalibration(target);
+    else if (id === 'cancel') void this.fieldTracking.cancel(target);
+    else if (id === 'pitch') void this.editPitchSize(target);
+    else if (id === 'manual') this.fieldTracking.requestManual(target, this.time());
+    else if (id === 'improve') void this.fieldTracking.improveAt(target, mediaTimeAt(this.time(), this.editor.sequencePauses(target))).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo mejorar el cuadro: ${error}`));
+    else if (id === 'lines') this.fieldTracking.setLinesVisible(!this.fieldTracking.linesVisible());
+    else if (id === 'delete') void this.deleteFieldTracking(target);
+  }
+
+  /** Como el de los jugadores: se confirma, porque no se puede deshacer. */
+  private async deleteFieldTracking(target: WorkspaceTimeline): Promise<void> {
+    const answer = await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement, { title: 'Borrar calibración de campo',
+      descriptions: ['Se borrará la calibración de la cancha de este clip, con sus correcciones a mano. Para recuperarla habrá que volver a calibrarlo.'],
+      buttons: [{ id: 'cancel', label: 'Cancelar', isDefault: true }, { id: 'ok', label: 'Borrar' }] });
+    if (answer.actionType === 'ok') await this.fieldTracking.remove(target);
+  }
+
+  /** Ver o cambiar lo que mide la cancha, o medirla otra vez con el video. */
+  private async editPitchSize(target: WorkspaceTimeline): Promise<void> {
+    const data: PitchSizePopupData = { ...this.fieldTracking.pitchDimensions(target), origin: pitchOrigin(this.fieldTracking.pitchSize(target)) };
+    const { actionType, returnData } = await this.popups.showComponentPopup<PitchDimensions>(ComponentPopupType.PitchSize, data);
+    if (actionType === 'measure') return this.startFieldCalibration(target, true);
+    if (actionType !== 'ok' || !returnData) return;
+    const outdated = await this.fieldTracking.savePitchSize(target, returnData).catch((error) => {
+      this.statusBar.setMessage('field-tracking', `No se pudieron guardar las medidas de la cancha: ${error}`);
+      return false;
     });
+    if (outdated) await this.startFieldCalibration(target);
   }
 
   /**
    * Como la referencia: se calibra la secuencia abierta (más 10 s a cada lado) y, si dura más
    * de 3 minutos, se pide confirmación antes, con la duración y un tiempo estimado.
    */
-  private async startFieldCalibration(target: WorkspaceTimeline): Promise<void> {
+  private async startFieldCalibration(target: WorkspaceTimeline, remeasure = false): Promise<void> {
     const sequenceMs = fieldCalibrationSequenceMs(target);
     if (sequenceMs > LongFieldCalibrationMs) {
       const { startMs, endMs } = fieldCalibrationRange(target);
@@ -1172,39 +1289,48 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       });
       if (answer.actionType !== 'ok') return;
     }
-    await this.fieldTracking.start(target).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo iniciar la calibración: ${error}`));
+    await this.fieldTracking.start(target, remeasure).catch((error) => this.statusBar.setMessage('field-tracking', `No se pudo iniciar la calibración: ${error}`));
   }
 
-  /** Como la referencia («Tracking de Clip Completo»): procesar o cancelar, ver las cajas y borrar el resultado. */
-  private openClipTrackingMenu(strip: TimelineStrip, x: number, y: number): void {
+  /** Todo lo de los jugadores: detectarlos en el clip, seguir a los de un dibujo, ver sus recuadros y borrarlos. */
+  private openPlayersMenu(x: number, y: number): void {
     const target = this.drawings.target();
     const media = target?.timeline.medias[0];
     const running = this.playerTracking.isRunning(media?.id);
     const result = this.playerTracking.result(media?.id);
     const job = this.playerTracking.job(media?.id);
-    const failed = job?.status === 'error' ? [{ id: 'error', label: `Último intento falló: ${job.message ?? 'error'}`, disabled: true }, { id: ContextMenuSeparator, label: '' }] : [];
-    const children = [
-      ...failed,
+    const chosen = trackIdsOf(this.followItem()).length;
+    const separator = { id: ContextMenuSeparator, label: '' };
+    const children: ContextMenuElement[] = [
+      ...(job?.status === 'error' ? [{ id: 'error', label: `Último intento falló: ${job.message ?? 'error'}`, disabled: true }, separator] : []),
       running
-        ? { id: 'cancel', label: `Cancelar el procesamiento (${((job?.progress ?? 0) * 100).toFixed(0)} %)` }
-        : { id: 'process', label: result ? 'Volver a procesar el clip completo' : 'Procesar el clip completo', disabled: !target || !media },
-      { id: 'segment', label: 'Procesar tramo aquí (±10 s)', disabled: !target || !media || running },
-      { id: ContextMenuSeparator, label: '' },
-      { id: 'hint', label: 'Mostrar Indicación de Tracking de Jugadores', checked: this.playerTracking.showHint() },
-      { id: 'delete', label: 'Borrar tracking de jugadores', disabled: !result || running },
+        ? { id: 'cancel', label: `Cancelar la detección (${((job?.progress ?? 0) * 100).toFixed(0)} %)` }
+        : { id: 'process', label: result ? 'Volver a detectar en todo el clip' : 'Detectar jugadores en todo el clip', disabled: !target || !media },
+      { id: 'segment', label: 'Detectar solo cerca de la aguja (±10 s)', disabled: !target || !media || running },
+      separator,
+      this.playerTracking.isFollowing(media?.id)
+        ? { id: 'stop', label: 'Dejar de seguir', shortcutLabel: timelineShortcutLabel('follow-players') }
+        : { id: 'auto', label: chosen ? `Seguir a los del dibujo elegido (${chosen})` : 'Seguir a los del dibujo elegido', shortcutLabel: timelineShortcutLabel('follow-players'), disabled: !target || !media || !chosen || running,
+            tooltip: chosen ? undefined : 'Elige un dibujo con «Tracking de jugadores» y haz clic sobre los jugadores' },
+      separator,
+      { id: 'hint', label: 'Mostrar los recuadros de los jugadores', checked: this.playerTracking.showHint(), shortcutLabel: 'U' },
+      { id: 'delete', label: 'Borrar los jugadores detectados', disabled: !result || running },
     ];
-    this.contextMenu.open(x, y, { id: strip.id, label: strip.label, children }, (id) => {
-      if (!target) return;
-      switch (id) {
-        case 'process': return void this.processClipTracking(target, !!result);
-        case 'segment':
-          return void this.playerTracking.startSegment(target, this.playerTracking.mediaSecondsAt(target, this.time(), this.editor.sequencePauses(target)))
-            .catch((error) => this.statusBar.setMessage('clip-tracking', `No se pudo iniciar el tramo: ${error}`));
-        case 'cancel': return void this.playerTracking.cancel(target);
-        case 'hint': return this.playerTracking.toggleHint();
-        case 'delete': return void this.deleteClipTracking(target);
-      }
-    });
+    this.contextMenu.open(x, y, { id: 'player-tracking', label: TrackNames.players, children },
+      (id) => (['hint', 'stop', 'auto'].includes(id) ? this.playerTrackingAction(id) : this.clipTrackingAction(id)));
+  }
+
+  private clipTrackingAction(id: string): void {
+    const target = this.drawings.target();
+    if (!target) return;
+    if (id === 'cancel') return void this.playerTracking.cancel(target);
+    if (this.blocked('players')) return;
+    if (id === 'process') void this.processClipTracking(target, !!this.playerTracking.result(target.timeline.medias[0]?.id));
+    else if (id === 'delete') void this.deleteClipTracking(target);
+    else if (id === 'segment') {
+      void this.playerTracking.startSegment(target, this.playerTracking.mediaSecondsAt(target, this.time(), this.editor.sequencePauses(target)))
+        .catch((error) => this.statusBar.setMessage('clip-tracking', `No se pudo iniciar el tramo: ${error}`));
+    }
   }
 
   /** Como la referencia: si ya hay tracking, procesar otra vez lo reemplaza y se confirma antes. */
@@ -1226,7 +1352,12 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   }
 
   protected runCommand(command: TimelineCommand): void {
-    if (this.track() === 'event') return this.codingCommand(command);
+    // Croma, cancha y jugadores son del vídeo: valen en las dos vistas.
+    const ofVideo = command === 'chroma' || command === 'follow-players' || command.startsWith('field-');
+    if (this.track() === 'event' && !ofVideo) return this.codingCommand(command);
+    if (command === 'deselect') return this.clearSelection();
+    // En pistas, lo que haya elegido: dibujos o eventos.
+    if (EventCommands.has(command) && !this.drawings.selection().length && this.coding.selectedEventIds().length) return this.codingCommand(command);
     void this.menuAction(command, this.time(), null, false, true);
   }
 
@@ -1236,6 +1367,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const codes = this.coding.selectedCodeIds();
     const now = Math.round(this.time());
     const first = this.coding.events().find((event) => event._id === events[0]);
+    if (EventEdits.has(command) && (events.length || codes.length) && this.blocked('event')) return;
     switch (command) {
       case 'selectAll': return this.selectEventsOnly(this.eventsTo('both'));
       case 'deselect': return this.selectEventsOnly([]);
@@ -1264,7 +1396,9 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const target = this.drawings.target();
     if (!target) return;
     const ids = this.drawings.selection();
+    if ((DrawingEdits.has(id) && ids.length && this.blocked('drawing')) || (id === 'addPause' && this.blocked('video'))) return;
     switch (id) {
+      case 'split': return this.splitAtNeedle();
       // Con el teclado, en la aguja; desde el menú, donde se hizo clic.
       case 'addPause': return this.run(() => void this.editor.addPause(target, fromKeyboard ? this.time() : time));
       case 'delete': {
@@ -1282,12 +1416,24 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       case 'deselect': return this.drawings.select([]);
       case 'group':
       case 'group-standard': return this.run(() => { if (this.drawings.canGroup()) this.drawings.group(); });
-      case 'group-parental': return this.run(() => { if (item && this.drawings.canGroupParental(item.id)) this.drawings.groupParental(item.id); });
+      // El padre es el del menú o, con el teclado, el primero que se eligió (como Metrica).
+      case 'group-parental': return this.run(() => { const parent = item?.id ?? ids[0]; if (this.drawings.canGroupParental(parent)) this.drawings.groupParental(parent); });
       case 'ungroup': return this.run(() => { if (this.drawings.canUngroup()) this.drawings.ungroup(); });
-      case 'locked': return this.run(() => ids.forEach((doc) => this.editor.setLocked(target, doc, !locked)));
-      case 'expand': if (item) this.toggleExpand(item); return;
+      case 'locked': return this.run(() => this.editor.setLocked(target, ids, !locked));
+      case 'expand':
+      case 'collapse': {
+        // El menú muestra uno u otro; con el teclado, sólo si el elegido está al revés (como Metrica).
+        const bar = item ?? (ids.length === 1 ? this.items().find((candidate) => candidate.id === ids[0]) : null);
+        if (bar?.hasChildren && (item || !!bar.expanded === (id === 'collapse'))) this.toggleExpand(bar);
+        return;
+      }
+      case 'chroma': if (this.media()) this.layout.reveal('canvas-options'); return;
+      case 'field-automatic': return this.fieldTrackingAction('process');
+      case 'field-manual': return this.fieldTrackingAction('manual');
+      case 'field-improve': return this.fieldTrackingAction('improve');
+      case 'follow-players': return this.playerTrackingAction(this.playerTracking.isFollowing(target.timeline.medias[0]?.id) ? 'stop' : 'auto');
       case 'bringFront':
-      case 'sendBack': return this.run(() => ids.forEach((doc) => this.editor.moveOrder(target, doc, id === 'bringFront' ? 'up' : 'down')));
+      case 'sendBack': return this.run(() => this.editor.moveOrder(target, ids, id === 'bringFront' ? 'up' : 'down'));
       case 'snapIn': return this.run(() => { if (ids.length) this.editor.setEdges(target, ids, this.time(), null); });
       case 'snapOut': return this.run(() => { if (ids.length) this.editor.setEdges(target, ids, null, this.time()); });
       case 'alignIn':
@@ -1319,7 +1465,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       case 'preset': {
         const docs = this.drawings.selectedItems();
         if (!docs.length) return;
-        const data: RenamePopupData = { title: 'Guardar como preset', name: docs.length === 1 ? docs[0].name : 'Visualización' };
+        const data: RenamePopupData = { title: 'Guardar como preset', action: 'Guardar', name: docs.length === 1 ? docs[0].name : 'Visualización' };
         const result = await this.popups.showComponentPopup<string>(ComponentPopupType.Rename, data);
         if (result.actionType !== 'ok' || !result.returnData?.trim()) return;
         // El preset lleva también los hijos de los grupos elegidos.
@@ -1338,12 +1484,13 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   /** Elimina los eventos elegidos (desde el menú se confirma; con la tecla, directo y se puede deshacer). */
   private async deleteSelectedEvents(confirm: boolean): Promise<void> {
     const ids = this.coding.selectedEventIds();
-    if (!ids.length) return;
+    if (!ids.length || this.blocked('event')) return;
     if (confirm && (await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement)).actionType !== 'ok') return;
     this.run(() => void this.coding.removeEvents(ids));
   }
 
   private eventAction(id: string, item: TimelineItem): void {
+    if (EventEdits.has(id) && this.blocked('event')) return;
     const now = Math.round(this.time());
     const ids = this.coding.selectedEventIds().length ? this.coding.selectedEventIds() : [item.id];
     // Como la referencia: ajustar actúa sobre todos los elegidos; alinear toma como referencia el evento clicado.
@@ -1354,6 +1501,30 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     else if (id === 'seek') this.seek(item.start);
     else if (id === 'snapIn') this.coding.setEventsEdges(ids, now, null);
     else if (id === 'snapOut') this.coding.setEventsEdges(ids, null, now);
+  }
+
+  /** Lo elegido que la aguja puede partir en dos: dibujos o, si no hay ninguno, eventos. */
+  private readonly splittable = computed<{ drawings: readonly string[]; events: readonly string[] }>(() => {
+    const at = Math.round(this.time());
+    const crosses = (item: { startTime: number; endTime: number }) => item.startTime < at && item.endTime > at;
+    const drawings = this.drawings.selectedItems();
+    if (drawings.length) {
+      const free = this.trackState.isLocked('drawing') ? [] : drawings.filter((item) => item.options && !item.options['isLocked']?.checked && crosses(item));
+      return { drawings: free.map((item) => item._id), events: [] };
+    }
+    const chosen = new Set(this.trackState.isLocked('event') ? [] : this.coding.selectedEventIds());
+    return { drawings: [], events: chosen.size ? this.coding.events().filter((event) => chosen.has(event._id) && crosses(event)).map((event) => event._id) : [] };
+  });
+  protected readonly canSplit = computed(() => this.splittable().drawings.length + this.splittable().events.length > 0);
+
+  /** Parte en la aguja lo elegido y deja elegida la parte de la derecha. */
+  protected splitAtNeedle(): void {
+    const target = this.drawings.target();
+    const { drawings, events } = this.splittable();
+    this.run(() => {
+      if (target && drawings.length) this.drawings.select(this.editor.split(target, drawings, this.time()));
+      else if (events.length) this.coding.selectEvents(this.coding.splitEvents(events, this.time()));
+    });
   }
 
   private run(action: () => void): void {
@@ -1384,19 +1555,28 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     this.drawings.select(selection.includes(item.id) ? selection.filter((id) => id !== item.id) : [...selection, item.id]);
   }
 
-  /** Mover varias barras: los dibujos en un solo paso de deshacer. */
+  /** Recuadro de selección: reemplaza lo elegido o, con Mayús, se suma. */
+  protected chooseMany({ items, additive }: { items: readonly TimelineItem[]; additive: boolean }): void {
+    const ids = items.map((item) => item.id);
+    if (items[0]?.kind === 'event') return this.selectEventsOnly(additive ? [...new Set([...this.coding.selectedEventIds(), ...ids])] : ids);
+    this.coding.selectEvents([]);
+    this.drawings.select(additive ? [...new Set([...this.drawings.selection(), ...ids])] : ids);
+  }
+
+  /** Mover o recortar varias barras: los dibujos en un solo paso de deshacer. */
   protected editMany(edits: TimelineIntervalEdit[]): void {
     try {
       const target = this.drawings.target();
       const drawings = edits.filter((edit) => edit.item.kind === 'drawing');
       if (drawings.length) {
         if (!target) throw new Error('No hay una secuencia de dibujos abierta');
-        this.editor.updateIntervals(target, drawings.map(({ item, start, end }) => ({ id: item.id, ...this.clip(start, end) })), true);
+        this.editor.updateIntervals(target, drawings.map(({ item, start, end }) => ({ id: item.id, ...this.clip(start, end) })), true, drawings[0].step ?? null);
       }
       // Los eventos, juntos en un paso de deshacer (y con su código nuevo si se soltaron en otra fila).
       const events = edits.filter((edit) => edit.item.kind === 'event')
         .map(({ item, start, end, laneId }) => ({ id: item.id, ...this.clip(start, end), ...(laneId ? { codeId: laneId } : {}) }));
-      if (events.length) this.coding.moveEvents(events);
+      const moved = edits.some((edit) => edit.start !== edit.item.start && edit.end !== edit.item.end);
+      if (events.length) this.coding.moveEvents(events, moved || edits.some((edit) => !!edit.laneId), edits[0].step ?? null);
       this.error.set('');
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : String(error));
@@ -1410,18 +1590,18 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     return { startTime, endTime: Math.max(startTime + 1, Math.min(upper, Math.round(end))) };
   }
 
-  protected edit({ item, start, end, laneId }: TimelineIntervalEdit): void {
+  protected edit({ item, start, end, laneId, step }: TimelineIntervalEdit): void {
     try {
       const lower = this.range().start;
       const upper = this.range().end;
       const clippedStart = Math.max(lower, Math.min(upper - 1, Math.round(start)));
       const clippedEnd = Math.max(clippedStart + 1, Math.min(upper, Math.round(end)));
       if (item.kind === 'event' && laneId) this.coding.moveEvents([{ id: item.id, startTime: clippedStart, endTime: clippedEnd, codeId: laneId }]);
-      else if (item.kind === 'event') this.coding.setEventInterval(item.id, clippedStart, clippedEnd);
+      else if (item.kind === 'event') this.coding.setEventInterval(item.id, clippedStart, clippedEnd, step ?? null);
       else {
         const target = this.drawings.target();
         if (!target) throw new Error('No hay una secuencia de dibujos abierta');
-        this.editor.updateIntervals(target, [{ id: item.id, startTime: clippedStart, endTime: clippedEnd }], true);
+        this.editor.updateIntervals(target, [{ id: item.id, startTime: clippedStart, endTime: clippedEnd }], true, step ?? null);
       }
       this.error.set('');
     } catch (error) {

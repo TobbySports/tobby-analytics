@@ -4,6 +4,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { Z_INDEX } from '../../constants/z-index.constants';
 import { LanguageService, type Translation } from '../../services/language.service';
 import { NotificationsCenterService, type AppNotification, type NotificationButton } from '../../services/notifications-center.service';
+import { StudioState } from '../../services/studio-state';
 import { applyNotificationButtonFeedback } from '../../services/notifications-center.utils';
 import { NotificationType } from './notification-center.model';
 
@@ -16,7 +17,7 @@ const TypeLabels: Record<NotificationType, string> = {
 /**
  * Notificaciones de Tobby (como el centro de Metrica): las nuevas aparecen
  * apiladas abajo a la derecha hasta que vencen o se ven; el panel guarda el
- * historial y se abre desde la barra de estado. Cada una se puede quitar y
+ * historial y se abre con la campana de la cabecera. Cada una se puede quitar y
  * puede traer botones de acción.
  */
 @Component({
@@ -24,11 +25,11 @@ const TypeLabels: Record<NotificationType, string> = {
   imports: [NgTemplateOutlet],
   template: `
     @if (visible()) {
-      <section id="notifications-panel" class="panel" role="dialog" aria-label="Centro de notificaciones" [style.z-index]="zIndex">
+      <section id="notifications-panel" class="panel" [class.studio-shell]="studio.enabled()" role="dialog" aria-label="Centro de notificaciones" [style.z-index]="zIndex">
         <header>
           <h2>Notificaciones</h2>
           <button type="button" [disabled]="!all().length" (click)="service.clearNotifications()">Borrar todas</button>
-          <button type="button" aria-label="Cerrar el centro de notificaciones" (click)="service.toggleVisibility()">▾</button>
+          <button type="button" aria-label="Cerrar el centro de notificaciones" (click)="service.toggleVisibility()">✕</button>
         </header>
         <ul>
           @for (item of all(); track item.id) {
@@ -40,7 +41,7 @@ const TypeLabels: Record<NotificationType, string> = {
       </section>
     }
     @if (fresh().length) {
-      <section class="toasts" aria-live="polite" aria-label="Notificaciones nuevas" [style.z-index]="zIndex">
+      <section class="toasts" [class.studio-shell]="studio.enabled()" aria-live="polite" aria-label="Notificaciones nuevas" [style.z-index]="zIndex">
         @for (item of fresh(); track item.id) {
           <div class="toast" [attr.data-type]="item.type" [attr.role]="item.type === types.Error ? 'alert' : 'status'">
             <ng-container *ngTemplateOutlet="body; context: { $implicit: item }" />
@@ -50,7 +51,8 @@ const TypeLabels: Record<NotificationType, string> = {
     }
     <ng-template #body let-item>
       <div class="text">
-        <strong><span class="type">{{ typeLabel(item.type) }}:</span> {{ t(item.title, item) }}</strong>
+        <!-- «Información» no añade nada a la vista; los lectores de pantalla sí lo dicen. -->
+        <strong><span class="type" [class.unseen]="item.type === types.Info">{{ typeLabel(item.type) }}: </span>{{ t(item.title, item) }}</strong>
         @for (line of item.description ?? []; track $index) { <p>{{ t(line, item) }}</p> }
         @if (item.buttons?.length) {
           <div class="buttons">
@@ -65,7 +67,7 @@ const TypeLabels: Record<NotificationType, string> = {
   `,
   styles: `
     :host { display: contents; }
-    .panel { position: fixed; right: .75rem; bottom: 2rem; width: min(26rem, calc(100vw - 1.5rem)); max-height: 70vh; overflow: auto; background: #fff; color: #1d2933;
+    .panel { position: fixed; right: .75rem; top: 3.25rem; width: min(26rem, calc(100vw - 1.5rem)); max-height: 70vh; overflow: auto; background: #fff; color: #1d2933;
       border: 1px solid #acc7c0; border-radius: .4rem; box-shadow: 0 8px 24px #0003; }
     header { display: flex; align-items: center; gap: .3rem; padding: .4rem .6rem; border-bottom: 1px solid #dce4e3; position: sticky; top: 0; background: #fff; }
     h2 { flex: 1; margin: 0; font-size: 1rem; }
@@ -76,17 +78,34 @@ const TypeLabels: Record<NotificationType, string> = {
     .empty { border: none; background: none; opacity: .7; }
     .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .type { font-weight: 600; }
+    .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     p { margin: .2rem 0 0; font-size: .9em; }
     .buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; }
     .buttons button { margin: 0; padding: .25rem .55rem; }
     .close { margin: 0; padding: 0 .3rem; border: none; background: none; color: inherit; }
     /* Apiladas desde abajo, como en Metrica: la más nueva queda abajo. */
-    .toasts { position: fixed; right: .75rem; bottom: 2rem; width: min(24rem, calc(100vw - 1.5rem)); max-height: 60vh; overflow: auto; display: flex; flex-direction: column-reverse; gap: .3rem; }
+    .toasts { position: fixed; right: .75rem; bottom: .75rem; width: min(24rem, calc(100vw - 1.5rem)); max-height: 60vh; overflow: auto; display: flex; flex-direction: column-reverse; gap: .3rem; }
     .toast { box-shadow: 0 6px 18px #0003; }
+    /* En el estudio, con sus colores. */
+    .studio-shell {
+      font: 400 var(--label)/1.45 var(--font-ui); color: var(--ink);
+      &.panel { background: #1b1f26; border-color: #4a515d; border-radius: var(--radius-panel); box-shadow: 0 18px 48px #000a; }
+      & header { background: #1b1f26; border-color: var(--edge); }
+      & h2 { font-size: var(--body); font-weight: 600; }
+      & :is(li, .toast):where(:not(.empty)) { background: var(--raised); border-left-color: var(--mint); border-radius: var(--radius); }
+      & .toast { box-shadow: 0 10px 28px #0008; }
+      & :is(li, .toast)[data-type=warning] { background: #352b19; border-left-color: #e5a63a; }
+      & :is(li, .toast)[data-type=error] { background: #3c2424; border-left-color: var(--danger); }
+      & button { min-height: var(--compact); padding: 0 var(--space-3); border: 1px solid var(--edge); border-radius: var(--radius); background: transparent; color: var(--ink); font: 500 var(--label)/1.2 var(--font-ui); cursor: pointer; }
+      & button:enabled:hover { background: var(--hover); }
+      & button:disabled { opacity: .45; cursor: default; }
+      & .close { min-height: 0; padding: 2px 6px; border: 0; }
+    }
   `,
 })
 export class NotificationsCenterComponent {
   protected readonly service = inject(NotificationsCenterService);
+  protected readonly studio = inject(StudioState);
   private readonly _language = inject(LanguageService);
   protected readonly types = NotificationType;
   protected readonly zIndex = Z_INDEX.overlayBase + Z_INDEX.notificationsOffset;

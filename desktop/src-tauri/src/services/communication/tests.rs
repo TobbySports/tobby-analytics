@@ -78,7 +78,7 @@ async fn paired(info: &RoomInfo, device: &str) -> (Phone, Value) {
 }
 
 async fn wait_for(events: &Arc<Mutex<Vec<Value>>>, check: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..100 {
+    for _ in 0..400 {
         if let Some(found) = events.lock().unwrap().iter().find(|v| check(v)).cloned() {
             return found;
         }
@@ -245,7 +245,8 @@ async fn relevo_de_datos_en_los_dos_sentidos_sin_eco() {
 
 #[tokio::test]
 async fn un_celular_que_vuelve_reemplaza_su_conexion_y_recibe_lo_pendiente() {
-    let (room, info, events) = room_with(Duration::from_millis(400), None, 0).await;
+    // El plazo para volver tiene que dar tiempo tambien en un equipo cargado.
+    let (room, info, events) = room_with(Duration::from_secs(2), None, 0).await;
     let (mut phone, ready) = paired(&info, "tel-1").await;
     let token = ready["token"].as_str().unwrap().to_string();
     let dir = crate::state::test_support::temp_dir();

@@ -10,6 +10,8 @@ export enum ActionPopupType {
   StopCapture = 'stop-capture',
   RepairWorkspace = 'repair-workspace',
   RestoreWorkspaceBackup = 'restore-workspace-backup',
+  CloseWithoutSaving = 'close-without-saving',
+  CloseWhileWorking = 'close-while-working',
   ResetTracking = 'reset-tracking',
   ConfirmLongTask = 'confirm-long-task',
   ConfirmTrim = 'confirm-trim',
@@ -31,6 +33,7 @@ export enum ComponentPopupType {
   Rename = 'rename',
   SaveClipSettings = 'save-clip-settings',
   SharingSettings = 'sharing-settings',
+  PitchSize = 'pitch-size',
 }
 // Whether Escape / the close button dismisses each component popup. Unlike Action/Custom popups,
 // component popups have no content definition to carry this, so closability lives here per type.
@@ -40,4 +43,5 @@ export const ComponentPopupIsClosable = {
   [ComponentPopupType.Rename]: true,
   [ComponentPopupType.SaveClipSettings]: true,
   [ComponentPopupType.SharingSettings]: true,
+  [ComponentPopupType.PitchSize]: true,
 };

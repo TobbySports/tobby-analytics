@@ -8,15 +8,40 @@ import { MediaDataPlayerService } from '../media-data-player.service';
 import { PlaybackKind, type WorkspaceTimeline } from '../organizer/organizer-bridges';
 import { Playback } from '../playback/playback.class';
 import { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.class';
-import type { ChromaKeyColor } from '../rendering/effects/chroma-key.renderer';
+import { MaxChromaKeyColors, type ChromaKeyColor } from '../rendering/effects/chroma-key.renderer';
 import { PlaybackCanvasController, type PlaybackCanvasOptions } from '../rendering/playback-canvas.controller';
 import type { ClipDescriptionSettings } from '../local-storage/settings-local-storages';
 import { getAbsolutePath } from '../../utils/workspace.utils';
 import { timelineRange } from './export-video.utils';
+import { annotationsInRange, plainFrameRuns } from './plain-frames';
+import { PendingTexts } from '../rendering/text/text-mesh';
+import { BaseObjectRenderer } from '../rendering/base-object.renderer';
 import type { FieldCalibrationPlayer } from '../rendering/binary-data/field-calibration-player';
 import { YuvFrameConverter } from './yuv-frame-converter';
+import type { ExportStages } from './export-stages';
+import { YuvVideoTexture } from './yuv-video-texture';
+import { FrameBufferPool } from './frame-buffer-pool';
+import { LayerQueue, LayerReader, type LayerFrame } from './layer-reader';
+import type { LayersRequest } from './frame-socket-sender';
+import { VideoComponentType } from '../../models/rendering/video-component-type.model';
+
+export interface GpuProfile {
+  direct: boolean;
+  buffers: number;
+  frames: number;
+  submitMs: number;
+  waitMs: number;
+  copyMs: number;
+  sourceWaitMs?: number;
+  sourceDepth?: number;
+}
 
 export interface FrameRenderOptions {
+  /** Entrega el lienzo al codificador antes de reutilizarlo, sin leer píxeles en JS. */
+  encodeCanvas?(canvas: HTMLCanvasElement, index: number): Promise<void>;
+  acquireShared?(bytes: number): Uint8Array<ArrayBuffer>;
+  gpuProfile?: GpuProfile;
+  tripleReadback?: boolean;
   workspaceTimeline: WorkspaceTimeline;
   annotations: readonly AnnotationDocument[];
   /** Posiciones de los jugadores (dibujos con «Tracking de Jugadores»); sin esto quedan quietos. */
@@ -31,8 +56,21 @@ export interface FrameRenderOptions {
   clipDescription?: ClipDescriptionSettings | null;
   /** Recibe cada cuadro en `frameFormat` (RGBA de abajo hacia arriba o I420); vacío = igual al anterior. */
   sendFrame(frame: Uint8Array<ArrayBuffer>): Promise<void>;
+  /**
+   * Pasa cuadros del video directo a FFmpeg (tramos sin ningún dibujo). Sin esto se dibujan todos.
+   */
+  copyVideo?(path: string, seconds: number, frames: number, onCopied: (frames: number) => void): Promise<void>;
+  /**
+   * Modo por capas: `sendFrame` lleva solo los dibujos (`LayerReader`) y Rust los pone sobre el
+   * video, que no pasa por el navegador. Se llama con el video y su recorte antes del primer
+   * cuadro, o con `null` si esta secuencia va con cuadros enteros (`onFullFrames` dice por qué).
+   */
+  setLayers?(request: LayersRequest | null): Promise<void>;
+  onFullFrames?(reason: string): void;
   isCanceled(): boolean;
   onFrame?(index: number, total: number): void;
+  /** Se va sumando cuánto toma cada etapa (ms). */
+  stages?: ExportStages;
   /** Pausas de la secuencia: ahí se repite el cuadro del video. */
   pauses?: readonly SequencePause[];
   /** Unidades de velocidad y distancia de los ajustes (para los textos con `default-`). */
@@ -50,6 +88,8 @@ export interface FrameRenderOptions {
    * ocupaba más el hilo principal que los cuadros RGBA ya achicados de Rust.
    */
   openWebCodecsSource?(url: string): Promise<{ frameAt(seconds: number): Promise<VideoFrame>; close(): void } | null>;
+  /** Solo para ensayos. Dos peticiones redujeron la espera de lectura sin mejorar el tiempo total. */
+  doublePrefetch?: boolean;
   /** Usa un Pixel Buffer Object y una valla para no bloquear la interfaz mientras la GPU termina. */
   asynchronousGpuReadback?: boolean;
   /**
@@ -90,6 +130,70 @@ function once(element: HTMLElement, event: string, ms: number): Promise<void> {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Lo que tardan como mucho los textos e imágenes en estar listos antes del primer cuadro. */
+const FirstFrameTimeoutMs = 5000;
+
+/** Espera hasta que `ready` se cumpla; `false` si se rinde pasado `ms`. */
+async function waitUntil(ready: () => boolean, ms: number): Promise<boolean> {
+  const deadline = performance.now() + ms;
+  while (!ready()) {
+    if (performance.now() >= deadline) return false;
+    await wait(1);
+  }
+  return true;
+}
+
+/** Espera a que los textos que cambiaron estén armados. */
+export class TextWaiter {
+  /** Textos que nunca terminaron (fuente rota, otro lienzo): no se vuelven a esperar en cada cuadro. */
+  private _stuck = 0;
+
+  get pending(): boolean {
+    this._stuck = Math.min(this._stuck, PendingTexts.count);
+    return PendingTexts.count > this._stuck;
+  }
+
+  async ready(ms: number): Promise<void> {
+    if (!(await waitUntil(() => !this.pending, ms))) this._stuck = PendingTexts.count;
+  }
+}
+
+/**
+ * El video, sin girar y con la forma de la salida: lo que FFmpeg entrega al escalarlo es lo
+ * mismo que se dibujaría. Si no (bandas negras, video girado), esos cuadros se dibujan.
+ */
+export function fillsOutput(video: { width: number; height: number; rotation?: number }, width: number, height: number): boolean {
+  if (!(video.width > 0 && video.height > 0) || (video.rotation ?? 0) % 360 !== 0) return false;
+  const scale = Math.min(width / video.width, height / video.height);
+  return Math.abs(video.width * scale - width) < 1 && Math.abs(video.height * scale - height) < 1;
+}
+
+/** Dibujos que muestran un trozo del video: necesitan la imagen en el lienzo. */
+const VideoReaders: readonly VideoComponentType[] = [VideoComponentType.Magnifier, VideoComponentType.Dragger];
+
+/** El video de la secuencia y su recorte del césped (los mismos límites que `ChromaKeyRenderer`). */
+export function layersRequest({ workspace, timeline }: WorkspaceTimeline): LayersRequest {
+  const media = timeline.medias[0];
+  const chroma = media.chromaKey;
+  return {
+    path: getAbsolutePath(workspace, media.video),
+    grass: ((chroma?.colors?.values ?? []) as ChromaKeyColor[]).slice(0, MaxChromaKeyColors).map((c) => [c.r, c.g, c.b, Math.max(0, c.threshold || 0), Math.max(0.000001, c.smoothing || 0)]),
+    blur: chroma?.blurRadius?.value ?? 1,
+    resolution: chroma?.resolutionFactor?.value ?? 0.33,
+  };
+}
+
+/** Por qué una secuencia no puede ir por capas; `null` si puede. */
+export function layersBlockedBy(options: Pick<FrameRenderOptions, 'workspaceTimeline' | 'width' | 'height' | 'frameFormat'>, annotations: readonly AnnotationDocument[]): string | null {
+  const { medias } = options.workspaceTimeline.timeline;
+  const video = medias[0]?.type === MediaType.Video && medias[0].video.filePath ? medias[0].video : null;
+  if (medias.length !== 1 || !video) return 'la secuencia no tiene un único video';
+  if (options.frameFormat !== 'yuv420p') return 'el formato de los cuadros no es YUV 4:2:0';
+  if (!fillsOutput(video, options.width, options.height)) return 'el video lleva bandas o está girado';
+  if (annotations.some((item) => VideoReaders.includes(item.innerType))) return 'hay una lupa o un arrastrador, que necesitan la imagen del video';
+  return null;
+}
+
 /** Una lectura pedida a la GPU que todavía no se copió a la memoria de JS. */
 interface PendingRead {
   buffer: WebGLBuffer | null;
@@ -97,12 +201,24 @@ interface PendingRead {
 }
 
 /**
- * Lee el cuadro dibujado sin bloquear la interfaz. En modo asíncrono alterna dos Pixel Buffer
+ * Lee el cuadro dibujado sin bloquear la interfaz. En modo asíncrono alterna varios Pixel Buffer
  * Objects: `begin` pide la copia del cuadro N y vuelve enseguida, así se dibuja el N+1
  * mientras la GPU termina, y `finish` copia el N cuando su valla ya está lista (casi
  * siempre sin esperar). En `yuv420p` la GPU convierte el cuadro antes de copiarlo.
  */
 class PixelReader {
+  // Las lecturas se entregan en serie. Reutilizar los puertos mientras
+  // esperamos las vallas evita crear un canal por cada sondeo de la GPU.
+  private channel?: MessageChannel;
+
+  private turn(): Promise<void> {
+    const { port1, port2 } = this.channel ??= new MessageChannel();
+    return new Promise<void>(resolve => {
+      port1.onmessage = () => resolve();
+      port2.postMessage(0);
+    });
+  }
+
   private readonly buffers: WebGLBuffer[] = [];
   private next = 0;
   private readonly converter: YuvFrameConverter | null;
@@ -113,29 +229,36 @@ class PixelReader {
   readonly frameBytes: number;
 
   /** `onStateChanged`: tras tocar WebGL directo (three.js debe volver a leer su estado). */
-  constructor(private readonly gl: WebGL2RenderingContext, width: number, height: number, asynchronous = true, format: ExportFrameFormat = 'rgba', private readonly onStateChanged: () => void = () => undefined) {
+  constructor(private readonly gl: WebGL2RenderingContext, width: number, height: number, asynchronous = true, format: ExportFrameFormat = 'rgba', private readonly onStateChanged: () => void = () => undefined, triple = false, private readonly profile?: GpuProfile) {
     this.converter = format === 'yuv420p' ? new YuvFrameConverter(gl, width, height) : null;
     this.readWidth = this.converter?.target.width ?? width;
     this.readHeight = this.converter?.target.height ?? height;
     this.frameBytes = this.converter?.frameBytes ?? width * height * 4;
     if (!asynchronous) return;
-    for (let i = 0; i < 2; i++) {
+    const count = triple && this.frameBytes <= 1920 * 1080 * 1.5 ? 3 : 2;
+    for (let i = 0; i < count; i++) {
       const buffer = gl.createBuffer();
       if (!buffer) break;
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
       gl.bufferData(gl.PIXEL_PACK_BUFFER, this.readWidth * this.readHeight * 4, gl.STREAM_READ);
+      if (i === 2 && gl.getBufferParameter(gl.PIXEL_PACK_BUFFER, gl.BUFFER_SIZE) < this.frameBytes) {
+        gl.deleteBuffer(buffer);
+        break;
+      }
       this.buffers.push(buffer);
     }
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     if (this.buffers.length < 2) this.releaseBuffers();
   }
 
-  get asynchronous(): boolean { return this.buffers.length === 2; }
+  get depth(): number { return this.buffers.length; }
+  get asynchronous(): boolean { return this.depth >= 2; }
 
   /** Pide a la GPU la copia del cuadro dibujado; sin PBO no hace nada (lo lee `finish`). */
   begin(): PendingRead {
     const gl = this.gl;
     if (!this.asynchronous) return { buffer: null, fence: null };
+    const start = this.profile ? performance.now() : 0;
     const buffer = this.buffers[this.next];
     this.next = (this.next + 1) % this.buffers.length;
     this.converter?.convert();
@@ -146,6 +269,7 @@ class PixelReader {
     const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (!fence) throw new Error('No se pudo esperar la lectura de la GPU');
     gl.flush();
+    if (this.profile) this.profile.submitMs += performance.now() - start;
     return { buffer, fence };
   }
 
@@ -166,15 +290,22 @@ class PixelReader {
       return;
     }
     try {
-      const deadline = performance.now() + 10_000;
+      const start = performance.now();
+      const deadline = start + 10_000;
       while (true) {
         const result = gl.clientWaitSync(read.fence, 0, 0);
         if (result === gl.ALREADY_SIGNALED || result === gl.CONDITION_SATISFIED) break;
         if (result === gl.WAIT_FAILED || performance.now() > deadline) throw new Error('La GPU no respondió al exportar');
-        await wait(1);
+        await this.turn();
       }
+      const ready = this.profile ? performance.now() : 0;
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read.buffer);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels, 0, this.frameBytes);
+      if (this.profile) {
+        this.profile.waitMs += ready - start;
+        this.profile.copyMs += performance.now() - ready;
+        this.profile.frames++;
+      }
     } finally {
       this.discard(read);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
@@ -188,6 +319,8 @@ class PixelReader {
   }
 
   destroy(): void {
+    this.channel?.port1.close();
+    this.channel?.port2.close();
     this.releaseBuffers();
     this.converter?.destroy();
   }
@@ -220,6 +353,11 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
   const timeline = workspaceTimeline.timeline;
   const { start, end } = timelineRange(timeline);
   const total = frameCount(end - start, fps);
+  const inRange = options.pauses?.length ? options.annotations : annotationsInRange(options.annotations, start, end, fps);
+  // Una lupa en otro momento de la secuencia no obliga a nada.
+  const blocked = options.setLayers ? layersBlockedBy(options, annotationsInRange(options.annotations, start, end, fps)) : 'no se pidió';
+  const layered = blocked === null;
+  if (options.setLayers && blocked !== null) options.onFullFrames?.(blocked);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -232,21 +370,26 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
   const controller = new PlaybackCanvasController(playback, bridge, medias, {
     canvasType: RenderingCanvasType.Annotation,
     allowEdition: false,
+    continuousPlayback: true,
     // Como el video exportado: en las pausas, calibración y tracking quedan en el cuadro congelado.
     pauses: () => options.pauses ?? [],
     resolveFileUrl: options.resolveFileUrl,
     getUnits: options.getUnits,
     gpuRendererFactory: (c) => {
-      gl = c.getContext('webgl2', { preserveDrawingBuffer: true, antialias: true, alpha: false }) as WebGL2RenderingContext | null;
+      gl = c.getContext('webgl2', { preserveDrawingBuffer: true, antialias: true, alpha: layered }) as WebGL2RenderingContext | null;
       renderer = gl ? new THREE.WebGLRenderer({ canvas: c, context: gl, antialias: true }) : null;
       return renderer;
     },
   });
   const video = document.createElement('video');
   let reader: PixelReader | null = null;
+  let yuv: YuvVideoTexture | null = null;
+  let layers: LayerReader | null = null;
+  /** Ocupa el lugar del video cuando la imagen la pone Rust. */
+  let blank: THREE.DataTexture | null = null;
   let frames: import('./frame-source-client').FrameSourceClient | null = null;
   let decoded: { frameAt(seconds: number): Promise<VideoFrame>; close(): void } | null = null;
-  let prefetched: { target: number; frame: Promise<Uint8Array<ArrayBuffer>> } | null = null;
+  const prefetched: { target: number; frame: Promise<Uint8Array<ArrayBuffer>> }[] = [];
   /** Segundo del video que ya está en la textura (para no repetirlo en las pausas). */
   let shownTarget: number | null = null;
   try {
@@ -267,12 +410,13 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
       await once(video, 'loadeddata', 15000);
       if (video.readyState < 2) throw new Error(`No se pudo leer el video de '${timeline.name}'`);
       controller.setMediaElement(media.id, video);
-      decoded = await (options.openWebCodecsSource?.(url) ?? Promise.resolve(null)).catch((error: unknown) => {
+      decoded = layered ? null : await (options.openWebCodecsSource?.(url) ?? Promise.resolve(null)).catch((error: unknown) => {
+        if (options.encodeCanvas) throw error;
         console.warn('Sin WebCodecs para exportar; se usa la fuente de Rust', error);
         return null;
       });
     }
-    if (media && !decoded) {
+    if (media && !decoded && !layered) {
       frames = (await options.openFrameSource?.(getAbsolutePath(workspaceTimeline.workspace, media.video), fps).catch((error) => {
         console.warn('Sin fuente de cuadros de Rust; se usa el video del navegador', error);
         return null;
@@ -280,47 +424,134 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
     }
     controller.setPlayerPositionSource(options.playerPositions ?? null);
     controller.setFieldCalibrationPlayer(options.fieldCalibration ?? null, false);
-    controller.setAnnotations(options.annotations);
+    controller.setAnnotations(inRange);
     controller.setChromaKeyColors(((media?.chromaKey?.colors.values ?? []) as ChromaKeyColor[]).slice());
     if (options.clipDescription) {
       controller.setClipDescription(options.clipDescription, { title: timeline.name, notes: timeline.notes, tags: timeline.tags.join(', ') });
     }
     const context = gl as WebGL2RenderingContext;
     const three = renderer as THREE.WebGLRenderer | null;
-    reader = new PixelReader(context, width, height, options.asynchronousGpuReadback !== false, options.frameFormat ?? 'rgba', () => three?.resetState());
-    const pixels = new Uint8Array(reader.frameBytes);
+    reader = layered ? null : new PixelReader(context, width, height, !options.encodeCanvas && options.asynchronousGpuReadback !== false, options.encodeCanvas ? 'rgba' : options.frameFormat ?? 'rgba', () => three?.resetState(), options.tripleReadback, options.gpuProfile);
+    if (options.gpuProfile && reader) options.gpuProfile.buffers = reader.depth;
+    // Reutiliza un anillo pequeño en vez de crear un ArrayBuffer por cuadro.
+    // `deliver` espera a que termine el transporte antes de reutilizar el slot.
+    const pixelPool = !reader || options.acquireShared || options.encodeCanvas ? null : new FrameBufferPool(reader.frameBytes, 3);
     const pixelReader = reader;
-    // Con dos PBO, el cuadro N se copia y se envía después de pedir el N+1 a la GPU.
-    let pending: { read: PendingRead; index: number } | null = null;
+    // Entregar en orden antes de que begin pueda reutilizar el PBO más antiguo.
+    const pending: { read: PendingRead; index: number }[] = [];
+    const stages = options.stages;
+    let mark = performance.now();
+    /** Suma a esa etapa lo que pasó desde la marca anterior. */
+    const lap = (stage: Exclude<keyof ExportStages, 'frames'> | null) => {
+      const now = performance.now();
+      if (stages && stage) stages[stage] += now - mark;
+      mark = now;
+    };
     const deliver = async (done: { read: PendingRead; index: number }) => {
-      await pixelReader.finish(done.read, pixels);
+      const pixels = options.acquireShared ? options.acquireShared(pixelReader!.frameBytes) : pixelPool!.acquire();
+      await pixelReader!.finish(done.read, pixels);
+      lap('read');
       await options.sendFrame(pixels);
+      lap('send');
+      if (stages) stages.frames++;
       options.onFrame?.(done.index + 1, total);
     };
+    // Por capas: cuadros con su mapa pedido y cuadros con sus píxeles pedidos, en orden.
+    const located: LayerFrame[] = [];
+    const locating: LayerFrame[] = [];
+    // En 4K cada capa ocupa 33 MB de la GPU: se lleva un cuadro a la vez.
+    const layerDepth = width * height > 1920 * 1088 ? 0 : LayerQueue;
+    const advanceLayers = async (keep: number) => {
+      while (locating.length > keep) {
+        const frame = locating[0];
+        await layers!.locate(frame);
+        located.push(locating.shift()!);
+      }
+      while (located.length > keep) {
+        const frame = located[0];
+        const message = await layers!.message(frame);
+        located.shift();
+        lap('read');
+        await options.sendFrame(message);
+        lap('send');
+        if (stages) stages.frames++;
+        options.onFrame?.(frame.index + 1, total);
+      }
+    };
+    if (options.setLayers) {
+      await options.setLayers(layered ? layersRequest(workspaceTimeline) : null);
+    }
+    if (layered) {
+      layers = new LayerReader(context, width, height, () => three?.resetState());
+      blank = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+      blank.needsUpdate = true;
+      controller.setVideoVisible(false);
+      controller.engine.setLayered(true);
+    }
+    // Tramos sin dibujos: FFmpeg pasa el video directo, sin que cada cuadro cruce la GPU.
+    const copyVideo = options.encodeCanvas ? undefined : options.copyVideo;
+    const canCopy = !!copyVideo && !!media && timeline.medias.length === 1 && !options.clipDescription && options.frameFormat === 'yuv420p' && fillsOutput(media.video, width, height);
+    const plain = canCopy ? plainFrameRuns(options.annotations, start, total, fps, options.pauses ?? []) : [];
+    let isReady = false;
+    let jumped = false;
+    const texts = new TextWaiter();
+    /** Una imagen que no terminó de cargar no se vuelve a esperar en cada cuadro. */
+    let waitImages = true;
+    const imagesReady = () => controller.engine.renderers.every((r) => !(r instanceof BaseObjectRenderer) || !r.isReady || r.areResourcesReady);
     try {
       for (let i = 0; i < total; i++) {
         if (options.isCanceled()) break;
+        if (plain[0]?.first === i) {
+          const run = plain.shift()!;
+          while (pending.length) await deliver(pending.shift()!);
+          await advanceLayers(0);
+          await Promise.allSettled(prefetched.splice(0).map(p => p.frame));
+          await copyVideo!(getAbsolutePath(workspaceTimeline.workspace, media!.video), (run.mediaTime + from) / 1000, run.count, (copied) => options.onFrame?.(run.first + copied, total));
+          lap('copy');
+          i += run.count - 1;
+          jumped = true;
+          continue;
+        }
         const time = start + (i * 1000) / fps;
         if (media) {
           const target = (mediaTimeAt(time, options.pauses ?? []) + from) / 1000;
           // En una pausa de la secuencia el cuadro del video es el mismo: no se vuelve
           // a pedir a Rust (8 MB por cuadro en 1080p) ni a subir a la GPU.
           const sameVideoFrame = target === shownTarget;
-          if (decoded && !sameVideoFrame) {
+          if (blank) {
+            if (!sameVideoFrame) controller.videoRenderers[0]?.setExternalTexture(blank, target);
+          } else if (decoded && !sameVideoFrame) {
             // WebCodecs decodifica de corrido por delante: el cuadro exacto ya suele estar listo.
             controller.videoRenderers[0]?.setExternalVideoFrame(await decoded.frameAt(target), target);
           } else if (frames && !sameVideoFrame) {
             // El siguiente se pide ya: Rust lo decodifica mientras este se dibuja y se codifica.
-            const frame = await (prefetched?.target === target ? prefetched.frame : frames.frameAt(target));
-            prefetched = null;
-            if (i + 1 < total) {
-              const next = (mediaTimeAt(start + ((i + 1) * 1000) / fps, options.pauses ?? []) + from) / 1000;
-              if (next !== target) {
-                prefetched = { target: next, frame: frames.frameAt(next) };
-                prefetched.frame.catch(() => undefined);
-              }
+            if (prefetched.length && prefetched[0].target !== target) {
+              await Promise.allSettled(prefetched.splice(0).map(p => p.frame));
             }
-            controller.videoRenderers[0]?.setExternalFrame(frame, frames.width, frames.height, target);
+            const beforeSource = options.gpuProfile ? performance.now() : 0;
+            const frame = await (prefetched.shift()?.frame ?? frames.frameAt(target));
+            if (options.gpuProfile) {
+              const profile = options.gpuProfile;
+              profile.sourceWaitMs = (profile.sourceWaitMs ?? 0) + (performance.now() - beforeSource);
+            }
+            lap('video');
+            // Un cuadro adicional hasta 1080p I420. No cruzar pausas ni tramos directos.
+            const ahead = options.doublePrefetch && frames.format === 'yuv420p' && frames.width * frames.height <= 1920 * 1080 ? 2 : 1;
+            if (options.gpuProfile) options.gpuProfile.sourceDepth = ahead;
+            for (let j = i + 1 + prefetched.length; j <= i + ahead && j < total && j < (plain[0]?.first ?? total); j++) {
+              const next = (mediaTimeAt(start + (j * 1000) / fps, options.pauses ?? []) + from) / 1000;
+              if (next === (prefetched.at(-1)?.target ?? target)) break;
+              const request = frames.frameAt(next);
+              request.catch(() => undefined);
+              prefetched.push({ target: next, frame: request });
+            }
+            if (frames.format === 'yuv420p' && three) {
+              yuv ??= new YuvVideoTexture(three, frames.width, frames.height);
+              yuv.update(frame);
+              controller.videoRenderers[0]?.setExternalTexture(yuv.texture, target);
+            } else {
+              controller.videoRenderers[0]?.setExternalFrame(frame, frames.width, frames.height, target);
+            }
           } else if (!frames && !sameVideoFrame) {
             if (Math.abs(video.currentTime - target) > 0.0005) {
               video.currentTime = target;
@@ -332,34 +563,69 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
           shownTarget = target;
         }
         playback.seekTime(time, false, false, true);
-        if (i === 0) {
-          // Textos e imágenes cargan aparte: se les da tiempo antes del primer cuadro.
-          await wait(600);
+        if (controller.surfacesPending) {
+          await controller.waitForSurfaces();
           playback.seekTime(time, false, false, true);
         }
+        if (!isReady) {
+          // Textos e imágenes cargan aparte: se les da tiempo antes del primer cuadro.
+          await wait(600);
+          // En un disco lento o con fuentes del sistema no alcanzaba y faltaban en los primeros cuadros.
+          waitImages = await waitUntil(imagesReady, FirstFrameTimeoutMs);
+          await texts.ready(FirstFrameTimeoutMs);
+          playback.seekTime(time, false, false, true);
+          isReady = true;
+          lap(null);
+        } else if (jumped || texts.pending || (waitImages && !imagesReady())) {
+          // Los textos que cambian con el tiempo (velocidad, distancia, reloj) y los destellos de las
+          // transiciones se cargan al aparecer: sin esperarlos, el cuadro salía con el valor anterior
+          // o sin el destello.
+          waitImages = waitImages && await waitUntil(imagesReady, FirstFrameTimeoutMs);
+          await texts.ready(600);
+          playback.seekTime(time, false, false, true);
+        }
+        jumped = false;
+        if (layers) {
+          const frame: LayerFrame = { index: i, seconds: shownTarget!, layers: [] };
+          locating.push(frame);
+          // Primero lo que va debajo de los jugadores y después lo que va encima.
+          for (const above of [false, true]) if (controller.engine.drawLayer(above)) frame.layers.push(layers.capture(above));
+          lap('draw');
+          await advanceLayers(layerDepth);
+          continue;
+        }
         controller.engine.render();
-        const read = { read: reader.begin(), index: i };
-        if (!reader.asynchronous) {
+        lap('draw');
+        if (options.encodeCanvas) {
+          await options.encodeCanvas(canvas, i);
+          lap('send');
+          if (stages) stages.frames++;
+          options.onFrame?.(i + 1, total);
+          continue;
+        }
+        const read = { read: reader!.begin(), index: i };
+        lap('read');
+        if (!reader!.asynchronous) {
           await deliver(read);
           continue;
         }
-        const previous = pending;
-        pending = read;
-        if (previous) await deliver(previous);
+        pending.push(read);
+        if (pending.length >= reader!.depth) await deliver(pending.shift()!);
       }
-      if (pending && !options.isCanceled()) {
-        const last = pending;
-        pending = null;
-        await deliver(last);
-      }
+      while (pending.length && !options.isCanceled()) await deliver(pending.shift()!);
+      if (!options.isCanceled()) await advanceLayers(0);
     } finally {
-      if (pending) reader.discard(pending.read);
+      for (const item of pending) reader?.discard(item.read);
+      for (const frame of [...located, ...locating]) layers?.release(frame);
     }
     return total;
   } finally {
     frames?.close();
     decoded?.close();
     reader?.destroy();
+    yuv?.dispose();
+    layers?.destroy();
+    blank?.dispose();
     controller.tearDown(true);
     bridge.tearDown();
     playback.tearDown();

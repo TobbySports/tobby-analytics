@@ -15,6 +15,17 @@ import { DuplicateCodingImportError } from './coding-import';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const ref = { workspaceId: 'ws', _id: 'timeline-1' };
 
+/** `invoke` con el almacenamiento local en memoria: por ahí pasa el registro de recuperación antes de escribir el proyecto. */
+function answer(other: (command: string) => unknown = () => undefined): void {
+  const local = new Map<string, unknown>();
+  vi.mocked(invoke).mockImplementation(async (command, args: any) => {
+    if (command === 'local_storage_get') return structuredClone(local.get(args.id) ?? null);
+    if (command === 'local_storage_put') return void local.set(args.id, structuredClone(args.data));
+    if (command === 'local_storage_remove') return void local.delete(args.id);
+    return other(command);
+  });
+}
+
 describe('Codificacion por timeline', () => {
   let db: WorkspaceDatabases;
   let service: CodingService;
@@ -146,7 +157,7 @@ describe('Codificacion por timeline', () => {
     const file = { name: 'Partido', codes: ['Tiro'], events: [
       { code: 'Tiro', startMs: 100, endMs: 500, notes: 'nota', labels: [{ group: 'Zona', text: 'D' }, { group: 'Pie', text: 'D' }] },
     ] };
-    vi.mocked(invoke).mockImplementation(async command => command === 'read_coding_file' ? file : undefined);
+    answer(command => command === 'read_coding_file' ? file : undefined);
     await service.importFile('partido.xml');
     expect(service.events()[0].tagIds).toHaveLength(2);
     expect(service.codes()[0].tagGroupIds).toHaveLength(2);
@@ -179,14 +190,15 @@ describe('Codificacion por timeline', () => {
 
   it('conserva un lote que SQLite rechazo para volver a guardar al hacer flush', async () => {
     await db.flush();
-    vi.mocked(invoke).mockRejectedValue(new Error('disco lleno'));
+    let full = true;
+    answer((command) => { if (full && command === 'workspace_db_apply') throw new Error('disco lleno'); });
     service.addCode('Pase');
     await expect(db.flush()).rejects.toThrow('disco lleno');
-    vi.mocked(invoke).mockResolvedValue(undefined);
+    full = false;
     await db.flush();
-    expect(invoke).toHaveBeenLastCalledWith('workspace_db_apply', expect.objectContaining({
-      changes: [expect.objectContaining({ document: expect.objectContaining({ name: 'Pase' }) })],
-    }));
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'workspace_db_apply').at(-1)?.[1]).toMatchObject({
+      changes: [{ document: { name: 'Pase' } }],
+    });
   });
 
   it('rechaza un lote invalido sin modificar el cache ni el indice', () => {
@@ -237,6 +249,19 @@ describe('Codificacion por timeline', () => {
     await db.flush();
   });
 
+  it('recortar varios eventos no corre su momento, y una tecla repetida se deshace de una vez', async () => {
+    service.addCode('Pase');
+    const [pase] = service.codes();
+    service.record(pase._id, 2000, 1000);
+    service.record(pase._id, 4000, 3000);
+    const before = service.events().map((e) => [e._id, e.startTime, e.endTime, e.eventTime] as const);
+    for (const less of [40, 80, 120]) service.moveEvents(before.map(([id, startTime, endTime]) => ({ id, startTime, endTime: endTime + less })), false, 'teclas|1');
+    expect(service.events().map((e) => [e.endTime, e.eventTime])).toEqual(before.map(([, , end, at]) => [end + 120, at]));
+    await TestBed.inject(UndoRedoService).undo();
+    expect(service.events().map((e) => [e.startTime, e.endTime])).toEqual(before.map(([, start, end]) => [start, end]));
+    await db.flush();
+  });
+
   it('el código fusionado queda debajo del último de origen y los números no se repiten', async () => {
     service.addCode('Pase');
     service.addCode('Tiro');
@@ -253,6 +278,19 @@ describe('Codificacion por timeline', () => {
     service.reassignCodeOrder();
     expect(service.codes().map((c) => c.originalOrder)).toEqual([0, 1, 2, 3, 4]);
     await db.flush();
+  });
+
+  it('dividir en la aguja parte los eventos elegidos que están ahí, en un paso de deshacer', async () => {
+    service.addCode('Pase');
+    const code = service.codes()[0]._id;
+    const record = (from: number, to: number) => { service.startRecording(code, from); service.finishRecording(to); return service.events().find((e) => e.startTime === from)!._id; };
+    const [cut, other] = [record(1000, 5000), record(6000, 8000)];
+    const [right] = service.splitEvents([cut, other], 2000);
+    const intervals = () => service.events().map((e) => [e.startTime, e.endTime]).sort((a, b) => a[0] - b[0]);
+    expect(intervals()).toEqual([[1000, 2000], [2000, 5000], [6000, 8000]]);
+    expect(service.events().find((e) => e._id === right)).toMatchObject({ codeId: code, startTime: 2000, endTime: 5000 });
+    await TestBed.inject(UndoRedoService).undo();
+    expect(intervals()).toEqual([[1000, 5000], [6000, 8000]]);
   });
 
   it('siguiente/anterior evento como Metrica: por inicio desde la aguja, y entre los elegidos dando la vuelta', async () => {

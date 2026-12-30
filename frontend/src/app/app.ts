@@ -1,3 +1,6 @@
+import { MessageComponent } from './shared/ui/message.component';
+import { IconComponent } from './shared/ui/icon.component';
+import { AnalysisPacingService } from './core/services/analysis-pacing.service';
 import { ClipRecorderService } from './core/services/recording/clip-recorder.service';
 import { Component, computed, effect, inject, Injector, OnDestroy, OnInit, signal, untracked } from '@angular/core';
 import { LiveCaptureService } from './core/services/capture/live-capture.service';
@@ -29,30 +32,37 @@ import { ElementSettingsComponent } from './features/playback/element-settings/e
 import { AnnotationListComponent } from './features/playback/annotation-list.component';
 import { CanvasOptionsComponent } from './features/playback/canvas-options.component';
 import { VisualizationPanelComponent } from './features/visualizations/visualization-panel.component';
+import { HeaderMenusComponent } from './features/layout/header-menus.component';
+import { HeaderNoticesComponent } from './features/layout/header-notices.component';
 import { FlexibleLayoutComponent, LayoutPanelDirective } from './features/layout/flexible-layout.component';
 import { ExportPanelComponent } from './features/export/export-panel.component';
-import { MenuBarService } from './core/services/menu-bar/menu-bar.service';
+import { MenuBarService, type MenuBarActions } from './core/services/menu-bar/menu-bar.service';
 import { NewFeaturesService } from './core/services/new-features/new-features.service';
 import { CapturePanelComponent } from './features/capture/capture-panel.component';
 import { CommunicationPanelComponent } from './features/communication/communication-panel.component';
-import { CodingEventsTableComponent } from './features/coding-events/coding-events-table.component';
+import { CodingEventsTableComponent, type MergeEventsOptions } from './features/coding-events/coding-events-table.component';
 import { TimelinePanelComponent } from './features/timeline/timeline-panel.component';
 import { OrganizerPanelComponent } from './features/organizer/organizer-panel.component';
 import { formatSequenceTime } from './core/utils/time.utils';
 import { BlockingPopupComponent, type BlockingProgressData } from './core/components/blocking-popup/blocking-popup.component';
 import type { BlockingPopupService } from './core/services/blocking-popup.service';
+import { ContextMenuSeparator, ContextMenuService } from './core/services/context-menu.service';
 import { ContextMenuComponent } from './core/components/context-menu/context-menu.component';
 import { NotificationsCenterComponent } from './core/components/notifications-center/notifications-center.component';
-import { StatusBarComponent } from './core/components/status-bar/status-bar.component';
+import { StatusNoteComponent } from './core/components/status-note/status-note.component';
+import { StatusBarService } from './core/services/status-bar.service';
 import { filter, map, takeWhile } from 'rxjs';
 import { VideoExtensions } from './core/constants/app.constants';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { DrawingSessionService } from './core/services/rendering/drawing-session.service';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { ExportJobOrigin } from './core/services/export/export-video.service';
 import { FlexibleLayoutService } from './core/services/flexible-layout.service';
 import { NotificationsCenterService, classifyDiskError } from './core/services/notifications-center.service';
 import { NotificationType } from './core/components/notifications-center/notification-center.model';
+import { errorText } from './core/utils/describe-error';
 import { displayNotificationFromError } from './core/services/notifications-center.utils';
+import { closeSafely } from './core/utils/safe-close.utils';
 import { openProjectInTabs, projectTabAfterClose, type ProjectTab } from './project-tabs.utils';
 import { ShowcaseService } from './core/services/showcase.service';
 import { StartupComponent } from './features/startup/startup.component';
@@ -61,7 +71,7 @@ import type { WorkspaceInfo } from './core/utils/workspace.utils';
 import type { Subscription } from 'rxjs';
 import { CodingStreamService } from './core/services/communication/coding-stream.service';
 
-@Component({ imports: [FormsModule, PlaybackPanelComponent, CodingPadComponent, FlexibleLayoutComponent, LayoutPanelDirective, AnnotationListComponent, ElementSettingsComponent, VisualizationPanelComponent, CanvasOptionsComponent, ExportPanelComponent, CapturePanelComponent, CommunicationPanelComponent, BlockingPopupComponent, ContextMenuComponent, NotificationsCenterComponent, StatusBarComponent, CodingEventsTableComponent, TimelinePanelComponent, OrganizerPanelComponent, ExplorerComponent, StartupComponent, ExportContainerDialogComponent], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
+@Component({ imports: [MessageComponent, IconComponent, HeaderMenusComponent, FormsModule, PlaybackPanelComponent, CodingPadComponent, FlexibleLayoutComponent, LayoutPanelDirective, AnnotationListComponent, ElementSettingsComponent, VisualizationPanelComponent, CanvasOptionsComponent, ExportPanelComponent, CapturePanelComponent, CommunicationPanelComponent, BlockingPopupComponent, ContextMenuComponent, NotificationsCenterComponent, StatusNoteComponent, HeaderNoticesComponent, CodingEventsTableComponent, TimelinePanelComponent, OrganizerPanelComponent, ExplorerComponent, StartupComponent, ExportContainerDialogComponent], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
 export class App implements OnInit, OnDestroy {
   protected readonly formatTime = (ms: number) => formatSequenceTime(ms, 2);
   protected readonly coding = inject(CodingService);
@@ -75,8 +85,9 @@ export class App implements OnInit, OnDestroy {
   private readonly playbacks = inject(MetaPlaybackService);
   private readonly shortcuts = inject(ShortcutService);
   private readonly menuBar = inject(MenuBarService);
-  private readonly showcase = inject(ShowcaseService);
-  private readonly layout = inject(FlexibleLayoutService);
+  private readonly contextMenu = inject(ContextMenuService);
+  protected readonly showcase = inject(ShowcaseService);
+  protected readonly layout = inject(FlexibleLayoutService);
   private readonly notifications = inject(NotificationsCenterService);
   protected readonly explorer = inject(ExplorerService);
   protected readonly live = inject(LiveCaptureService);
@@ -96,6 +107,28 @@ export class App implements OnInit, OnDestroy {
     else if (prepared && prepared !== untracked(() => this.coding.timeline()?._id)) untracked(() => void this.select(prepared));
   });
   protected readonly news = inject(NewFeaturesService);
+  private readonly nativeMenu = effect(() => this.menuBar.setVisible(!this.layout.studio.enabled()));
+  protected readonly integrated = signal(false);
+  private readonly windowFrame = effect(() => {
+    if (!isTauri() || !/Windows/i.test(navigator.userAgent)) return;
+    const win = getCurrentWindow();
+    if (win.label !== 'main') return;
+    const studio = this.layout.studio.enabled();
+    void win.setDecorations(!studio).then(() => this.integrated.set(studio))
+      .catch(error => console.warn('Se conserva el marco actual de Windows', error));
+  });
+
+  protected windowAction(action: 'minimize' | 'toggleMaximize' | 'close'): void {
+    void getCurrentWindow()[action]();
+  }
+
+  protected dragHeader(event: MouseEvent): void {
+    if (!this.integrated() || event.button !== 0 || !(event.target instanceof Element)) return;
+    if (!event.target.matches('header, header > nav, header > h1')) return;
+    event.preventDefault();
+    if (event.detail === 2) this.windowAction('toggleMaximize');
+    else void getCurrentWindow().startDragging();
+  }
   /** Reproductor de codificacion: el tiempo de los eventos sale de aca. */
   protected readonly playback = this.playbacks.getOrCreateFocusedPlaybackByType(PlaybackKind.Coding);
   /**
@@ -112,36 +145,76 @@ export class App implements OnInit, OnDestroy {
   protected readonly activeTabKey = signal<string | null>(null);
   protected readonly busy = signal(false);
   protected readonly status = signal('');
+  /** Con una secuencia abierta, el estudio ocupa toda la ventana. */
+  protected readonly working = computed(() => this.layout.studio.enabled() && !!this.workspace() && !!this.coding.timeline());
+  private readonly followDrawing = effect(() => {
+    const studio = this.layout.studio;
+    if (!this.working() || !studio.inspector()) return;
+    const selected = this.injector.get(DrawingSessionService).selection().length > 0;
+    // Abrir el catálogo a propósito con una selección debe seguir siendo posible.
+    const panel = selected ? untracked(studio.active) : studio.active();
+    if (!selected && panel === 'inspector') untracked(() => studio.reveal('presets'));
+    if (selected && panel === 'presets') untracked(() => studio.reveal('inspector'));
+  });
+  private readonly notes = inject(StatusBarService);
+  private readonly pacing = inject(AnalysisPacingService);
+  /** Trabajando, lo que pasó sale como aviso; en las pantallas de inicio queda escrito en la página. */
+  private readonly statusNote = effect(() => {
+    const text = this.status();
+    if (text && this.working()) this.notes.setMessage('app', text);
+  });
   protected readonly startupReady = signal(false);
   protected readonly recentWorkspaces = signal<readonly WorkspaceInfo[]>([]);
   protected readonly repairCandidate = signal<string | null>(null);
   protected readonly repairBackup = signal<{ path: string; suffix: string } | null>(null);
   protected readonly pendingImportPath = signal<string | null>(null);
-  protected name = '';
-  protected selectedCode = '';
-  protected linkCode = '';
-  protected linkTag = '';
-  protected includeTag = true;
-  protected mergeOrdered = true;
-  protected mergeStrict = true;
-  protected mergeMaxGapSeconds: number | null = null;
-  protected mergeInterrupt = false;
-  protected readonly selectedEvent = computed(() => {
-    const ids = this.coding.selectedEventIds();
-    if (ids.length !== 1) return null;
-    return this.coding.events().find(e => e._id === ids[0]) ?? null;
-  });
   private initialized = false;
   private initialization: Promise<void> | null = null;
   private recentWorkspacesSubscription: Subscription | null = null;
   private readonly activeTimelineByWorkspace = new Map<string, string>();
-  private readonly databaseErrors = this.databases.errors$.subscribe((error) => displayNotificationFromError(this.notifications, error));
+  private readonly databaseErrors = this.databases.errors$.subscribe((error) => displayNotificationFromError(this.notifications, error, true));
   private unlistenFileDrop: (() => void) | null = null;
   private unlistenCloseRequest: (() => void) | null = null;
+  private closingWindow = false;
+
+  /** Lo que hacen los menús, tanto el de la ventana como los de la cabecera. */
+  protected readonly menuActions: MenuBarActions = {
+    newWorkspace: () => void this.run(() => this.open(true)),
+    newWorkspaceInNewTab: () => void this.run(() => this.open(true, null, true)),
+    openWorkspace: () => void this.run(() => this.open(false)),
+    openWorkspaceInNewTab: () => void this.run(() => this.open(false, null, true)),
+    closeWorkspace: () => void this.run(() => this.closeActiveProject()),
+    closeTab: () => void this.run(() => this.closeActiveTab()),
+    // Como la referencia: sin proyecto, se avisa que hace falta uno.
+    addVideo: () => { if (this.workspace()) void this.run(() => this.newTimeline(true)); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
+    addCodingSequence: () => { if (this.workspace()) void this.run(() => this.newTimeline(false)); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
+    importCodingEvents: () => { if (this.workspace()) void this.run(() => this.importEvents()); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
+    backupPreferences: () => void this.run(() => this.backupPreferences()),
+    restorePreferences: () => void this.run(() => this.restorePreferences()),
+    undo: () => { if (this.workspace()) void this.run(() => this.history.undo()); },
+    redo: () => { if (this.workspace()) void this.run(() => this.history.redo()); },
+    edit: (command) => this.dispatchEditCommand(command),
+    showNews: () => this.news.show(),
+    openExplorer: () => this.openExplorer(),
+    openShowcase: () => this.showcase.requestStart(),
+    getShowcaseLayout: () => this.showcase.layoutPosition(),
+    setShowcaseLayout: (value) => this.showcase.setLayoutPosition(value),
+    getShowcaseTouch: () => this.showcase.touchMode(),
+    setShowcaseTouch: (value) => this.showcase.setTouchMode(value),
+    getShowcaseAutoAdvance: () => this.showcase.autoAdvance(),
+    setShowcaseAutoAdvance: (value) => this.showcase.setAutoAdvance(value),
+    getShowcaseAutoPlayPauses: () => this.showcase.autoPlayPauses(),
+    setShowcaseAutoPlayPauses: (value) => this.showcase.setAutoPlayPauses(value),
+    getShowcasePlayerTracks: () => this.showcase.showPlayerTracks(),
+    setShowcasePlayerTracks: (value) => this.showcase.setShowPlayerTracks(value),
+    getShowcaseAutoClear: () => this.showcase.autoClearAnnotations(),
+    setShowcaseAutoClear: (value) => this.showcase.setAutoClearAnnotations(value),
+  };
 
   ngOnInit(): void {
+    this.pacing.start();
     if (isTauri()) {
-      void this.initialize().catch((error) => this.status.set(`No se pudo preparar Tobby: ${String(error)}`)).finally(() => this.startupReady.set(true));
+      void this.initialize().catch((error) => this.status.set(errorText(`No se pudo preparar Tobby: ${String(error)}`))).finally(() => this.startupReady.set(true));
       void getCurrentWindow().onDragDropEvent((event) => {
         const payload = event.payload;
         if (payload.type !== 'drop') return;
@@ -152,53 +225,80 @@ export class App implements OnInit, OnDestroy {
       // Al cerrar la app con la sesión del Explorador modificada, se pregunta antes (como al
       // cerrar el Explorador): antes los cambios se perdían sin aviso.
       void getCurrentWindow().onCloseRequested(async (event) => {
-        if (!this.explorer.isDirty()) return;
         event.preventDefault();
-        const { ExplorerFlowsService } = await import('./features/explorer/explorer-flows.service');
-        if (await this.injector.get(ExplorerFlowsService).confirmExit()) await getCurrentWindow().destroy();
+        await this.closeWindow();
       }).then((unlisten) => { this.unlistenCloseRequest = unlisten; }).catch(() => undefined);
     } else this.startupReady.set(true);
-    void this.menuBar.setup({
-      newWorkspace: () => void this.run(() => this.open(true)),
-      newWorkspaceInNewTab: () => void this.run(() => this.open(true, null, true)),
-      openWorkspace: () => void this.run(() => this.open(false)),
-      openWorkspaceInNewTab: () => void this.run(() => this.open(false, null, true)),
-      closeWorkspace: () => void this.run(() => this.closeActiveProject()),
-      closeTab: () => void this.run(() => this.closeActiveTab()),
-      // Como la referencia: sin proyecto, se avisa que hace falta uno.
-      addVideo: () => { if (this.workspace()) void this.run(() => this.newTimeline(true)); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
-      addCodingSequence: () => { if (this.workspace()) void this.run(() => this.newTimeline(false)); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
-      importCodingEvents: () => { if (this.workspace()) void this.run(() => this.importEvents()); else this.notifications.notify('workspaceRequired', NotificationType.Warning); },
-      backupPreferences: () => void this.run(() => this.backupPreferences()),
-      restorePreferences: () => void this.run(() => this.restorePreferences()),
-      undo: () => { if (this.workspace()) void this.run(() => this.history.undo()); },
-      redo: () => { if (this.workspace()) void this.run(() => this.history.redo()); },
-      edit: (command) => this.dispatchEditCommand(command),
-      showNews: () => this.news.show(),
-      openExplorer: () => this.openExplorer(),
-      openShowcase: () => this.showcase.requestStart(),
-      getShowcaseLayout: () => this.showcase.layoutPosition(),
-      setShowcaseLayout: (value) => this.showcase.setLayoutPosition(value),
-      getShowcaseTouch: () => this.showcase.touchMode(),
-      setShowcaseTouch: (value) => this.showcase.setTouchMode(value),
-      getShowcaseAutoAdvance: () => this.showcase.autoAdvance(),
-      setShowcaseAutoAdvance: (value) => this.showcase.setAutoAdvance(value),
-      getShowcaseAutoPlayPauses: () => this.showcase.autoPlayPauses(),
-      setShowcaseAutoPlayPauses: (value) => this.showcase.setAutoPlayPauses(value),
-      getShowcasePlayerTracks: () => this.showcase.showPlayerTracks(),
-      setShowcasePlayerTracks: (value) => this.showcase.setShowPlayerTracks(value),
-      getShowcaseAutoClear: () => this.showcase.autoClearAnnotations(),
-      setShowcaseAutoClear: (value) => this.showcase.setAutoClearAnnotations(value),
-    }).catch((error) => this.status.set(`No se pudo abrir el menú: ${String(error)}`));
+    void this.menuBar.setup(this.menuActions).catch((error) => this.status.set(errorText(`No se pudo abrir el menú: ${String(error)}`)));
   }
 
   ngOnDestroy(): void {
     this.unlistenFileDrop?.();
     this.unlistenCloseRequest?.();
+    this.pacing.stop();
     this.followPlaybackTimeline?.unsubscribe();
     this.databaseErrors.unsubscribe();
     this.recentWorkspacesSubscription?.unsubscribe();
     void this.menuBar.tearDown();
+  }
+
+  /** Cierra la app cuando todo quedó en disco; si no se pudo, avisa y deja elegir. */
+  private async closeWindow(): Promise<void> {
+    if (this.closingWindow) return;
+    this.closingWindow = true;
+    try {
+      const result = await closeSafely({
+        confirmExit: async () => {
+          const { ExplorerFlowsService } = await import('./features/explorer/explorer-flows.service');
+          return (await this.injector.get(ExplorerFlowsService).confirmExit()) && (await this.stopRunningWork());
+        },
+        save: () => Promise.all([this.databases.flush(), this.storage.flush()]),
+        onSaveError: (error) => displayNotificationFromError(this.notifications, error, true),
+        confirmDiscard: () => this._confirm('close-without-saving'),
+        // Ya está todo en disco: si Tauri no puede cerrar la ventana, se termina la app.
+        destroy: () => getCurrentWindow().destroy().catch(() => invoke<void>('quit_now')),
+      });
+      if (result === 'unsaved') this.status.set('No se pudo guardar. El proyecto sigue abierto y se reintenta cada pocos segundos.');
+    } catch (error) {
+      this.status.set(errorText(`No se pudo cerrar la ventana: ${String(error)}`));
+    } finally {
+      this.closingWindow = false;
+    }
+  }
+
+  /** Con algo en marcha, dice qué y pregunta. Al aceptar lo detiene, para no dejar un vídeo a medias. */
+  private async stopRunningWork(): Promise<boolean> {
+    const { RunningWorkService } = await import('./core/services/running-work.service');
+    const work = this.injector.get(RunningWorkService);
+    const running = work.describe();
+    if (!running.length) return true;
+    const { service, model } = await this._popups();
+    const question = 'play.popups.closeWhileWorking.question';
+    const answer = await service.showActionPopup(model.ActionPopupType.CloseWhileWorking, { descriptions: [...running, question] });
+    if (answer.actionType !== 'ok') return false;
+    this.status.set('Deteniendo lo que estaba en marcha…');
+    await work.stop();
+    return true;
+  }
+
+  /** El nombre del proyecto, en la cabecera: los últimos abiertos y lo que se hace con el proyecto. */
+  protected openProjectMenu(event: MouseEvent): void {
+    const current = this.workspace()?.path;
+    const recents = this.recentWorkspaces().slice(0, 8);
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    this.contextMenu.open(rect.left, rect.bottom + 4, { id: 'project', label: '', children: [
+      ...recents.map((recent, index) => ({ id: `recent-${index}`, label: recent.name, tooltip: recent.path, checked: recent.path === current })),
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'open', label: 'Abrir otro proyecto…', shortcut: WorkspaceShortcutAction.OpenWorkspace },
+      { id: 'new', label: 'Crear proyecto…', shortcut: WorkspaceShortcutAction.NewWorkspace },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'close', label: 'Cerrar proyecto' },
+    ] }, (id) => {
+      const recent = recents[Number(id.replace('recent-', ''))];
+      if (id === 'open' || id === 'new') void this.run(() => this.open(id === 'new'));
+      else if (id === 'close') void this.run(() => this.closeActiveProject());
+      else if (recent && recent.path !== current) void this.run(() => this.open(false, recent.path));
+    });
   }
 
   /**
@@ -222,10 +322,9 @@ export class App implements OnInit, OnDestroy {
   private dispatchEditCommand(command: 'cut' | 'copy' | 'paste' | 'duplicate' | 'selectAll' | 'delete'): void {
     const active = document.activeElement as HTMLElement | null;
     // En un campo de texto, la operación del navegador (una tecla sintética no escribe ni pega).
-    const editable = active && (active.isContentEditable || /^(INPUT|TEXTAREA)$/.test(active.tagName));
-    if (editable) {
-      const native: Partial<Record<typeof command, string>> = { cut: 'cut', copy: 'copy', paste: 'paste', selectAll: 'selectAll', delete: 'delete' };
-      if (native[command]) document.execCommand(native[command]!);
+    const editable = active && (active.isContentEditable || active.matches('textarea, input:not([type=range], [type=checkbox], [type=radio], [type=color], [type=button])'));
+    if (editable && command !== 'duplicate') {
+      document.execCommand(command);
       return;
     }
     const init: KeyboardEventInit = { bubbles: true, cancelable: true };
@@ -233,14 +332,27 @@ export class App implements OnInit, OnDestroy {
       cut: { key: 'x', ctrlKey: true }, copy: { key: 'c', ctrlKey: true }, paste: { key: 'v', ctrlKey: true },
       duplicate: { key: 'd', ctrlKey: true }, selectAll: { key: 'a', ctrlKey: true }, delete: { key: 'Delete' },
     };
-    // Sobre el elemento con el foco (y desde ahí sube hasta la ventana): el lienzo y el panel de
-    // codificación escuchan las teclas en su propio elemento y no recibían el evento lanzado
-    // sobre `document`, así que Copiar, Pegar, Duplicar o Eliminar desde el menú no hacían nada.
-    const target: EventTarget = active && active !== document.body ? active : document;
+    const target = this.editSurface(active);
     // «Eliminar» en el organizador es Ctrl+Supr (en el lienzo y el panel, Supr).
-    const inOrganizer = !!active?.closest?.('app-organizer-panel');
+    const inOrganizer = target instanceof Element && !!target.closest('app-organizer-panel');
     const init2 = command === 'delete' && inOrganizer ? { ...keys[command], ctrlKey: true } : keys[command];
     target.dispatchEvent(new KeyboardEvent('keydown', { ...init, ...init2 }));
+  }
+
+  /**
+   * Quien atiende las teclas en el último panel usado: elegir una barra o un dibujo no deja el foco
+   * en ellos, y al abrir el menú el puntero ya salió del panel. Propiedades, catálogo y capas
+   * trabajan sobre los dibujos elegidos, que son los de la línea de tiempo.
+   */
+  private editSurface(active: Element | null): EventTarget {
+    const surfaces: Partial<Record<string, string>> = { organizer: 'app-table [tabindex="0"]', events: 'app-table [tabindex="0"]', coding: '.coding-pad', player: 'canvas' };
+    const used = this.layout.focusedPanelId() ?? active?.closest('[data-panel-id]')?.getAttribute('data-panel-id') ?? 'timeline';
+    const surface = document.querySelector<HTMLElement>(surfaces[used] ? `[data-panel-id="${used}"] ${surfaces[used]}` : 'app-timeline .timeline')
+      // Sin una secuencia abierta sólo está la tabla del proyecto.
+      ?? document.querySelector<HTMLElement>('app-organizer-panel app-table [tabindex="0"]');
+    if (active && surface?.contains(active)) return active;
+    surface?.focus({ preventScroll: true });
+    return surface ?? document;
   }
 
   protected async run(action: () => unknown): Promise<void> {
@@ -251,7 +363,7 @@ export class App implements OnInit, OnDestroy {
       await action();
       await this.workspace()?.flush();
     } catch (error) {
-      this.status.set(String(error));
+      this.status.set(errorText(error));
       // Disco lleno o sin permiso: además del mensaje, su aviso (como la referencia).
       if (classifyDiskError(error)) this.notifications.notifyError(error);
     } finally {
@@ -361,6 +473,8 @@ export class App implements OnInit, OnDestroy {
     const key = this.activeTabKey();
     const db = this.workspace();
     if (!key || !db) return;
+    // Antes de tocar la vista: si falla, el proyecto sigue en su pestaña con los cambios.
+    await db.flush();
     await this.organizer.setTimeline(null, db.workspace, { timelineType: TimelineType.Coding });
     this.workspace.set(null);
     this.coding.selectTimeline(null);
@@ -373,6 +487,7 @@ export class App implements OnInit, OnDestroy {
     const tabs = this.projectTabs();
     const tab = tabs.find((item) => item.key === key);
     if (!tab) return;
+    await tab.project?.flush();
     const nextKey = projectTabAfterClose(tabs.map((item) => item.key), this.activeTabKey(), key);
     if (this.activeTabKey() === key) {
       if (tab.project) await this.organizer.setTimeline(null, tab.project.workspace, { timelineType: TimelineType.Coding });
@@ -433,9 +548,13 @@ export class App implements OnInit, OnDestroy {
     return { service: this.injector.get(BlockingPopupService), model };
   }
 
-  private async _confirm(task: 'repair' | 'restore-backup'): Promise<boolean> {
+  private async _confirm(task: 'repair' | 'restore-backup' | 'close-without-saving'): Promise<boolean> {
     const { service, model } = await this._popups();
-    const type = task === 'repair' ? model.ActionPopupType.RepairWorkspace : model.ActionPopupType.RestoreWorkspaceBackup;
+    const type = {
+      repair: model.ActionPopupType.RepairWorkspace,
+      'restore-backup': model.ActionPopupType.RestoreWorkspaceBackup,
+      'close-without-saving': model.ActionPopupType.CloseWithoutSaving,
+    }[task];
     return (await service.showActionPopup(type)).actionType === 'ok';
   }
 
@@ -472,9 +591,6 @@ export class App implements OnInit, OnDestroy {
     const timeline = db?.getById(DatabaseType.Timeline, id) ?? null;
     this.coding.selectTimeline(timeline);
     if (db) this.activeTimelineByWorkspace.set(db.id, timeline?._id ?? '');
-    this.selectedCode = '';
-    this.linkCode = '';
-    this.linkTag = '';
     if (db) await this.organizer.setTimeline(timeline, db.workspace, { timelineType: TimelineType.Coding });
   }
 
@@ -557,12 +673,6 @@ export class App implements OnInit, OnDestroy {
     this.status.set(`${videos.length} video(s) y ${count} evento(s) importados.`);
   }
 
-  protected add(tag: boolean): void {
-    if (tag) this.coding.addTag(this.name);
-    else this.coding.addCode(this.name);
-    this.name = '';
-  }
-
   protected async importEvents(): Promise<void> {
     const path = await this.dialogs.showOpenDialog('Importar eventos', [{ name: 'Eventos XML o CSV', extensions: ['xml', 'csv'] }]);
     if (!path) return;
@@ -582,32 +692,26 @@ export class App implements OnInit, OnDestroy {
     this.pendingImportPath.set(null);
   }
 
-  protected async merge(): Promise<void> {
+  protected async merge({ ordered, strict, maxGap: seconds, interrupt }: MergeEventsOptions): Promise<void> {
     const used = new Set(this.coding.events().map(event => event.codeId));
     const codes = this.coding.codes().filter(code => used.has(code._id)).map(code => code._id);
     if (codes.length < 2) {
       this.status.set('Se necesitan eventos de al menos dos códigos para unir secuencias.');
       return;
     }
-    const maxGap = this.mergeMaxGapSeconds !== null && Number.isFinite(+this.mergeMaxGapSeconds) && +this.mergeMaxGapSeconds >= 0
-      ? Math.round(+this.mergeMaxGapSeconds * 1000) : null;
+    const maxGap = seconds !== null && Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : null;
     const count = await this.coding.mergeSequences(codes,
-      { ordered: this.mergeOrdered, strict: this.mergeStrict },
-      { maxGap, interruptOnForeignEvent: this.mergeInterrupt });
+      { ordered, strict },
+      { maxGap, interruptOnForeignEvent: interrupt });
     this.status.set(`${count} secuencias creadas.`);
   }
 
-  protected toggleEventTag(eventId: string, currentTagIds: readonly string[], tagId: string, include: boolean): void {
-    const next = include ? [...new Set([...currentTagIds, tagId])] : currentTagIds.filter(id => id !== tagId);
-    this.coding.setEventTags(eventId, next);
+  protected async clips(ids: readonly string[]): Promise<void> {
+    const made = await this.coding.exportEventTimelines(ids);
+    const skipped = ids.length - made;
+    this.status.set(`${made} ${made === 1 ? 'clip creado' : 'clips creados'}.${skipped > 0 ? ` ${skipped} ${skipped === 1 ? 'evento queda' : 'eventos quedan'} fuera del vídeo de esta secuencia.` : ''}`);
   }
 
-  protected async clips(): Promise<void> {
-    const ids = this.coding.visibleEvents().filter(event => !this.selectedCode || event.codeId === this.selectedCode).map(event => event._id);
-    this.status.set(`${await this.coding.exportEventTimelines(ids)} recortes creados.`);
-  }
-
-  /** Recortes de los eventos elegidos en la tabla. */
   /** Lleva el reproductor al inicio del evento. */
   protected seekToEvent(startTime: number): void {
     this.playback.pause(false);

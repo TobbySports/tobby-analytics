@@ -18,8 +18,17 @@ let nextId = 0;
       @if (label()) { <label class="label" [for]="id">{{ label() }}</label> }
       <div class="row">
         <span class="swatch" aria-hidden="true"><span [style.background]="css()"></span></span>
-        <input type="color" [id]="id" [attr.aria-label]="label() ? null : ariaLabel()" [value]="current().color" [disabled]="disabled()"
+        <input #picker type="color" [id]="id" [attr.aria-label]="label() ? null : ariaLabel()" [value]="current().color" [disabled]="disabled()"
           (input)="onColor($any($event.target).value)" (change)="endColor($any($event.target).value)">
+        @if (showHex()) {
+          <input #hex class="hex" type="text" [attr.aria-label]="ariaLabel() + ' hexadecimal'" [value]="current().color" [disabled]="disabled()"
+            spellcheck="false" autocomplete="off" pattern="#?[0-9a-fA-F]{6}" title="Color hexadecimal de seis cifras"
+            (keydown.enter)="hex.blur()" (keydown.escape)="hex.value = current().color; hex.blur(); $event.stopPropagation()"
+            (change)="endHex(hex)">
+        }
+        @if (caret()) {
+          <button type="button" class="pick" [disabled]="disabled()" [attr.aria-label]="'Elegir ' + ariaLabel()" title="Elegir el color" (click)="picker.showPicker()"></button>
+        }
         @if (showOpacity()) {
           <app-number-field [ariaLabel]="(label() || ariaLabel()) + ': opacidad'" [value]="current().opacity" [min]="0" [max]="100" [step]="1" unit="%" [slider]="true" [disabled]="disabled()"
             (edit)="onOpacity($event)" />
@@ -36,6 +45,8 @@ let nextId = 0;
     /* Cuadriculado para que se note la transparencia. */
     .swatch { width: 1.6rem; height: 1.6rem; border: 1px solid #8a9599; border-radius: .25rem; overflow: hidden;
       background: repeating-conic-gradient(#cfd6d8 0 25%, #ffffff 0 50%) 0 0 / .6rem .6rem; }
+    .pick { position: relative; flex: none; width: 1.3em; height: 100%; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
+    .pick::before { content: ''; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.75px 1.75px 0; transform: translate(-50%, -70%) rotate(45deg); }
     .swatch span { display: block; width: 100%; height: 100%; }
   `,
 })
@@ -44,6 +55,9 @@ export class ColorFieldComponent {
   readonly label = input('');
   readonly ariaLabel = input('Color');
   readonly showOpacity = input(true);
+  readonly showHex = input(false);
+  /** Pico a la derecha que abre el selector, para quien no ve la muestra como un botón. */
+  readonly caret = input(false);
   readonly disabled = input(false);
   readonly edit = output<EditEvent<ColorValue>>();
 
@@ -52,6 +66,12 @@ export class ColorFieldComponent {
   private _origin: ColorValue | null = null;
   protected readonly current = computed(() => this._draft() ?? this.value());
   protected readonly css = computed(() => colorToCss(this.current()));
+
+  protected endHex(input: HTMLInputElement): void {
+    const hex = input.value.trim().replace(/^#/, '').toLowerCase();
+    if (/^[a-f0-9]{6}$/.test(hex) && '#' + hex !== this.current().color) this.endColor('#' + hex);
+    input.value = /^[a-f0-9]{6}$/.test(hex) ? '#' + hex : this.current().color;
+  }
 
   protected onColor(color: string): void {
     this._begin();

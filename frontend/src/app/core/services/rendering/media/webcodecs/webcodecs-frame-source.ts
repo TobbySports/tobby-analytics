@@ -40,6 +40,8 @@ const MaxDecodeQueue = 6;
  * plano entre pedido y pedido: al reproducir, el cuadro siguiente ya está listo.
  */
 const MaxAhead = 5;
+/** Algunos archivos guardan la hora de cada cuadro redondeada al milisegundo (la misma holgura que `frame_source.rs`). */
+const ClockSlackUs = 800;
 /** Saltar hacia adelante más que esto reinicia desde el cuadro clave (si no, se decodifica de corrido). */
 const SequentialWindowUs = 3_000_000;
 
@@ -124,13 +126,12 @@ export class WebCodecsFrameSource {
     this._busy = true;
     try {
       const targetUs = Math.max(0, seconds * 1_000_000);
-      // Medio microsegundo de tolerancia por el redondeo de los tiempos.
-      const limit = targetUs + 0.5;
+      const limit = targetUs + ClockSlackUs;
       const newest = this._queue[this._queue.length - 1];
       // Atrás solo si el cuadro pedido ya se soltó: el reloj del reproductor se corrige unos
       // milisegundos para atrás a menudo, y volver al cuadro clave cada vez cuesta ~80 ms.
       const oldest = this._queue[0];
-      const jumpBack = oldest ? targetUs < oldest.timestamp - 0.5 : targetUs < this._lastRequestUs - 0.5;
+      const jumpBack = oldest ? limit < oldest.timestamp : targetUs < this._lastRequestUs - 0.5;
       const jumpAhead = !newest ? targetUs - Math.max(0, this._lastRequestUs) > SequentialWindowUs : targetUs - newest.timestamp > SequentialWindowUs;
       if (!this._decoder || jumpBack || jumpAhead || (this._ended && !this._queue.some((f) => f.timestamp <= limit))) {
         await this._restart(targetUs);

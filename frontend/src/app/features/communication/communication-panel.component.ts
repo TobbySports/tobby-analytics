@@ -1,9 +1,11 @@
+import { MessageComponent } from '../../shared/ui/message.component';
 import { Component, inject, signal } from '@angular/core';
 import { CommunicationService } from '../../core/services/communication/communication.service';
 import { LiveCaptureService } from '../../core/services/capture/live-capture.service';
 
 @Component({
   selector: 'app-communication-panel',
+  imports: [MessageComponent],
   template: `
     <section aria-label="Compartir con el celular en la red local">
       <p>Comparte con celulares de esta red local: clips, la codificación en vivo de los códigos marcados «Compartir código con el celular» y el video de la captura. Nada sale de la red local.</p>
@@ -29,9 +31,9 @@ import { LiveCaptureService } from '../../core/services/capture/live-capture.ser
       } @else {
         <button (click)="start()" [disabled]="busy()">Iniciar sala local</button>
       }
-      @if (notice()) { <p role="status">{{ notice() }}</p> }
-      @if (error()) { <p role="alert">{{ error() }}</p> }
-      @if (communication.error()) { <p role="alert">{{ communication.error() }}</p> }
+      <tb-message kind="info" [text]="notice()"/>
+      <tb-message [text]="error()" [closable]="true" (closed)="error.set('')"/>
+      <tb-message [text]="communication.error()"/>
     </section>
   `,
   styles: `

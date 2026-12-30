@@ -1,0 +1,110 @@
+/* Los controles se comparten con otros paneles. El tema oscuro solo vive en el estudio. */
+app-studio app-element-settings {
+  container:inspector / size;
+  --inspector-height:100%;
+  accent-color:var(--mint);
+  color-scheme:dark;
+
+  & :is(app-code-settings,app-tag-settings) {display:block;padding:10px;overflow:auto}
+  & :is(app-code-settings,app-tag-settings) section {background:var(--surface);color:var(--ink)}
+  & app-select-field .field .trigger {
+    min-width:0;width:100%;max-width:100%;min-height:var(--compact);
+    border:1px solid var(--edge);border-radius:var(--radius);background:var(--base);
+    color:var(--ink);font:inherit;padding:4px 7px;cursor:pointer
+  }
+  & app-select-field .trigger span:first-child {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  & app-select-field .field .list {
+    background:var(--raised);border-color:var(--edge);color:var(--ink);
+    box-shadow:var(--shadow);box-sizing:border-box;max-width:95vw
+  }
+  & app-select-field .list li {white-space:normal;overflow-wrap:anywhere}
+  & app-select-field .list li.active {background:var(--selected);color:var(--mint)}
+  & app-select-field .list li.selected {color:var(--mint)}
+  & app-settings-control {--number-row-wrap:nowrap;--number-slider:22px;--number-field-width:58px}
+  & app-settings-control .control .axes app-number-field input[type=number] {flex:1;min-width:0}
+  & app-settings-control .axes app-number-field .box {flex:1;min-width:0}
+  & app-number-field .row .box {min-width:0;max-width:100%}
+  & app-number-field input[type=range] {cursor:pointer}
+  & app-settings-control input[type=number] {padding:3px 6px;appearance:textfield}
+  & app-settings-control input[type=number]::-webkit-inner-spin-button {appearance:none;margin:0}
+  & app-number-field input[type=number] {text-align:right;min-height:var(--compact);font:inherit;font-variant-numeric:tabular-nums}
+  & app-number-field .unit {font-size:var(--caption);color:var(--muted)}
+  & app-color-field .field > .row:has(.hex) {display:grid;grid-template-columns:var(--compact) minmax(0,1fr);gap:4px}
+  & app-color-field .swatch {display:none}
+  & app-color-field .field .row input[type=color] {width:100%;min-width:0;box-sizing:border-box;height:var(--compact);background:var(--base);border:1px solid var(--edge);border-radius:5px;cursor:pointer}
+  & app-color-field input[type=color]::-webkit-color-swatch-wrapper {padding:1px}
+  & app-color-field input[type=color]::-webkit-color-swatch {border:0;border-radius:3px}
+  & app-color-field .hex {width:100%;text-transform:uppercase;font:inherit;font-variant-numeric:tabular-nums}
+  & app-color-field .hex:invalid {outline:1px solid var(--danger)}
+  & app-color-field app-number-field {grid-column:1/-1}
+  & app-select-field .caret {
+    flex:none;width:6px;height:6px;margin:0 3px 0 2px;font-size:0;border:solid currentColor;border-width:0 1.75px 1.75px 0;transform:translateY(-2px) rotate(45deg)
+  }
+  & header input[type=checkbox] {order:2}
+  & header .menu {order:3}
+  & :is(app-settings-control,header,tb-quick-settings) input[type=checkbox] {
+    appearance:none;cursor:pointer;flex:none;margin:0;border:none;width:28px;height:16px;
+    border-radius:99px;background:var(--edge);display:grid;align-items:center;padding:2px
+  }
+  & :is(app-settings-control,header,tb-quick-settings) input[type=checkbox]::after {
+    content:'';border-radius:50%;width:12px;height:12px;background:white;transition:transform var(--motion)
+  }
+  & :is(app-settings-control,header,tb-quick-settings) input[type=checkbox]:checked {background:var(--mint)}
+  & :is(app-settings-control,header,tb-quick-settings) input[type=checkbox]:checked::after {transform:translateX(12px);background:var(--on-mint)}
+  & :is(app-settings-control,header,tb-quick-settings) input:disabled {opacity:.55;cursor:default}
+  & tb-quick-settings input[type=checkbox]:indeterminate {background:var(--muted)}
+  & tb-quick-settings input[type=checkbox]:indeterminate::after {transform:translateX(6px)}
+
+  /* Propiedades rápidas: cada campo lleva su unidad y sus flechas en el mismo recuadro. */
+  & tb-quick-settings .scroll {
+    & app-number-field .field {flex:1;min-width:0}
+    & app-number-field .row {justify-content:flex-end;flex-wrap:nowrap;gap:9px}
+    & app-number-field input[type=range] {flex:1 1 34px;min-width:34px}
+    & app-number-field .box {
+      height:27px;box-sizing:border-box;padding:0 6px 0 8px;gap:4px;
+      border:1px solid var(--edge);border-radius:var(--radius);background:var(--base)
+    }
+    & app-number-field .box:focus-within {border-color:var(--mint)}
+    & .box input[type=number] {height:100%;min-height:0;padding:0;border:0;outline:0;background:none;appearance:textfield}
+    & .box input[type=number]::-webkit-inner-spin-button {display:none}
+    & app-number-field .unit {font-size:inherit;opacity:1;color:var(--ink)}
+    & app-number-field .stepper {margin-left:3px;gap:3px;color:var(--muted)}
+    & app-number-field .stepper button:enabled:hover {color:var(--mint)}
+    & app-color-field {flex:1;min-width:0}
+    & app-color-field .field>.row:has(.hex) {
+      display:flex;flex-wrap:nowrap;gap:9px;height:27px;box-sizing:border-box;padding:0 8px 0 4px;
+      border:1px solid var(--edge);border-radius:var(--radius);background:var(--base)
+    }
+    & app-color-field .field>.row:focus-within {border-color:var(--mint)}
+    & app-color-field .field .row input[type=color] {flex:none;width:28px;height:18px;padding:0;border:0;background:none}
+    & app-color-field input[type=color]::-webkit-color-swatch-wrapper {padding:0}
+    & .row .hex[type=text] {flex:1;height:100%;min-height:0;padding:0;border:0;outline:0;background:none}
+    & app-select-field {min-width:0}
+    & app-select-field .field .trigger {min-height:27px;padding:2px 7px}
+    & app-select-field.value .field {flex:1;min-width:0}
+    & app-select-field.piece .field .trigger {border-color:transparent;background:none;color:var(--muted);font-size:var(--caption)}
+    & app-select-field.piece .field .trigger:hover {color:var(--ink);background:var(--hover)}
+    & app-select-field.piece {max-width:55%}
+    & app-select-field.add .field .trigger {color:var(--muted);border-style:dashed}
+    & app-select-field.plus {max-width:60%}
+    & app-select-field.plus .field .trigger {border-color:transparent;background:none;color:var(--mint);font-size:var(--caption)}
+    & app-select-field.plus .field .trigger:hover {background:var(--hover)}
+    & .tiny .box {width:62px}
+    & .tiny .box:has(.stepper) {width:5.6em}
+    @container inspector (max-width:300px) {
+      & .row:has(.tiny) app-color-field .field>.row:has(.hex) {gap:4px;padding-inline:3px}
+      & .row:has(.tiny) app-color-field .field .row input[type=color] {width:18px}
+      & .tiny .box {width:54px;padding-inline:3px;gap:2px}
+      & .tiny {flex:none}
+      & .box input[type=number] {min-width:0}
+    }
+    @container inspector (max-height:440px) {
+      & app-number-field .box, & app-color-field .field>.row:has(.hex) {height:24px}
+      & app-select-field .field .trigger {min-height:24px}
+    }
+    @media (pointer:coarse) {
+      & app-number-field .box, & app-color-field .field>.row:has(.hex), & app-select-field .field .trigger {min-height:36px}
+      & app-number-field .stepper button {padding:5px}
+    }
+  }
+}

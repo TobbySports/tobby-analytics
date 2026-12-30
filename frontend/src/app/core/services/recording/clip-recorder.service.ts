@@ -23,8 +23,6 @@ export interface ClipRecordingState {
   playbackId: string;
 }
 
-type CutoutType = 'instant' | 'recording';
-const CutoutPrefixes: Record<CutoutType, string> = { instant: 'VideoCut', recording: 'Recording' };
 
 /** Atajos que NO cortan la grabación (moverse por el vídeo, R y S), como en Metrica. */
 const RecordingShortcuts: Shortcut[] = [
@@ -125,7 +123,7 @@ export class ClipRecorderService {
     const now = playback.time;
     const startTime = Math.min(state.recordingStartTime, now);
     const endTime = Math.max(state.recordingStartTime, now);
-    return this._save(timeline, startTime, endTime, state.toSelectedContainer, 'recording');
+    return this._save(timeline, startTime, endTime, state.toSelectedContainer);
   }
 
   /** Clip instantáneo alrededor del momento actual; sobre un evento de codificación, ese evento. */
@@ -148,7 +146,7 @@ export class ClipRecorderService {
     // Como la referencia: en Live el vídeo sigue creciendo, así que el fin no se recorta al momento actual.
     const capturing = !!timeline.medias[0]?.video?.isCapturing;
     const endTime = capturing ? now + Math.max(postTime, 0) : now + Math.min(Math.max(postTime, 0), Math.max(0, timeline.end - now));
-    return this._save(timeline, startTime, endTime, toSelectedContainer, 'instant');
+    return this._save(timeline, startTime, endTime, toSelectedContainer);
   }
 
   /** Ctrl+Alt+Shift+S: cuántos segundos antes y después toma el clip instantáneo. */
@@ -163,7 +161,7 @@ export class ClipRecorderService {
     }
   }
 
-  private async _save(timeline: TimelineDocument, startTime: number, endTime: number, toSelectedContainer: boolean, type: CutoutType): Promise<TimelineDocument | null> {
+  private async _save(timeline: TimelineDocument, startTime: number, endTime: number, toSelectedContainer: boolean): Promise<TimelineDocument | null> {
     if (!timeline.medias.some((media) => media.video?.filePath)) {
       this.error.set('Los clips necesitan una secuencia con vídeo');
       return null;
@@ -171,7 +169,7 @@ export class ClipRecorderService {
     if (endTime <= startTime) return null;
     this.error.set('');
     try {
-      const cutout = { name: this._cutoutName(timeline, toSelectedContainer, type), startTime, endTime, notes: timeline.notes, tags: [...(timeline.tags ?? [])] };
+      const cutout = { name: this._cutoutName(timeline, startTime, endTime, toSelectedContainer), startTime, endTime, notes: timeline.notes, tags: [...(timeline.tags ?? [])] };
       const created = await this._organizer.saveCutouts(timeline, [cutout], toSelectedContainer);
       const clip = created[0] ?? null;
       // Live: el fin pedido se cierra al terminar la captura (ver LiveCaptureService).
@@ -183,13 +181,28 @@ export class ClipRecorderService {
     }
   }
 
-  /** «Recording N» / «VideoCut N» en la raíz; «<carpeta> N» dentro de una carpeta. */
-  private _cutoutName(timeline: TimelineDocument, toSelectedContainer: boolean, type: CutoutType): string {
+  /** En la raíz, la jugada marcada en ese tramo («Presión alta 3») o «Clip N»; en una carpeta, «<carpeta> N». */
+  private _cutoutName(timeline: TimelineDocument, startTime: number, endTime: number, toSelectedContainer: boolean): string {
     const elements = this._organizer.getElementsByWorkspaceId(timeline.workspaceId);
     const containerId = this._organizer.getDestinationContainerIdByWorkspaceId(timeline.workspaceId, timeline.parentId ?? null, toSelectedContainer);
     const container = containerId ? elements.find((v) => v._id === containerId) : null;
-    if (!container) return `${CutoutPrefixes[type]} ${elements.length + 1}`;
+    if (!container) return `${this._playIn(timeline, startTime, endTime) ?? 'Clip'} ${elements.length + 1}`;
     return `${container.name} ${elements.filter((v) => v.parentId === containerId).length + 1}`;
+  }
+
+  /** El código marcado que más tiempo ocupa del tramo, si llega a la mitad del clip o del propio evento. */
+  private _playIn(timeline: TimelineDocument, startTime: number, endTime: number): string | null {
+    if (this._coding.timeline?.()?._id !== timeline._id) return null;
+    let best = 0;
+    let name: string | null = null;
+    for (const event of this._coding.events()) {
+      const shared = Math.min(endTime, event.endTime) - Math.max(startTime, event.startTime);
+      const code = this._coding.codeNames().get(event.codeId);
+      if (!code || shared <= best || shared < Math.min(endTime - startTime, event.endTime - event.startTime) / 2) continue;
+      best = shared;
+      name = code;
+    }
+    return name;
   }
 
   private _timelineOf(playback: Playback): TimelineDocument | null {

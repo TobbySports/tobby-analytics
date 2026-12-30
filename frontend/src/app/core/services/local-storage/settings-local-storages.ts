@@ -202,6 +202,8 @@ export class ExportContainerLocalStorage extends ReactiveLocalStorage<ExportCont
 
 /** Ajustes de video/audio de un export (compartidos entre "exportar" y "compartir"). */
 export interface VideoEncodingSettings {
+  /** Motor rápido: Rust pone los dibujos sobre el video. */
+  nativeClip?: { checked: boolean };
   layers: { selected: string };
   encoder: { selected: MediaEncoderType };
   videoHardwareAcceleration: { checked: boolean };

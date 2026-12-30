@@ -1,5 +1,6 @@
 import { ReferencePlayerHeight, ReferencePlayerMeters } from './rendering/base-object.renderer';
-import { mediaTimeAt } from './playback/pauses';
+import { mediaTimeAt, type SequencePause } from './playback/pauses';
+import type { DrawingSessionService } from './rendering/drawing-session.service';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { of, switchMap } from 'rxjs';
@@ -17,10 +18,11 @@ import { createCircleOptions, createHaloOptions, createPolygonOptions, createRad
 import { createFreehandOptions, createFutureTrailOptions, createLineOptions, createTraceOptions } from '../factories/rendering/line-options.factory';
 import { createTextAnnotationOptions } from '../factories/rendering/text-options.factory';
 import { createDraggerOptions, createMagnifierOptions, createOffsideOptions, createTeamSizeOptions } from '../factories/rendering/tracking-options.factory';
-import { createFieldRadarOptions } from '../factories/rendering/field-options.factory';
+import { createFieldRadarOptions, withTrackRoleColors } from '../factories/rendering/field-options.factory';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { FileDialogService } from './file-dialog.service';
 import { buildPresetFile, packPresetAssets, PresetFileExtension, readPresetFile, unpackPresetAssets } from './visualization-preset-file';
+import { placeFieldZone } from './visualization-field-zones';
 import { VideoComponentType } from '../models/rendering/video-component-type.model';
 import { FieldTrackingService } from './field-tracking.service';
 import { AutomatedTrackingDataService } from './automated-tracking-data.service';
@@ -103,6 +105,9 @@ const BuiltinFactories: Partial<Record<string, OptionsFactory>> = {
   [VideoComponentType.Surface]: (p) => createSurfaceOptions(p, null, null, null, null),
   [VideoComponentType.FieldRadar]: (p) => createFieldRadarOptions(p),
 };
+
+/** Un texto con una medida que sale de la cancha (velocidad, distancia o tamaño de equipo). */
+const MeasureVariable = /%(speed|distance|distance-covered|dimension)\./;
 
 /** Por qué no se puede usar una visualización incluida (null = se puede). */
 export function builtinUnavailableReason(preset: Pick<BuiltinVisualization, 'requiresTracking' | 'requires3d'>, context: { hasCalibration: boolean; hasTracking: boolean }): string | null {
@@ -228,6 +233,12 @@ export function applyChosenImage(options: Record<string, any>, image: ChosenImag
 /** Opciones con ids de la secuencia de origen: se rehacen al insertar. */
 const IdOptionKeys = ['dataId', 'parentDataId', 'parentAnnotationId', 'timelineId', 'workspaceId', 'mediaId', 'startTime', 'endTime'] as const;
 
+/** Un preset propio con radar pudo guardarse con los colores de equipo de la referencia. */
+function withCurrentRadars(preset: VisualizationPreset): VisualizationPreset {
+  if (!preset.items.some((item) => item.innerType === VideoComponentType.FieldRadar)) return preset;
+  return { ...preset, items: preset.items.map((item) => ({ ...item, options: withTrackRoleColors(item.innerType, item.options) })) };
+}
+
 /**
  * Catálogo de visualizaciones: las herramientas incluidas y los presets
  * propios (uno o varios dibujos guardados para reutilizarlos en cualquier
@@ -244,7 +255,7 @@ export class VisualizationService {
   private readonly _timelines = inject(TimelineService);
   private readonly _data = toSignal(this._storage.ready$.pipe(switchMap((ready) => (ready ? this._storage.visualizations.data$ : of(null)))), { initialValue: null });
 
-  readonly presets = computed<readonly VisualizationPreset[]>(() => (this._data()?.customPresets ?? []) as VisualizationPreset[]);
+  readonly presets = computed<readonly VisualizationPreset[]>(() => ((this._data()?.customPresets ?? []) as VisualizationPreset[]).map(withCurrentRadars));
   private readonly _builtins = signal<readonly BuiltinVisualization[]>([]);
   /** Las incluidas (mismo catálogo que la referencia). Se cargan en diferido. */
   readonly builtins = this._builtins.asReadonly();
@@ -300,12 +311,12 @@ export class VisualizationService {
   /** Calibración y tracking realmente cargados para el primer video de la secuencia.
    * Si se indica el tiempo, la calibración sólo cuenta cuando existe un cuadro válido
    * en ese instante; tener un archivo parcial no debe habilitar toda la secuencia. */
-  sceneContext(target: WorkspaceTimeline | null, time?: number): { hasCalibration: boolean; hasTracking: boolean } {
+  sceneContext(target: WorkspaceTimeline | null, time?: number, pauses?: SequencePause[]): { hasCalibration: boolean; hasTracking: boolean } {
     const media = target?.timeline.medias[0];
     const mediaId = media?.id;
     const player = mediaId ? this._fieldTracking.player(mediaId) : null;
     const hasCalibration = !!player && (time === undefined || (
-      typeof player.frameAt === 'function' && !!player.frameAt(mediaTimeAt(time, this._editor.sequencePauses(target!)) + (media?.video.fromTime ?? 0))
+      typeof player.frameAt === 'function' && !!player.frameAt(mediaTimeAt(time, pauses ?? this._editor.sequencePauses(target!)) + (media?.video.fromTime ?? 0))
     ));
     return {
       hasCalibration,
@@ -313,13 +324,47 @@ export class VisualizationService {
     };
   }
 
+  /** Comparte la consulta de cancha entre las tarjetas, sin reconstruir el panel en cada cuadro. */
+  observeScene(session: Pick<DrawingSessionService, 'target' | 'frameTime'>) {
+    const pauses = computed(() => {
+      const target = session.target();
+      return target ? this._editor.sequencePauses(target) : [];
+    });
+    return computed(() => this.sceneContext(session.target(), session.frameTime(), pauses()), {
+      equal: (a, b) => a.hasCalibration === b.hasCalibration && a.hasTracking === b.hasTracking,
+    });
+  }
+
   /** Por qué no se puede usar (null = se puede). Los presets propios siempre se pueden. */
   unavailableReason(presetId: string, target: WorkspaceTimeline | null, time?: number): string | null {
     const preset = this.find(presetId);
     return preset && 'builtin' in preset ? builtinUnavailableReason(preset, this.sceneContext(target, time)) : null;
   }
+
+  /** Se puede usar, pero todavía no mostrará su medida (metros o velocidad sin la cancha calibrada), o null. */
+  measureNotice(presetId: string, target: WorkspaceTimeline | null, time?: number): string | null {
+    const measures = this.find(presetId)?.items.some((item) => MeasureVariable.test(item.options['text']?.text ?? ''));
+    if (!target || !measures || this.unavailableReason(presetId, target, time) || this.sceneContext(target, time).hasCalibration) return null;
+    return 'Mide sobre la cancha calibrada: hasta que calibres este clip mostrará «–»';
+  }
+
   readonly groups = computed<readonly VisualizationCustomGroup[]>(() => (this._data()?.customGroups ?? []) as VisualizationCustomGroup[]);
   readonly favoriteIds = computed(() => new Set(this._groupIds(VisualizationGroupType.Favorites)));
+  private readonly recentKey = 'tobby.catalog.recent.v1';
+  readonly recentIds = signal<string[]>(this.readRecent());
+
+  private readRecent(): string[] {
+    try {
+      const ids = JSON.parse(localStorage.getItem(this.recentKey) ?? '[]');
+      return Array.isArray(ids) ? ids.filter(id => typeof id === 'string').slice(0, 12) : [];
+    } catch { return []; }
+  }
+
+  rememberPreset(id: string): void {
+    this.recentIds.update(ids => [id, ...ids.filter(value => value !== id)].slice(0, 12));
+    try { localStorage.setItem(this.recentKey, JSON.stringify(this.recentIds())); }
+    catch { /* Disponible en memoria si el almacenamiento está lleno. */ }
+  }
   readonly showcaseIds = computed(() => new Set(this._groupIds(VisualizationGroupType.Showcase)));
 
   /** Guarda los dibujos (con sus hijos) como preset; devuelve su id. */
@@ -618,23 +663,15 @@ export class VisualizationService {
    * el punto (0,89; 0,5) de la cancha y con tamaños de pantalla (textos gigantes).
    */
   private _toField(preset: BuiltinVisualization, docByKey: Map<string, AnnotationDocument>, target: WorkspaceTimeline, time: number, aspect: number): void {
-    const media = target.timeline.medias[0];
-    const player = media ? this._fieldTracking.player(media.id) : null;
-    if (!player || typeof player.unproject !== 'function') return;
-    // Tiempo del video (descuenta las pausas de la secuencia, como el reproductor).
-    const videoTimeMs = mediaTimeAt(time, this._editor.sequencePauses(target)) + (media?.video.fromTime ?? 0);
-    const toField = (x: number, y: number): { x: number; y: number } | null => {
-      const p = player.unproject((x / aspect) * player.file.videoWidth, y * player.file.videoHeight, videoTimeMs);
-      return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x / player.file.fieldLengthM, y: p.y / player.file.fieldLengthM } : null;
-    };
-    // Factor en el centro del video, con el mismo paso que la referencia (medio ancho de jugador).
-    const step = FieldFactorStep;
+    const space = this._fieldSpace(target, time, aspect);
+    if (!space) return;
+    const { player, toField } = space;
+    // Lo fijo en la cancha (tercios, canales, Zona 14) va a sus medidas reales.
+    for (const [key, doc] of docByKey) placeFieldZone(key, doc.options as Record<string, any>, player.file.fieldLengthM, player.file.fieldWidthM);
     const center = { x: 0.5 * aspect, y: 0.5 };
     const a = toField(center.x, center.y);
-    const b = toField(center.x + step, center.y);
-    if (!a || !b) return;
-    const factor = Math.hypot(b.x - a.x, b.y - a.y) / step;
-    if (!Number.isFinite(factor) || factor <= 0) return;
+    const factor = space.factorAt(center);
+    if (!a || !factor) return;
     const byKey = new Map(preset.items.map((item) => [item.key, item]));
     const withMark = preset.items.some((item) => PlayerGroundMarks.has(item.innerType));
     for (const item of preset.items) {
@@ -663,6 +700,102 @@ export class VisualizationService {
         options['position'] = { ...position, x: { value: (position.x?.value ?? 0) * scale }, y: { value: (position.y?.value ?? 0) * scale } };
       }
     }
+  }
+
+  /** Paso entre el lienzo (0..aspecto, 0..1) y el césped (1 = largo de la cancha) en ese momento. */
+  private _fieldSpace(target: WorkspaceTimeline, time: number, aspect: number) {
+    const media = target.timeline.medias[0];
+    const player = media ? this._fieldTracking.player(media.id) : null;
+    if (!player || typeof player.unproject !== 'function') return null;
+    const { videoWidth, videoHeight, fieldLengthM } = player.file;
+    // Tiempo del video (descuenta las pausas de la secuencia, como el reproductor).
+    const videoTimeMs = mediaTimeAt(time, this._editor.sequencePauses(target)) + (media?.video.fromTime ?? 0);
+    const point = (p: { x: number; y: number } | null, x: number, y: number) => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x * x, y: p.y * y } : null);
+    const toField = (x: number, y: number) => point(player.unproject((x / aspect) * videoWidth, y * videoHeight, videoTimeMs), 1 / fieldLengthM, 1 / fieldLengthM);
+    const toCanvas = (x: number, y: number) => point(player.project(x * fieldLengthM, y * fieldLengthM, videoTimeMs), aspect / videoWidth, 1 / videoHeight);
+    // Con el mismo paso que la referencia (medio ancho de jugador).
+    const factorAt = (at: { x: number; y: number }): number | null => {
+      const a = toField(at.x, at.y);
+      const b = toField(at.x + FieldFactorStep, at.y);
+      const factor = a && b ? Math.hypot(b.x - a.x, b.y - a.y) / FieldFactorStep : 0;
+      return Number.isFinite(factor) && factor > 0 ? factor : null;
+    };
+    return { player, toField, toCanvas, factorAt };
+  }
+
+  /**
+   * Fija un dibujo a la cancha, con lo que cuelga de él, o lo devuelve a la pantalla. Como la
+   * referencia (_updatePayloadByIs3d), sus medidas y su lugar pasan a las unidades del otro
+   * espacio: sin eso, un anillo quedaba cuatro veces más grande o más pequeño. Devuelve los
+   * dibujos cambiados, sin guardarlos.
+   */
+  buildOnField(target: WorkspaceTimeline, id: string, checked: boolean, time: number, aspect: number): AnnotationDocument[] {
+    const all = this._editor.items(target);
+    const space = this._fieldSpace(target, time, aspect);
+    if (!space) throw new Error('Calibra la cancha en este momento del vídeo para fijar dibujos al campo');
+    const changed: AnnotationDocument[] = [];
+    const parentOf = (item: AnnotationDocument) => (item.parentId ? all.find((v) => v._id === item.parentId) : undefined);
+    const follows = (item: AnnotationDocument | undefined): boolean => {
+      if (!item) return false;
+      if (item.options?.['detachTrackPosition']?.checked) return false;
+      // Una línea necesita dos jugadores para ir con ellos (como la referencia).
+      const least = item.innerType === VideoComponentType.Line ? 2 : 1;
+      return (item.options?.['isTracking']?.checked !== false && (item.options?.['trackIds']?.values?.length ?? 0) >= least) || follows(parentOf(item));
+    };
+    const shift = (p: any, x: number, y: number) => ({ ...p, x: { ...p?.x, value: x }, y: { ...p?.y, value: y } });
+
+    const convert = (source: AnnotationDocument, root: AnnotationDocument, onPlayer: boolean, factor: number) => {
+      for (const child of all) if (child.parentId === source._id && child.options) convert(child, root, onPlayer, factor);
+      if (!source.options?.['is3d'] || !!source.options['is3d'].checked === checked) return;
+      const next = structuredClone(source);
+      const options = next.options as Record<string, any>;
+      options['is3d'] = { ...options['is3d'], checked };
+      scaleSizesToField(next.innerType, options, factor);
+      if (next.originalOptions) scaleSizesToField(next.innerType, next.originalOptions as Record<string, any>, factor);
+      const from = { x: options['position']?.x?.value ?? 0, y: options['position']?.y?.value ?? 0 };
+      const points = options['points'] as { x: { value: number }; y: { value: number } }[] | undefined;
+      if (source === root && !onPlayer) {
+        const across = (x: number, y: number) => {
+          const p = checked ? space.toField(x, y) : space.toCanvas(x, y);
+          if (!p) throw new Error('Una parte del dibujo no cae sobre la cancha: muévelo y vuelve a intentarlo');
+          return p;
+        };
+        const to = across(from.x, from.y);
+        options['position'] = shift(options['position'], to.x, to.y);
+        if (points) options['points'] = points.map((p) => {
+          const q = across(from.x + p.x.value, from.y + p.y.value);
+          return shift(p, q.x - to.x, q.y - to.y);
+        });
+      } else {
+        // Va con un jugador o dentro de otro dibujo: su lugar es un desplazamiento.
+        options['position'] = shift(options['position'], from.x * factor, from.y * factor);
+        if (points) options['points'] = points.map((p) => shift(p, p.x.value * factor, p.y.value * factor));
+      }
+      next.dateUpdate = Date.now();
+      changed.push(next);
+    };
+
+    const visit = (item: AnnotationDocument) => {
+      // Un grupo estándar no tiene lugar propio: cada pieza va por su cuenta.
+      if (item.type === AnnotationType.Group) {
+        for (const child of all) if (child.parentId === item._id) visit(child);
+        return;
+      }
+      // Una pieza que exige una perspectiva concreta conserva ese espacio
+      // al alternar el resto de un grupo estándar.
+      if (item.options?.['is3dLocked']?.checked || !item.options?.['is3d'] || !!item.options['is3d'].checked === checked) return;
+      const onPlayer = follows(item);
+      const at = { x: item.options?.['position']?.x?.value ?? 0, y: item.options?.['position']?.y?.value ?? 0 };
+      const seen = checked ? at : space.toCanvas(at.x, at.y);
+      const visible = seen && seen.x >= 0 && seen.x <= aspect && seen.y >= 0 && seen.y <= 1 ? seen : { x: 0.5 * aspect, y: 0.5 };
+      const factor = onPlayer ? playerFieldFactor(space.player.file.fieldLengthM) : space.factorAt(visible);
+      if (!factor) throw new Error('La cancha no se ve en este momento del vídeo');
+      convert(item, item, onPlayer, checked ? factor : 1 / factor);
+    };
+    const item = all.find((v) => v._id === id);
+    if (!item?.options) throw new Error('El dibujo ya no existe');
+    visit(item);
+    return changed;
   }
 
   /**
@@ -825,6 +958,7 @@ export class VisualizationService {
     if (reason) throw new Error(`${reason}: todavía no se puede insertar`);
     const documents = this.buildPreset(presetId, target, time, aspect, at, image);
     this._editor.save(target, documents);
+    if (documents.length) this.rememberPreset(presetId);
     return documents.filter((item) => !item.parentId).map((item) => item._id);
   }
 

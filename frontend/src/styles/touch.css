@@ -1,0 +1,45 @@
+/* Con el dedo: lo que en su componente mide menos de lo que se puede tocar sin fallar. Con ratón no cambia nada. */
+@media (pointer:coarse) {
+  /* La clase repetida gana a los estilos de cada componente. */
+  main.studio-shell.studio-shell {
+    /* Línea de tiempo: más alta, porque sus filas también lo son. */
+    & app-studio {grid-template-rows:minmax(0,1fr) minmax(0,var(--share,clamp(30%,260px,40%)))}
+    & app-studio:has(.time[aria-expanded=false]) {grid-template-rows:minmax(0,1fr) auto}
+    & tb-timeline-toolbar {
+      & .tool {width:40px;height:40px;--icon:19px}
+      & .views button {padding:9px 13px}
+      & .chips button {padding:9px 12px}
+      & input {height:36px}
+      & input::-webkit-slider-thumb {width:20px;height:20px;margin-top:-8px}
+    }
+    & tb-track-head {padding-inline:3px 0;gap:0}
+    & tb-track-head button {width:34px;height:100%;--icon:18px}
+    & tb-lane-tools button {width:34px;height:34px;--icon:18px}
+    & tb-timeline-more button {height:32px;padding:0 13px 0 9px}
+    & app-timeline .bar .handle {width:min(16px,32%)}
+    & app-timeline .bar .expand {padding:8px 5px}
+    & app-timeline .zoombar {height:18px}
+    & app-timeline .zoom-thumb {top:4px;height:10px;min-width:46px}
+    & app-timeline .zoom-knob {opacity:1;top:-3px;left:0;width:16px;height:16px}
+    & app-timeline .zoom-knob.end {left:auto;right:0}
+    /* Reproductor. */
+    & app-studio .playback>input[type=range] {
+      height:26px;
+      &::-webkit-slider-thumb {opacity:1;width:20px;height:20px;margin-top:-8.5px}
+    }
+    & app-studio .controls {gap:0;padding-inline:0}
+    & app-studio .controls .extras select {min-width:34px;padding-inline:3px}
+    /* La barra de dibujo: sin huecos entre grupos, para que quepan más botones. */
+    & tb-drawing-dock .split {margin-inline:3px}
+    /* Propiedades. */
+    & tb-drawing-identity button {min-width:40px;min-height:40px}
+    & app-studio nav {scrollbar-width:none}
+    & app-number-field .stepper {gap:0;margin:0 -4px 0 2px}
+    & app-number-field .stepper button {display:grid;place-items:center;width:28px;height:18px;padding:0}
+    & app-number-field input[type=range] {height:34px}
+    & tb-quick-settings .tiny .box:has(.stepper) {width:86px}
+    & tb-quick-settings .label:has(+ input[type=checkbox]) {padding-block:11px}
+    /* Codificación. */
+    & app-coding-pad .seg button {min-height:38px}
+  }
+}

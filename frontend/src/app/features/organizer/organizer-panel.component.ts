@@ -1,3 +1,6 @@
+import { MessageComponent } from '../../shared/ui/message.component';
+import { formatSequenceTime, formatShortDuration } from '../../core/utils/time.utils';
+import { IconComponent } from '../../shared/ui/icon.component';
 import { NotificationType } from '../../core/components/notifications-center/notification-center.model';
 import { NotificationsCenterService } from '../../core/services/notifications-center.service';
 import { SecondScreenService } from '../../core/services/second-screen/second-screen.service';
@@ -8,7 +11,8 @@ import { of, switchMap } from 'rxjs';
 import { InlineTextEditComponent } from '../../core/components/table/components/inline-text-edit/inline-text-edit.component';
 import { CellDefDirective, HeaderCellDefDirective } from '../../core/components/table/directives/cell-def.directive';
 import { MaxTableScale, MinTableScale, TableScaleStep } from '../../core/components/table/constants/table.constants';
-import { rowHeightForScale } from '../../core/components/table/utils/table.utils';
+import { formatTableTime, rowHeightForScale } from '../../core/components/table/utils/table.utils';
+import type { IconName } from '../../shared/ui/icons';
 import { ColumnType, type OpenElementEvent, type RowContextMenuEvent, type RowDropEvent, type TableColumn } from '../../core/components/table/models/table.model';
 import { TableComponent } from '../../core/components/table/table.component';
 import { ClipboardAction } from '../../core/models/clipboard.model';
@@ -30,7 +34,6 @@ import { LocalStorageService } from '../../core/services/local-storage/local-sto
 import { getEditableLength, organizerOrderAccessors } from '../../core/services/organizer/organizer-element.utils';
 import { OrganizerService } from '../../core/services/organizer/organizer.service';
 import { ShortcutService, type ActionDescriptor } from '../../core/services/shortcut.service';
-import { StatusBarService } from '../../core/services/status-bar.service';
 import { getAncestors, findAllDescendants } from '../../core/utils/organizer/organizer-derived-element.utils';
 import { hasError, hasWarning, isContainerElement, isDisabled, isTimelineElement, isVisible, type OrganizerElement } from '../../core/utils/organizer/organizer-item.utils';
 import { resolveNestedMove } from '../../core/utils/tree.utils';
@@ -43,6 +46,8 @@ export interface OrganizerRow {
   parentId: string | null;
   element: OrganizerElement;
   name: string;
+  /** Minuto del partido en el que empieza el clip, o vacío. */
+  minute: string;
   kind: OrganizerKind;
   color: string;
   editableLength: number;
@@ -62,14 +67,32 @@ export interface OrganizerRow {
 export type OrganizerKind = 'container' | 'video' | 'coding' | 'slide' | 'tactical-board';
 
 /** Ícono de cada tipo; un video con problemas cambia de ícono (como en el organizador de referencia). */
-export function organizerIcon(row: Pick<OrganizerRow, 'kind' | 'error' | 'warning'>): string {
+export function organizerIcon(row: Pick<OrganizerRow, 'kind' | 'error' | 'warning'>): IconName {
   switch (row.kind) {
-    case 'container': return '📁';
-    case 'coding': return '☰';
-    case 'slide': return '🖼';
-    case 'tactical-board': return '⬚';
-    default: return row.error ? '⛔' : row.warning ? '⚠' : '🎞';
+    case 'container': return 'folder';
+    case 'coding': return 'coding';
+    case 'slide': return 'image';
+    case 'tactical-board': return 'board';
+    default: return row.error ? 'missing' : row.warning ? 'warning' : 'film';
   }
+}
+
+/** Duración en la tabla: «00:30», con horas sólo si las hay y en décimas si no llega a un segundo. */
+export function organizerDuration(value: unknown): string {
+  const ms = Number(value ?? 0);
+  if (ms <= 0) return '—';
+  return ms < 1000 ? formatShortDuration(Math.max(100, Math.min(900, ms))) : formatTableTime(ms).replace(/^0:/, '');
+}
+
+/** Minuto del partido en el que empieza un clip («27:46»); lo que no es un recorte no lo lleva. */
+export function clipMinute(element: OrganizerElement): string {
+  return isTimelineElement(element) && element.sourceId ? formatSequenceTime(element.start + element.startOffset) : '';
+}
+
+/** La tabla virtual y las filas visibles comparten la misma medida. */
+function rowHeightForWindow(): number {
+  if (window.matchMedia?.('(pointer: coarse)').matches) return 44;
+  return Math.round(Math.max(27, Math.min(38, window.innerWidth * 0.024, window.innerHeight * 0.041)));
 }
 
 export function organizerKind(element: OrganizerElement): OrganizerKind {
@@ -100,8 +123,15 @@ export function organizerColorWithOpacity(color: string, opacity: number): strin
 
 const ComponentId = 'organizer-panel';
 
+/** Ancho según la letra de las celdas. */
+const em = (times: number) => `calc(var(--table-cell-font-size, 14px) * ${times})`;
+// Espacio para horas, indicador de orden y barra de desplazamiento de WebView.
+const durationTrack = `max(76px, ${em(5.3)})`;
 /** Letra de las celdas sin zoom. */
 const CellFontPixels = 14;
+/** Tamaños del texto de la tabla que ofrece el menú. */
+const TextSizes: readonly number[] = [MinTableScale, 1.9, 2.1, 2.5, MaxTableScale];
+const nearest = (values: readonly number[], to: number) => values.reduce((best, value) => (Math.abs(value - to) < Math.abs(best - to) ? value : best));
 
 /** Color con el que nace una secuencia de codificación (como en la referencia). */
 export const CodingColor = '#A000C7';
@@ -125,62 +155,77 @@ const Colors: readonly { color: string; label: string }[] = [
  */
 @Component({
   selector: 'app-organizer-panel',
-  imports: [TableComponent, CellDefDirective, HeaderCellDefDirective, InlineTextEditComponent],
+  host: { '(window:resize)': 'rowHeight.set(rowHeightForWindow())' },
+  imports: [IconComponent, TableComponent, CellDefDirective, HeaderCellDefDirective, InlineTextEditComponent, MessageComponent],
   template: `
     <section class="organizer" aria-label="Organizador" (focusin)="onFocusIn()" (focusout)="onFocusOut($event)">
       <header>
-        <span class="title" [title]="workspace()?.name ?? ''">Organizador: {{ workspace()?.name ?? '' }}</span>
-        <button type="button" class="icon" aria-label="Menú del organizador" (click)="openPanelMenu($event)">≡</button>
+        <h2 class="title" [title]="workspace()?.name ?? ''">Proyecto</h2>
+        <button type="button" tbButton="icon" class="icon" title="Más opciones del proyecto" aria-label="Menú del organizador" (click)="openPanelMenu($event)"><tb-icon name="dots" /></button>
+        <button type="button" tbButton="icon" class="icon new" title="Nuevo elemento" aria-label="Nuevo elemento" [disabled]="!workspace()" (click)="openNewMenu($event)"><tb-icon name="add" /></button>
       </header>
-      <div class="tools">
-        <button type="button" class="icon" title="Nuevo elemento" aria-label="Nuevo elemento" [disabled]="!workspace()" (click)="openNewMenu($event)">⊕</button>
-        <button type="button" class="icon" title="Subir a la carpeta superior (Retroceso)" aria-label="Subir a la carpeta superior" [disabled]="!focused().hasParent && !focused().id" (click)="goUp()">⤴</button>
-        <span class="path" [title]="focused().path || '/'">{{ focused().path || '/' }}</span>
-        <span class="spacer"></span>
-        <label class="scale" title="Tamaño del texto de la tabla">
-          <span aria-hidden="true">A↕</span>
-          <input type="range" [min]="minScale" [max]="maxScale" [step]="scaleStep" [value]="tableScale()" aria-label="Tamaño del texto de la tabla"
-            (input)="onScale(+$any($event.target).value)">
-        </label>
-        <button type="button" class="icon" [attr.aria-pressed]="showHidden()" [title]="showHidden() ? 'Ocultar elementos ocultos (Ctrl+Alt+T)' : 'Mostrar elementos ocultos (Ctrl+Alt+T)'"
-          aria-label="Mostrar elementos ocultos" (click)="toggleShowHidden()">◐</button>
-      </div>
-      <div class="search-row">
-        <input class="search" type="search" placeholder="Buscar por nombre, notas o etiquetas" aria-label="Buscar en el organizador"
+      <label class="search-box">
+        <tb-icon name="search" />
+        <input #searchField tbField class="search" type="search" placeholder="Buscar en el proyecto" title="Busca por nombre, notas o etiquetas" aria-label="Buscar en el organizador"
           [value]="search()" (input)="search.set($any($event.target).value)">
-        <button type="button" class="icon" title="Reproducir en pantalla completa" aria-label="Reproducir en pantalla completa" [disabled]="!canPlay(selectionView())" (click)="run(() => playFullScreen(selectionView()[0]))">⛶</button>
-        <button type="button" class="icon" title="Exportar como vídeo" aria-label="Exportar como vídeo" [disabled]="!canExport(selectionView())" (click)="run(() => exportAsVideo(selectionView()))">🎬</button>
-      </div>
-      @if (workspace() && nothingToShow()) {
-        <button type="button" class="empty" (click)="openNewMenu($event)">⊕ Nuevo elemento</button>
+      </label>
+      @if (focused().hasParent || focused().id) {
+        <div class="path-row">
+          <button type="button" tbButton="icon" class="icon" title="Subir a la carpeta superior (Retroceso)" aria-label="Subir a la carpeta superior" (click)="goUp()"><tb-icon name="upFolder" /></button>
+          <span class="path" [title]="focused().path || '/'">{{ focused().path || '/' }}</span>
+        </div>
       }
-      <app-table class="table" [style.--table-cell-font-size]="cellFontSize()" [componentId]="tableId" [columns]="columns" [data]="rows()" [getId]="getId" [getParentId]="getParentId"
+      <app-table class="table" [class.fit]="!allColumns()" [style.--table-cell-font-size]="cellFontSize()" [componentId]="tableId" [baseRowHeight]="rowHeight()" [columns]="columns()" [data]="rows()" [getId]="getId" [getParentId]="getParentId"
         [isVisible]="rowVisible" [isDisabled]="rowDisabled" [hasError]="rowError" [hasWarning]="rowWarning" [isContainer]="rowIsContainer" [isExpanded]="rowExpanded"
         [selectedElementIds]="selectedIds()" [activeElementId]="activeTimelineId()" [showHiddenElements]="showHidden()"
         [disableRowDrag]="false" defaultOrderId="order" [externalSort]="false" [tableScale]="tableScale()"
-        emptyText="Sin elementos: usa ⊕ o arrastra videos aquí."
         (selectElements)="onSelect($event)" (openElement)="onOpen($event)" (contextMenuElements)="onElementMenu($event)"
         (contextMenu)="onBackgroundMenu($event)" (dropRows)="onDropRows($event)" (expansionChanged)="onExpand($event.element, $event.expanded)"
-        (mouseEnterElement)="showPath($event)" (mouseLeaveElement)="hidePath($event)" (renderedElementIds)="onRendered($event)">
-        <ng-template appHeaderCellDef="visible"><span title="Visibilidad" aria-label="Visibilidad">👁</span></ng-template>
+        (renderedElementIds)="onRendered($event)">
+        <div tableEmpty class="empty" (click)="$event.stopPropagation()"
+          (keydown.enter)="$event.stopPropagation()" (keydown.space)="$event.stopPropagation()">
+          @if (search().trim()) {
+            <tb-icon name="search" />
+            <span role="status">Sin coincidencias</span>
+            <button type="button" tbButton="quiet" (click)="search.set(''); searchField.focus()">Limpiar búsqueda</button>
+          } @else if (workspace()) {
+            <tb-icon name="folderOpen" />
+            @if (rows().length && nothingToShow()) {
+              <span role="status">Todos los elementos están ocultos</span>
+              <button type="button" tbButton="quiet" (click)="toggleShowHidden()">Ver elementos ocultos</button>
+            } @else {
+              <span role="status">{{ focused().id ? 'Carpeta vacía' : 'Proyecto vacío' }}</span>
+              <button type="button" tbButton="quiet" (click)="openNewMenu($event)"><tb-icon name="add" /> Nuevo elemento</button>
+            }
+          }
+        </div>
+        <ng-template appHeaderCellDef="visible"><span title="Visibilidad" aria-label="Visibilidad"><tb-icon name="eye" /></span></ng-template>
         <ng-template appCellDef="color" let-row="row" let-isSelected="isSelected">
           <button type="button" class="swatch" [style.background]="row.color" [attr.aria-label]="'Color de ' + row.name"
             (click)="onSwatchClick($event, $any(row), isSelected)"></button>
         </ng-template>
-        <ng-template appCellDef="name" let-row="row" let-isSelected="isSelected" let-toggle="toggle">
-          <span class="name" [style.padding-left.px]="depth($any(row)) * 14">
-            @if (row.kind === 'container') {
-              <span class="chevron" role="button" [attr.aria-label]="row.expanded ? 'Plegar' : 'Desplegar'" (pointerdown)="$event.stopPropagation(); toggle()" (click)="$event.stopPropagation()">{{ row.expanded ? '▾' : '▸' }}</span>
-            } @else { <span class="chevron"></span> }
+        <ng-template appCellDef="name" let-row="row" let-node="node" let-isSelected="isSelected" let-toggle="toggle">
+          <span class="name" [class.folder]="node.isContainer" [class.nested]="node.level > 0" [style.--level]="node.level"
+            [attr.aria-current]="activeTimelineId() === row._id ? 'true' : null">
+            @if (node.expandable) {
+              <button type="button" tbButton="icon" class="chevron" [attr.aria-label]="(node.expanded ? 'Plegar ' : 'Desplegar ') + row.name"
+                [attr.aria-expanded]="node.expanded" (click)="$event.stopPropagation(); toggle()" (dblclick)="$event.stopPropagation()"
+                (keydown.enter)="$event.stopPropagation()" (keydown.space)="$event.stopPropagation()">
+                <tb-icon [name]="node.expanded ? 'down' : 'frameForward'" />
+              </button>
+            }
             @if (row.error || row.warning) {
               <span class="kind" [class]="row.kind" [class.error]="row.error" [class.warning]="row.warning" role="button" tabindex="-1"
                 [attr.aria-label]="row.error ? 'Falta el archivo de video: enlazar' : 'Conviene convertir este video'"
                 [title]="row.error ? 'Falta el archivo de video. Clic para enlazarlo' : 'Conviene convertir este video. Clic para convertirlo'"
-                (pointerup)="$event.stopPropagation(); onStatusIconClick($any(row))">{{ icon($any(row)) }}</span>
+                (pointerup)="$event.stopPropagation(); onStatusIconClick($any(row))"><tb-icon [name]="icon($any(row))" /></span>
             } @else {
-              <span class="kind" [class]="row.kind" aria-hidden="true">{{ icon($any(row)) }}</span>
+              <span class="kind" [class]="row.kind" [style.color]="row.color === '#ffffff' ? null : row.color" aria-hidden="true">
+                <tb-icon [name]="node.expandable && node.expanded ? 'folderOpen' : icon($any(row))" />
+              </span>
             }
-            <app-inline-text-edit [attr.data-element-id]="row._id" [value]="row.name" [isRowSelected]="isSelected" (committed)="commit($any(row), 'name', $event)" />
+            <app-inline-text-edit [attr.data-element-id]="row._id" [value]="row.name" [hint]="nameHint($any(row))" [isRowSelected]="isSelected" (committed)="commit($any(row), 'name', $event)" />
+            @if (row.minute) { <span class="minute" [title]="'Empieza en el ' + row.minute + ' del partido'">{{ row.minute }}</span> }
           </span>
         </ng-template>
         <ng-template appCellDef="notes" let-row="row" let-isSelected="isSelected">
@@ -191,7 +236,7 @@ const Colors: readonly { color: string; label: string }[] = [
         </ng-template>
         <ng-template appCellDef="visible" let-row="row">
           <button type="button" class="eye" [attr.aria-pressed]="row.visible" [attr.aria-label]="(row.visible ? 'Ocultar ' : 'Mostrar ') + row.name"
-            (click)="$event.stopPropagation(); setVisible([$any(row).element], !row.visible)">{{ row.visible ? '👁' : '◌' }}</button>
+            (click)="$event.stopPropagation(); setVisible([$any(row).element], !row.visible)"><tb-icon [name]="row.visible ? 'eye' : 'hidden'" /></button>
         </ng-template>
       </app-table>
       @if (colorEditor(); as editor) {
@@ -202,38 +247,48 @@ const Colors: readonly { color: string; label: string }[] = [
           <div class="color-actions"><button type="button" (click)="cancelColor()">Cancelar</button><button type="button" (click)="applyColor()">Aplicar</button></div>
         </div>
       }
-      @if (error()) { <p role="alert" class="error">{{ error() }}</p> }
+      <tb-message [text]="error()" [closable]="true" (closed)="error.set('')"/>
     </section>
   `,
   styles: `
     :host { display: block; min-width: 0; }
     .organizer { display: flex; flex-direction: column; gap: .35rem; }
-    header { display: flex; align-items: center; gap: .4rem; }
-    .title { flex: 1; font-weight: 600; color: #0b7f93; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .tools { display: flex; align-items: center; gap: .3rem; min-width: 0; }
-    .icon { min-width: 2rem; font-size: 1rem; }
-    .icon[aria-pressed="true"] { background: #08788a; color: #fff; }
-    .path { font-size: .8rem; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .spacer { flex: 1; }
-    .search-row { display: flex; align-items: center; gap: .3rem; }
-    .search { flex: 1; min-width: 0; box-sizing: border-box; }
-    .scale { display: inline-flex; align-items: center; gap: .2rem; font-size: .8rem; }
-    .scale input { width: 4.5rem; margin: 0; }
-    .empty { align-self: flex-start; }
+    header, .path-row { display: flex; align-items: center; gap: .3rem; min-width: 0; }
+    .title { flex: 1; min-width: 0; margin: 0; padding-left: .3em; font-size: var(--title, 1.1rem); font-weight: 600; }
+    .icon { min-width: var(--control, 2rem); }
+    .path { font-size: var(--label, .8rem); opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .search-box { position: relative; display: flex; align-items: center; margin-block: .3rem .5rem; }
+    .search-box tb-icon { position: absolute; left: .65em; opacity: .8; }
+    .search { flex: 1; min-width: 0; box-sizing: border-box; padding-left: 2.5em !important; }
+    .empty { display: grid; justify-items: center; gap: 8px; text-align: center; padding: 18px 8px; }
+    .empty > tb-icon { --icon: 27px; }
     .table { height: 16rem; }
-    .name { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; }
-    .chevron { width: .9rem; text-align: center; cursor: pointer; }
-    .kind { width: 1.1rem; text-align: center; }
-    .kind.coding { color: #9b2fae; font-weight: 700; }
+    .name {
+      --indent: min(calc(var(--level) * 1.4em), 30%);
+      display: flex; align-items: center; gap: .55em; position: relative;
+      box-sizing: border-box; width: 100%; min-width: 0; padding-left: var(--indent);
+    }
+    .name.nested::before {
+      content: ''; position: absolute; top: 0; bottom: 0; left: calc(var(--indent) - .84em);
+      width: 1px; background: var(--edge, #cbd4d7); pointer-events: none;
+    }
+    .folder { font-weight: 600; }
+    .name app-inline-text-edit { flex: 1 1 auto; min-width: 0; }
+    .minute { flex: none; font-size: .86em; font-variant-numeric: tabular-nums; color: var(--muted, inherit); }
+    .name .chevron[tbButton] {
+      --icon: 1.1em; flex: none; display: inline-flex; align-items: center; justify-content: center;
+      width: 1.4em; min-height: 0; height: calc(var(--table-row-height) - 4px);
+      padding: 0; margin: 0 -.35em 0 -.15em; color: var(--muted, inherit); font-size: inherit; cursor: pointer;
+    }
+    .kind { display: inline-flex; flex: none; --icon: 1.32em; }
     .kind.error, .kind.warning { cursor: pointer; }
-    .swatch { width: .8rem; height: .8rem; min-width: 0; padding: 0; border-radius: 50%; border: 1px solid #8a8f98; cursor: pointer; }
-    .eye { padding: 0 .2rem; background: none; border: none; cursor: pointer; }
+    .swatch { flex: none; box-sizing: border-box; width: .85em; height: .85em; min-width: 0; margin: 0 auto; padding: 0 !important; border-radius: 50%; border: 1px solid #8a8f98 !important; cursor: pointer; }
+    .eye { display: inline-flex; padding: 0 .2rem; background: none; border: none; cursor: pointer; --icon: 1.1em; }
     .color-editor { position: fixed; z-index: 1000; width: 13rem; padding: .65rem; display: grid; gap: .45rem; color: #e5edf7; background: #111a2b; border: 1px solid #4f6079; border-radius: .35rem; box-shadow: 0 .5rem 1.5rem #0008; }
     .color-editor label { display: grid; grid-template-columns: 4.5rem 1fr; align-items: center; gap: .4rem; }
     .color-editor input[type="color"] { width: 100%; min-height: 2rem; }
     .color-editor output { text-align: right; font-variant-numeric: tabular-nums; }
     .color-actions { display: flex; justify-content: flex-end; gap: .4rem; }
-    .error { color: #b42318; margin: 0; }
   `,
 })
 export class OrganizerPanelComponent {
@@ -261,7 +316,6 @@ export class OrganizerPanelComponent {
   private readonly layout = inject(FlexibleLayoutService);
   private readonly storage = inject(LocalStorageService);
   private readonly shortcuts = inject(ShortcutService);
-  private readonly statusBar = inject(StatusBarService);
   private readonly exports = inject(ExportVideoService);
   private readonly containerExports = inject(ExportContainerService);
   private readonly showcase = inject(ShowcaseService);
@@ -281,12 +335,13 @@ export class OrganizerPanelComponent {
   protected readonly scaleStep = TableScaleStep;
   private scaleSaveTimer: ReturnType<typeof setTimeout> | null = null;
   /** La letra crece con el zoom, en la misma proporción que la fila (como en la referencia). */
-  protected readonly cellFontSize = computed(() => `${CellFontPixels * rowHeightForScale(this.tableScale(), 1)}px`);
+  protected readonly cellFontSize = computed(() => `calc(var(--body, ${CellFontPixels}px) * ${rowHeightForScale(this.tableScale(), 1)})`);
+  protected readonly rowHeightForWindow = rowHeightForWindow;
+  protected readonly rowHeight = signal(rowHeightForWindow());
   private renderedIds: readonly string[] = [];
   protected readonly error = signal('');
   private colorTarget: OrganizerElement | null = null;
   protected readonly colorEditor = signal<{ color: string; opacity: number; x: number; y: number } | null>(null);
-  private pathMessageId: string | null = null;
 
   private readonly workspaceId$ = toObservable(computed(() => this.workspace()?.id ?? null));
   private readonly elements = toSignal(this.workspaceId$.pipe(switchMap((id) => (id ? this.organizer.getElements$ByWorkspaceId(id) : of([])))), { initialValue: [] as OrganizerElement[] });
@@ -297,11 +352,14 @@ export class OrganizerPanelComponent {
   /** La selección actual (para los botones de la barra). */
   protected readonly selectionView = computed(() => this.selected());
 
-  /** Siempre las mismas columnas, en el mismo orden que el organizador de referencia. */
-  protected readonly columns: TableColumn<OrganizerRow>[] = [
-    { id: 'color', label: '', type: ColumnType.Color, width: 26, sortable: false, actionable: true },
-    { id: 'name', label: 'Nombre', type: ColumnType.Expandable, width: 220, actionable: true },
-    { id: 'editableLength', label: 'Duración', type: ColumnType.Time, width: 80 },
+  /** «Ver todas las columnas» del menú: sin ella, solo nombre y duración, que es lo que cabe en el panel. */
+  protected readonly allColumns = signal(false);
+  protected readonly columns = computed(() => (this.allColumns() ? this.everyColumn : this.fewColumns));
+  /** Siempre en el mismo orden que el organizador de referencia. */
+  private readonly everyColumn: TableColumn<OrganizerRow>[] = [
+    { id: 'name', label: 'Nombre', type: ColumnType.Expandable, width: 130, track: `max(${em(8)}, 100cqw - ${durationTrack})`, actionable: true },
+    { id: 'editableLength', label: 'Duración', type: ColumnType.Time, width: 96, track: durationTrack, format: organizerDuration },
+    { id: 'color', label: 'Color', type: ColumnType.Color, width: 58, sortable: false, actionable: true },
     { id: 'fps', label: 'FPS', type: ColumnType.Number, width: 56, format: (value) => (value === null || value === undefined ? '' : Number(value).toLocaleString('es', { minimumFractionDigits: 1, maximumFractionDigits: 2 })) },
     { id: 'resolution', label: 'Resolución', type: ColumnType.Text, width: 90 },
     { id: 'notes', label: 'Notas', type: ColumnType.Text, width: 140, actionable: true },
@@ -309,6 +367,10 @@ export class OrganizerPanelComponent {
     { id: 'visible', label: '', type: ColumnType.CheckboxEye, width: 30, sortable: false, actionable: true },
     { id: 'filePath', label: 'Ruta del archivo', type: ColumnType.Text, width: 240 },
     { id: 'dateUpdate', label: 'Última modificación', type: ColumnType.Date, width: 140 },
+  ];
+  private readonly fewColumns: TableColumn<OrganizerRow>[] = [
+    { ...this.everyColumn[0], track: 'minmax(0, 1fr)' },
+    { ...this.everyColumn[1], track: durationTrack },
   ];
 
   /** Lo que se ve: el contenido de la carpeta abierta (toda su rama), filtrado por el buscador. */
@@ -321,14 +383,19 @@ export class OrganizerPanelComponent {
     if (text) elements = elements.filter((e) => e.name.toLowerCase().includes(text) || (e.notes ?? '').toLowerCase().includes(text) || (e.tags ?? []).some((tag) => tag.toLowerCase().includes(text)));
     const ids = new Set(elements.map((e) => e._id));
     const children = new Map<string, OrganizerElement[]>();
-    for (const e of all) if (e.parentId) children.set(e.parentId, [...(children.get(e.parentId) ?? []), e]);
+    for (const e of all) {
+      if (!e.parentId) continue;
+      const siblings = children.get(e.parentId);
+      if (siblings) siblings.push(e);
+      else children.set(e.parentId, [e]);
+    }
     return elements.map((element) => {
       const media = isTimelineElement(element) ? element.medias[0] : undefined;
       return {
         _id: element._id,
         // Lo que está por encima de lo visible queda como raíz (al entrar en una carpeta o al buscar).
         parentId: element.parentId && ids.has(element.parentId) && element.parentId !== containerId ? element.parentId : null,
-        element, name: element.name, kind: organizerKind(element), color: element.color || '#ffffff',
+        element, name: element.name, minute: clipMinute(element), kind: organizerKind(element), color: element.color || '#ffffff',
         editableLength: getEditableLength(element, children),
         fps: isTimelineElement(element) && element.fps ? Math.round(element.fps * 100) / 100 : null,
         resolution: isTimelineElement(element) && element.width ? `${element.width}x${element.height}` : '',
@@ -344,11 +411,6 @@ export class OrganizerPanelComponent {
   });
 
   protected readonly nothingToShow = computed(() => organizerNothingToShow(this.rows(), this.showHidden()));
-  private readonly depths = computed(() => {
-    const byId = new Map(this.rows().map((row) => [row._id, row]));
-    const depth = (row: OrganizerRow): number => (row.parentId && byId.has(row.parentId) ? depth(byId.get(row.parentId)!) + 1 : 0);
-    return new Map(this.rows().map((row) => [row._id, depth(row)]));
-  });
 
   protected readonly getId = (row: OrganizerRow) => row._id;
   protected readonly getParentId = (row: OrganizerRow) => row.parentId;
@@ -359,7 +421,6 @@ export class OrganizerPanelComponent {
   protected readonly rowIsContainer = (row: OrganizerRow) => row.kind === 'container';
   protected readonly rowExpanded = (row: OrganizerRow) => row.expanded;
   protected readonly icon = organizerIcon;
-  protected readonly depth = (row: OrganizerRow) => this.depths().get(row._id) ?? 0;
 
   constructor() {
     // Al cambiar de proyecto se limpia el buscador (la carpeta abierta la guarda el servicio por proyecto).
@@ -370,6 +431,7 @@ export class OrganizerPanelComponent {
     // "Mostrar ocultos" es una preferencia de la app, como en la referencia.
     this.storage.app.data$.pipe(takeUntilDestroyed()).subscribe((data) => {
       this.showHidden.set(!!data.organizerViewHidden);
+      this.allColumns.set(!!data.organizerAllColumns);
       if (!this.scaleSaveTimer) this.tableScale.set(data.organizerTableScale || MinTableScale);
     });
     const descriptors = this.shortcutDescriptors();
@@ -377,7 +439,6 @@ export class OrganizerPanelComponent {
     inject(DestroyRef).onDestroy(() => {
       this.shortcuts.disableComponentId(ComponentId);
       this.shortcuts.removeByComponentId(ComponentId, descriptors);
-      this.hidePath();
       if (this.scaleSaveTimer) clearTimeout(this.scaleSaveTimer);
     });
   }
@@ -519,18 +580,11 @@ export class OrganizerPanelComponent {
     });
   }
 
-  /** La ruta del archivo (o el problema) en la barra de estado al pasar por una fila. */
-  protected showPath(row: OrganizerRow): void {
-    this.hidePath();
-    if (row.kind === 'container') return;
-    this.pathMessageId = `organizer-path-${row._id}`;
-    const message = row.error ? (row.filePath ? `Falta el archivo: ${row.filePath}` : 'Sin archivo de video') : row.filePath;
-    if (message) this.statusBar.setMessage(this.pathMessageId, message);
-  }
-
-  protected hidePath(_row?: OrganizerRow): void {
-    if (this.pathMessageId) this.statusBar.unsetMessage(this.pathMessageId);
-    this.pathMessageId = null;
+  /** Texto emergente del nombre: debajo, la ruta de su archivo o que falta. */
+  protected nameHint(row: OrganizerRow): string {
+    if (row.kind === 'container') return row.name;
+    const file = row.error ? (row.filePath ? `Falta el archivo: ${row.filePath}` : 'Sin archivo de video') : row.filePath;
+    return [row.name, row.minute && `Empieza en el ${row.minute} del partido`, row.tagsText && `Etiquetas: ${row.tagsText}`, row.notes, file].filter(Boolean).join('\n');
   }
 
   // -- Edición en la fila -----------------------------------------------------------
@@ -807,7 +861,15 @@ export class OrganizerPanelComponent {
       ...(this.tabCount() > 1 ? [{ id: 'close-tab', label: 'Cerrar pestaña' }] : []),
       { id: ContextMenuSeparator, label: '' },
       { id: 'reveal-workspace', label: 'Mostrar proyecto en el explorador', disabled: !this.workspace() },
-    ] }, (id) => this.run(() => this.action(id, [])));
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'play-full-screen', label: 'Reproducir en pantalla completa', shortcut: GeneralShortcutAction.PlayInFullScreen, disabled: !this.canPlay(this.selectionView()) },
+      { id: 'export', label: 'Exportar como vídeo…', shortcut: WorkspaceShortcutAction.ExportAsVideo, disabled: !this.canExport(this.selectionView()) },
+      { id: ContextMenuSeparator, label: '' },
+      this.showHiddenItem(),
+      { id: 'all-columns', label: 'Ver todas las columnas', checked: this.allColumns() },
+      { id: 'text-size', label: 'Tamaño del texto', children: TextSizes.map((scale) => (
+        { id: `scale-${scale}`, label: `${Math.round(rowHeightForScale(scale, 100))} %`, keepOpen: true, checked: scale === nearest(TextSizes, this.tableScale()) })) },
+    ] }, (id) => (id === 'all-columns' ? this.storage.app.setOrganizerAllColumns(!this.allColumns()) : id.startsWith('scale-') ? this.onScale(Number(id.slice(6))) : this.run(() => this.action(id, this.selectionView()))));
   }
 
   /** Clic derecho en vacío: pegar (si hay algo copiado), nuevo elemento y ver ocultos. */

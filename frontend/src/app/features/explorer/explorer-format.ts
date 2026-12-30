@@ -13,11 +13,11 @@ export function formatShortClock(ms: number): string {
   return h ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-/** «Hoy», «Ayer» o «Hace 9 día(s)», como «Último uso» de la referencia. */
+/** «Hoy», «Ayer» o «Hace 9 días», como «Último uso» de la referencia. */
 export function relativeDay(time: number, now = Date.now()): string {
   const start = (t: number) => new Date(new Date(t).toDateString()).getTime();
   const days = Math.round((start(now) - start(time)) / 86_400_000);
   if (days <= 0) return 'Hoy';
   if (days === 1) return 'Ayer';
-  return `Hace ${days} día(s)`;
+  return `Hace ${days} días`;
 }

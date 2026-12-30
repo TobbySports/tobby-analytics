@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { matchesCodingEventQuery, type CodingEventRow } from './coding-events-table.component';
 
 const row: CodingEventRow = {
-  id: 'event|ABC-123', codeId: 'code|gol', code: 'Gol local', start: 1000, end: 2000, duration: 1000,
+  id: 'event|ABC-123', codeId: 'code|gol', color: '#2e4580', code: 'Gol local', start: 1000, end: 2000, duration: 1000,
   notes: 'Remate con pierna derecha', tags: 'Primer tiempo, Área', tagIds: ['tag|pt', 'tag|area'],
 };
 

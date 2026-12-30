@@ -7,6 +7,8 @@
 //! con RANSAC. Si el resultado es imposible entre cuadros seguidos, o hay corte de
 //! plano, se toma "sin movimiento".
 
+use std::sync::OnceLock;
+
 use super::appearance::{RgbImage, rgb_to_hsv};
 use super::geometry::{BoxPx, CameraMotion};
 
@@ -21,10 +23,15 @@ const LK_ITERATIONS: usize = 30;
 const RANSAC_THRESHOLD: f32 = 2.0;
 const RANSAC_ITERATIONS: usize = 2000;
 const FORWARD_BACKWARD_THRESHOLD: f32 = 1.5;
+/// Lo mismo, mas estricto, para las parejas que se entregan una a una.
+const MATCH_THRESHOLD: f32 = 0.5;
 const MIN_MOTION_INLIERS: usize = 18;
 const MIN_MOTION_INLIER_RATIO: f64 = 0.55;
 const MIN_MOTION_SPAN_X: f32 = 0.25;
 const MIN_MOTION_SPAN_Y: f32 = 0.12;
+/// Parte de las esquinas que se sigue aunque la imagen cambie mucho si no hubo un corte. En un
+/// giro rapido de una transmision fue mas del 80 % y en un corte, el 15 %.
+const CONTINUOUS_RATIO: f64 = 0.5;
 
 #[derive(Debug, Clone)]
 pub struct Gray {
@@ -102,6 +109,31 @@ pub fn gray_resized(img: &RgbImage, height: usize) -> Gray {
     let width = ((img.width as f32 * scale) as usize).max(1);
     let xs = axis_weights(img.width, width);
     let ys = axis_weights(img.height, height);
+    let mut data = vec![0.0; width * height];
+    // Dos franjas a la vez: es de lo mas pesado de cada cuadro.
+    let half = height / 2;
+    let (top, bottom) = data.split_at_mut(half * width);
+    let priority = crate::pacing::Priority::current();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            priority.apply();
+            gray_rows(img, &xs, &ys[..half], top);
+        });
+        gray_rows(img, &xs, &ys[half..], bottom);
+    });
+    Gray {
+        data,
+        width,
+        height,
+    }
+}
+
+fn gray_rows(
+    img: &RgbImage,
+    xs: &[(usize, usize, f32)],
+    ys: &[(usize, usize, f32)],
+    out: &mut [f32],
+) {
     // Primero el gris de las filas que hacen falta, despues la interpolacion.
     let luma = |row: usize| -> Vec<f32> {
         let base = row * img.width * 3;
@@ -110,25 +142,19 @@ pub fn gray_resized(img: &RgbImage, height: usize) -> Gray {
             .map(|p| 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]))
             .collect()
     };
-    let mut data = Vec::with_capacity(width * height);
     let mut cache: Option<(usize, Vec<f32>)> = None;
-    for &(y0, y1, wy) in &ys {
+    for (&(y0, y1, wy), out) in ys.iter().zip(out.chunks_exact_mut(xs.len())) {
         let r0 = match cache.take() {
             Some((r, v)) if r == y0 => v,
             _ => luma(y0),
         };
         let r1 = if y1 == y0 { r0.clone() } else { luma(y1) };
-        for &(x0, x1, wx) in &xs {
+        for (&(x0, x1, wx), out) in xs.iter().zip(out) {
             let top = r0[x0] + (r0[x1] - r0[x0]) * wx;
             let bottom = r1[x0] + (r1[x1] - r1[x0]) * wx;
-            data.push(top + (bottom - top) * wy);
+            *out = top + (bottom - top) * wy;
         }
         cache = Some((y1, r1));
-    }
-    Gray {
-        data,
-        width,
-        height,
     }
 }
 
@@ -167,8 +193,15 @@ pub fn scene_change(prev: &[[u8; 3]], cur: &[[u8; 3]]) -> f64 {
     total as f64 / (prev.len() * 3) as f64
 }
 
-/// Esquinas de Shi-Tomasi (minimo autovalor del tensor de estructura en 3x3).
-fn good_features(img: &Gray, mask: &[bool]) -> Vec<(f32, f32)> {
+/// Casillas en las que se reparten las esquinas (ancho por alto), y lo minimo que tiene que
+/// resaltar una: medio nivel de gris por pixel.
+const SPREAD: (usize, usize) = (8, 5);
+const FAINTEST: f32 = 100.0;
+
+/// Esquinas de Shi-Tomasi (minimo autovalor del tensor de estructura en 3x3). Con `spread` solo
+/// la mitad son las mas marcadas y las demas se reparten por toda la imagen: si no, el marcador de
+/// la transmision, que resalta mucho y no se mueve con la camara, tapa las del cesped.
+fn good_features(img: &Gray, mask: &[bool], most: usize, spread: bool) -> Vec<(f32, f32)> {
     let (w, h) = (img.width, img.height);
     if w < 5 || h < 5 {
         return Vec::new();
@@ -176,13 +209,21 @@ fn good_features(img: &Gray, mask: &[bool]) -> Vec<(f32, f32)> {
     let d = &img.data;
     let mut ix = vec![0.0f32; w * h];
     let mut iy = vec![0.0f32; w * h];
+    // Las tres filas alrededor de `y`, de a tres vecinos: asi el compilador procesa varios
+    // pixeles por instruccion.
+    fn around(d: &[f32], w: usize, y: usize) -> impl Iterator<Item = [&[f32]; 3]> {
+        d[(y - 1) * w..y * w]
+            .windows(3)
+            .zip(d[y * w..(y + 1) * w].windows(3))
+            .zip(d[(y + 1) * w..(y + 2) * w].windows(3))
+            .map(|((u, c), l)| [u, c, l])
+    }
     for y in 1..h - 1 {
-        let (u, c, l) = ((y - 1) * w, y * w, (y + 1) * w);
-        for x in 1..w - 1 {
-            ix[c + x] = (d[u + x + 1] + 2.0 * d[c + x + 1] + d[l + x + 1])
-                - (d[u + x - 1] + 2.0 * d[c + x - 1] + d[l + x - 1]);
-            iy[c + x] = (d[l + x - 1] + 2.0 * d[l + x] + d[l + x + 1])
-                - (d[u + x - 1] + 2.0 * d[u + x] + d[u + x + 1]);
+        let inner = y * w + 1..(y + 1) * w - 1;
+        let out = ix[inner.clone()].iter_mut().zip(&mut iy[inner]);
+        for ((ix, iy), [u, c, l]) in out.zip(around(d, w, y)) {
+            *ix = (u[2] + 2.0 * c[2] + l[2]) - (u[0] + 2.0 * c[0] + l[0]);
+            *iy = (l[0] + 2.0 * l[1] + l[2]) - (u[0] + 2.0 * u[1] + u[2]);
         }
     }
     // Productos y suma 3x3 separable (horizontal y despues vertical).
@@ -190,33 +231,47 @@ fn good_features(img: &Gray, mask: &[bool]) -> Vec<(f32, f32)> {
     let mut sb = vec![0.0f32; w * h];
     let mut sc = vec![0.0f32; w * h];
     for y in 0..h {
-        let r = y * w;
-        for x in 1..w - 1 {
-            let (k0, k1, k2) = (r + x - 1, r + x, r + x + 1);
-            sa[k1] = ix[k0] * ix[k0] + ix[k1] * ix[k1] + ix[k2] * ix[k2];
-            sb[k1] = ix[k0] * iy[k0] + ix[k1] * iy[k1] + ix[k2] * iy[k2];
-            sc[k1] = iy[k0] * iy[k0] + iy[k1] * iy[k1] + iy[k2] * iy[k2];
+        let row = y * w..(y + 1) * w;
+        let inner = y * w + 1..(y + 1) * w - 1;
+        let out = sa[inner.clone()]
+            .iter_mut()
+            .zip(&mut sb[inner.clone()])
+            .zip(&mut sc[inner]);
+        let near = ix[row.clone()].windows(3).zip(iy[row].windows(3));
+        for (((sa, sb), sc), (gx, gy)) in out.zip(near) {
+            *sa = gx[0] * gx[0] + gx[1] * gx[1] + gx[2] * gx[2];
+            *sb = gx[0] * gy[0] + gx[1] * gy[1] + gx[2] * gy[2];
+            *sc = gy[0] * gy[0] + gy[1] * gy[1] + gy[2] * gy[2];
         }
     }
     let mut response = vec![0.0f32; w * h];
     let mut max_r = 0.0f32;
     for y in 2..h - 2 {
-        let (u, c, l) = ((y - 1) * w, y * w, (y + 1) * w);
-        for x in 2..w - 2 {
-            let a = sa[u + x] + sa[c + x] + sa[l + x];
-            let b = sb[u + x] + sb[c + x] + sb[l + x];
-            let cc = sc[u + x] + sc[c + x] + sc[l + x];
-            let r = (a + cc) / 2.0 - (((a - cc) / 2.0).powi(2) + b * b).sqrt();
-            response[c + x] = r;
-            if mask[c + x] && r > max_r {
-                max_r = r;
-            }
+        let sums = around(&sa, w, y).zip(around(&sb, w, y)).zip(around(&sc, w, y));
+        let inner = y * w + 1..(y + 1) * w - 1;
+        for (r, (([a0, a1, a2], [b0, b1, b2]), [c0, c1, c2])) in
+            response[inner].iter_mut().zip(sums)
+        {
+            let a = a0[1] + a1[1] + a2[1];
+            let b = b0[1] + b1[1] + b2[1];
+            let cc = c0[1] + c1[1] + c2[1];
+            *r = (a + cc) / 2.0 - (((a - cc) / 2.0).powi(2) + b * b).sqrt();
+        }
+        // El borde de dos pixeles no cuenta.
+        response[y * w + 1] = 0.0;
+        response[(y + 1) * w - 2] = 0.0;
+        for (&r, _) in response[y * w..(y + 1) * w]
+            .iter()
+            .zip(&mask[y * w..(y + 1) * w])
+            .filter(|&(_, &free)| free)
+        {
+            max_r = max_r.max(r);
         }
     }
     if max_r <= 0.0 {
         return Vec::new();
     }
-    let threshold = QUALITY * max_r;
+    let threshold = if spread { FAINTEST } else { QUALITY * max_r };
     let mut candidates = Vec::new();
     for y in 2..h - 2 {
         for x in 2..w - 2 {
@@ -240,7 +295,18 @@ fn good_features(img: &Gray, mask: &[bool]) -> Vec<(f32, f32)> {
     let (gw, gh) = (w / cell + 1, h / cell + 1);
     let mut grid: Vec<Vec<(f32, f32)>> = vec![Vec::new(); gw * gh];
     let mut out = Vec::new();
-    for (_, x, y) in candidates {
+    let mut room = [most.div_ceil(SPREAD.0 * SPREAD.1); SPREAD.0 * SPREAD.1];
+    let strong = if spread {
+        let clear = |&(r, ..): &(f32, usize, usize)| r >= QUALITY * max_r;
+        candidates.iter().take_while(|&corner| clear(corner)).count()
+    } else {
+        candidates.len()
+    };
+    for (order, (_, x, y)) in candidates.into_iter().enumerate() {
+        let place = y * SPREAD.1 / h * SPREAD.0 + x * SPREAD.0 / w;
+        if spread && room[place] == 0 && (order >= strong || out.len() >= most / 2) {
+            continue;
+        }
         let (gx, gy) = (x / cell, y / cell);
         let (fx, fy) = (x as f32, y as f32);
         let mut near = false;
@@ -259,7 +325,8 @@ fn good_features(img: &Gray, mask: &[bool]) -> Vec<(f32, f32)> {
         }
         grid[gy * gw + gx].push((fx, fy));
         out.push((fx, fy));
-        if out.len() >= MAX_CORNERS {
+        room[place] = room[place].saturating_sub(1);
+        if out.len() >= most {
             break;
         }
     }
@@ -285,26 +352,27 @@ fn window(img: &Gray, x: f32, y: f32, out: &mut [f32; LK_AREA]) {
         fx * fy,
     );
     let inside = bx >= 0 && by >= 0 && bx + LK_SIDE as i64 + 1 <= w && by + LK_SIDE as i64 + 1 <= h;
-    for r in 0..LK_SIDE {
-        for c in 0..LK_SIDE {
-            let (xx, yy) = (bx + c as i64, by + r as i64);
-            let v = if inside {
-                let k = yy as usize * img.width + xx as usize;
-                w00 * img.data[k]
-                    + w10 * img.data[k + 1]
-                    + w01 * img.data[k + img.width]
-                    + w11 * img.data[k + img.width + 1]
-            } else {
-                let get = |x: i64, y: i64| {
-                    img.data[y.clamp(0, h - 1) as usize * img.width + x.clamp(0, w - 1) as usize]
-                };
-                w00 * get(xx, yy)
-                    + w10 * get(xx + 1, yy)
-                    + w01 * get(xx, yy + 1)
-                    + w11 * get(xx + 1, yy + 1)
-            };
-            out[r * LK_SIDE + c] = v;
+    if inside {
+        let first = by as usize * img.width + bx as usize;
+        for (r, out) in out.chunks_exact_mut(LK_SIDE).enumerate() {
+            let row = first + r * img.width;
+            let top = img.data[row..=row + LK_SIDE].windows(2);
+            let bottom = img.data[row + img.width..=row + img.width + LK_SIDE].windows(2);
+            for (v, (a, b)) in out.iter_mut().zip(top.zip(bottom)) {
+                *v = w00 * a[0] + w10 * a[1] + w01 * b[0] + w11 * b[1];
+            }
         }
+        return;
+    }
+    let get = |x: i64, y: i64| {
+        img.data[y.clamp(0, h - 1) as usize * img.width + x.clamp(0, w - 1) as usize]
+    };
+    for (k, v) in out.iter_mut().enumerate() {
+        let (xx, yy) = (bx + (k % LK_SIDE) as i64, by + (k / LK_SIDE) as i64);
+        *v = w00 * get(xx, yy)
+            + w10 * get(xx + 1, yy)
+            + w01 * get(xx, yy + 1)
+            + w11 * get(xx + 1, yy + 1);
     }
 }
 
@@ -313,14 +381,17 @@ fn gradients(img: &Gray) -> (Gray, Gray) {
     let (w, h) = (img.width, img.height);
     let mut gx = vec![0.0f32; w * h];
     let mut gy = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let l = img.at(x.saturating_sub(1), y);
-            let r = img.at((x + 1).min(w - 1), y);
-            let u = img.at(x, y.saturating_sub(1));
-            let d = img.at(x, (y + 1).min(h - 1));
-            gx[y * w + x] = (r - l) * 0.5;
-            gy[y * w + x] = (d - u) * 0.5;
+    let row = |y: usize| &img.data[y * w..(y + 1) * w];
+    for (y, (gx, gy)) in gx.chunks_exact_mut(w).zip(gy.chunks_exact_mut(w)).enumerate() {
+        let here = row(y);
+        gx[0] = (here[1.min(w - 1)] - here[0]) * 0.5;
+        gx[w - 1] = (here[w - 1] - here[w.saturating_sub(2)]) * 0.5;
+        for (g, near) in gx.iter_mut().skip(1).zip(here.windows(3)) {
+            *g = (near[2] - near[0]) * 0.5;
+        }
+        let (above, below) = (row(y.saturating_sub(1)), row((y + 1).min(h - 1)));
+        for (g, (u, d)) in gy.iter_mut().zip(above.iter().zip(below)) {
+            *g = (d - u) * 0.5;
         }
     }
     (
@@ -337,19 +408,47 @@ fn gradients(img: &Gray) -> (Gray, Gray) {
     )
 }
 
+/// Un cuadro reducido y sus mitades. Los gradientes se calculan una sola vez y sirven para dos
+/// pasos: la vuelta hacia el cuadro anterior y la ida hacia el siguiente.
+struct Pyramid {
+    levels: Vec<Gray>,
+    gradients: OnceLock<Vec<(Gray, Gray)>>,
+}
+
+impl Pyramid {
+    fn new(gray: Gray) -> Self {
+        let mut levels = vec![gray];
+        for _ in 0..LK_LEVELS {
+            let next = levels[levels.len() - 1].downsample();
+            levels.push(next);
+        }
+        Self {
+            levels,
+            gradients: OnceLock::new(),
+        }
+    }
+
+    fn gradients(&self) -> &[(Gray, Gray)] {
+        self.gradients
+            .get_or_init(|| self.levels.iter().map(gradients).collect())
+    }
+}
+
+/// `guess`: cuanto se espera que se haya movido el punto.
 fn track_point(
     prev: &[Gray],
     grads: &[(Gray, Gray)],
     next: &[Gray],
-    px: f32,
-    py: f32,
+    (px, py): (f32, f32),
+    guess: (f32, f32),
 ) -> Option<(f32, f32)> {
     let levels = prev.len();
     let mut i0 = [0.0f32; LK_AREA];
     let mut gx = [0.0f32; LK_AREA];
     let mut gy = [0.0f32; LK_AREA];
     let mut i1 = [0.0f32; LK_AREA];
-    let mut g = (0.0f32, 0.0f32); // desplazamiento acumulado al nivel actual
+    let coarsest = (1u32 << (levels - 1)) as f32;
+    let mut g = (guess.0 / coarsest, guess.1 / coarsest); // desplazamiento acumulado al nivel actual
     for level in (0..levels).rev() {
         let scale = (1u32 << level) as f32;
         let (ux, uy) = (px / scale, py / scale);
@@ -399,19 +498,26 @@ fn track_point(
 }
 
 /// Flujo optico piramidal de Lucas-Kanade, repartido entre los nucleos. `None` si se perdio el punto.
-fn lucas_kanade(prev: &[Gray], next: &[Gray], points: &[(f32, f32)]) -> Vec<Option<(f32, f32)>> {
-    let grads: Vec<(Gray, Gray)> = prev.iter().map(gradients).collect();
+fn lucas_kanade(
+    prev: &Pyramid,
+    next: &Pyramid,
+    points: &[(f32, f32)],
+    guess: (f32, f32),
+) -> Vec<Option<(f32, f32)>> {
+    let grads = prev.gradients();
+    let (prev, next) = (&prev.levels[..], &next.levels[..]);
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .clamp(1, 8);
     let chunk = points.len().div_ceil(threads).max(1);
     let mut out = vec![None; points.len()];
+    let priority = crate::pacing::Priority::current();
     std::thread::scope(|s| {
         for (pts, res) in points.chunks(chunk).zip(out.chunks_mut(chunk)) {
-            let grads = &grads;
             s.spawn(move || {
-                for (&(px, py), r) in pts.iter().zip(res.iter_mut()) {
-                    *r = track_point(prev, grads, next, px, py);
+                priority.apply();
+                for (&point, r) in pts.iter().zip(res.iter_mut()) {
+                    *r = track_point(prev, grads, next, point, guess);
                 }
             });
         }
@@ -557,12 +663,20 @@ fn affine_principal_scales(m: &[f64; 6]) -> Option<(f64, f64)> {
     (minimum.is_finite() && maximum.is_finite() && minimum > 0.0).then_some((minimum, maximum))
 }
 
+/// Un punto del fondo en el cuadro anterior y en el actual, en pixeles del video.
+pub type PointMatch = ([f32; 2], [f32; 2]);
+
 /// Estima el movimiento de camara cuadro a cuadro.
 pub struct CameraEstimator {
-    prev_pyramid: Option<Vec<Gray>>,
+    matches: Vec<PointMatch>,
+    prev_pyramid: Option<Pyramid>,
     prev_hsv: Option<Vec<[u8; 3]>>,
     scene_cut_threshold: f64,
     work_height: usize,
+    corners: usize,
+    /// Movimiento tipico del fondo en el cuadro anterior, si se siguen los paneos rapidos.
+    pan: Option<(f32, f32)>,
+    fast_pans: bool,
 }
 
 /// Resultado de un cuadro.
@@ -584,16 +698,47 @@ impl CameraEstimator {
     /// su resolucion reducida independiente.
     pub fn with_work_height(scene_cut_threshold: f64, work_height: usize) -> Self {
         Self {
+            matches: Vec::new(),
             prev_pyramid: None,
             prev_hsv: None,
             scene_cut_threshold,
             work_height: work_height.clamp(180, WORK_HEIGHT),
+            corners: MAX_CORNERS,
+            pan: None,
+            fast_pans: false,
         }
+    }
+
+    /// Para transmisiones, donde la camara gira rapido y hay rotulos quietos. Reparte las esquinas
+    /// por toda la imagen y busca cada una tambien donde ya iria segun el cuadro anterior: el flujo
+    /// optico solo alcanza unas decenas de pixeles y la imagen sale movida.
+    pub fn with_fast_pans(mut self) -> Self {
+        self.fast_pans = true;
+        self
+    }
+
+    /// Cuantas esquinas del fondo se siguen como maximo. El tiempo es casi proporcional.
+    pub fn with_corners(mut self, most: usize) -> Self {
+        self.corners = most.clamp(MIN_MOTION_INLIERS * 4, MAX_CORNERS);
+        self
+    }
+
+    /// Puntos seguidos con seguridad (ida y vuelta) en el ultimo `step`; vacio tras un corte.
+    pub fn matches(&self) -> &[PointMatch] {
+        &self.matches
     }
 
     /// `boxes`: detecciones del cuadro (se excluyen del fondo), en pixeles originales.
     pub fn step(&mut self, img: &RgbImage, boxes: &[BoxPx]) -> FrameMotion {
-        let gray = gray_resized(img, self.work_height);
+        let priority = crate::pacing::Priority::current();
+        let (gray, hsv) = std::thread::scope(|scope| {
+            let hsv = scope.spawn(|| {
+                priority.apply();
+                small_hsv(img)
+            });
+            let gray = gray_resized(img, self.work_height);
+            (gray, hsv.join().expect("el color reducido no falla"))
+        });
         let scale = self.work_height as f64 / img.height as f64;
         let mut mask = vec![true; gray.width * gray.height];
         for b in boxes {
@@ -611,22 +756,33 @@ impl CameraEstimator {
         for m in &mut mask[..top * gray.width] {
             *m = false;
         }
-        let hsv = small_hsv(img);
         let change = self
             .prev_hsv
             .as_ref()
             .map_or(0.0, |p| scene_change(p, &hsv));
-        let mut pyramid = vec![gray];
-        for _ in 0..LK_LEVELS {
-            let next = pyramid.last().unwrap().downsample();
-            pyramid.push(next);
-        }
+        let pyramid = Pyramid::new(gray);
         let mut camera = CameraMotion::IDENTITY;
         let mut reliable = false;
+        self.matches.clear();
+        let mut change = change;
         if let Some(prev) = &self.prev_pyramid {
-            if change < self.scene_cut_threshold {
-                if let Some(estimated) = estimate(prev, &pyramid, &mask_for(prev, &pyramid, &mask))
-                {
+            let (corners, estimated) =
+                estimate(prev, &pyramid, &mask, self.corners, self.fast_pans, self.pan, &mut self.matches);
+            self.pan = self.fast_pans.then(|| fast_pan(&self.matches)).flatten();
+            // Un giro rapido sobre el publico cambia casi todos los pixeles, pero el fondo se
+            // sigue de un cuadro al otro. En un corte solo sobreviven los rotulos.
+            let suspicious = change >= self.scene_cut_threshold;
+            let followed = estimated.is_some()
+                && self.matches.len() as f64 >= CONTINUOUS_RATIO * corners as f64;
+            if suspicious && !followed {
+                self.matches.clear();
+            } else {
+                let to_video = |v: f32| ((f64::from(v) + 0.5) / scale - 0.5) as f32;
+                for (from, to) in &mut self.matches {
+                    *from = from.map(to_video);
+                    *to = to.map(to_video);
+                }
+                if let Some(estimated) = estimated {
                     camera = estimated;
                     // A pixeles originales y control de valores imposibles.
                     camera.m[2] /= scale;
@@ -641,6 +797,9 @@ impl CameraEstimator {
                         camera = CameraMotion::IDENTITY;
                     }
                 }
+                if suspicious {
+                    change = 0.99 * self.scene_cut_threshold;
+                }
             }
         }
         self.prev_pyramid = Some(pyramid);
@@ -653,35 +812,111 @@ impl CameraEstimator {
     }
 }
 
-// La mascara de fondo se calcula sobre el cuadro actual (como el prototipo).
-fn mask_for<'a>(_prev: &[Gray], _cur: &[Gray], mask: &'a [bool]) -> &'a [bool] {
-    mask
+/// Movimiento afin del fondo. Deja en `matches` las parejas que coinciden de ida y de vuelta.
+/// `mask`: fondo segun el cuadro actual (como el prototipo). Tambien dice cuantas esquinas busco.
+fn estimate(
+    prev: &Pyramid,
+    cur: &Pyramid,
+    mask: &[bool],
+    corners: usize,
+    spread: bool,
+    pan: Option<(f32, f32)>,
+    matches: &mut Vec<PointMatch>,
+) -> (usize, Option<CameraMotion>) {
+    let points = good_features(&prev.levels[0], mask, corners, spread);
+    let motion = (points.len() >= 12).then(|| follow_corners(prev, cur, &points, pan, matches));
+    (points.len(), motion.flatten())
 }
 
-fn estimate(prev: &[Gray], cur: &[Gray], mask: &[bool]) -> Option<CameraMotion> {
-    let points = good_features(&prev[0], mask);
-    if points.len() < 12 {
+/// Donde esta cada punto en el cuadro siguiente y a cuanto vuelve de donde salio (al cuadrado).
+///
+/// La comprobacion ida-vuelta evita aceptar una esquina que LK encontro en otra textura parecida
+/// durante un paneo, una oclusion o desenfoque.
+fn round_trip(
+    prev: &Pyramid,
+    cur: &Pyramid,
+    points: &[(f32, f32)],
+    guess: (f32, f32),
+) -> Vec<Option<((f32, f32), f32)>> {
+    let forward = lucas_kanade(prev, cur, points, guess);
+    let there: Vec<_> = forward.iter().flatten().copied().collect();
+    let mut back = lucas_kanade(cur, prev, &there, (-guess.0, -guess.1)).into_iter();
+    points
+        .iter()
+        .zip(forward)
+        .map(|(p, q)| {
+            let q = q?;
+            let back = back.next().flatten()?;
+            let error_sq = (back.0 - p.0).powi(2) + (back.1 - p.1).powi(2);
+            (error_sq <= FORWARD_BACKWARD_THRESHOLD.powi(2)).then_some((q, error_sq))
+        })
+        .collect()
+}
+
+/// Diferencia media entre lo que rodea a un punto y al sitio donde se cree que esta.
+fn mismatch(prev: &Gray, cur: &Gray, p: (f32, f32), q: (f32, f32)) -> f32 {
+    let (mut a, mut b) = ([0.0f32; LK_AREA], [0.0f32; LK_AREA]);
+    window(prev, p.0, p.1, &mut a);
+    window(cur, q.0, q.1, &mut b);
+    a.iter().zip(&b).map(|(a, b)| (a - b).abs()).sum::<f32>() / LK_AREA as f32
+}
+
+/// Movimiento tipico de los puntos que no estan quietos, si es un paneo rapido. Los rotulos de la
+/// transmision no se mueven con la camara.
+fn fast_pan(matches: &[PointMatch]) -> Option<(f32, f32)> {
+    const FAST_PX: f32 = 8.0;
+    let mut moving: [Vec<f32>; 2] = Default::default();
+    for (a, b) in matches {
+        let (x, y) = (b[0] - a[0], b[1] - a[1]);
+        if x.hypot(y) > 1.0 {
+            moving[0].push(x);
+            moving[1].push(y);
+        }
+    }
+    if moving[0].len() < MIN_MOTION_INLIERS {
         return None;
     }
-    let tracked_forward = lucas_kanade(prev, cur, &points);
-    let forward_points: Vec<_> = tracked_forward.iter().flatten().copied().collect();
-    if forward_points.len() < MIN_MOTION_INLIERS {
-        return None;
+    let [x, y] = moving.map(|mut all| {
+        let middle = all.len() / 2;
+        *all.select_nth_unstable_by(middle, f32::total_cmp).1
+    });
+    (x.hypot(y) >= FAST_PX).then_some((x, y))
+}
+
+fn follow_corners(
+    prev: &Pyramid,
+    cur: &Pyramid,
+    points: &[(f32, f32)],
+    pan: Option<(f32, f32)>,
+    matches: &mut Vec<PointMatch>,
+) -> Option<CameraMotion> {
+    let mut found = round_trip(prev, cur, points, (0.0, 0.0));
+    if let Some(pan) = pan {
+        // Las esquinas que ya se movieron con las demas no hace falta repetirlas.
+        let along = |p: (f32, f32), q: (f32, f32)| {
+            (q.0 - p.0 - pan.0).hypot(q.1 - p.1 - pan.1) < 0.3 * pan.0.hypot(pan.1)
+        };
+        let doubtful: Vec<usize> = (0..points.len())
+            .filter(|&i| !found[i].is_some_and(|(q, _)| along(points[i], q)))
+            .collect();
+        let again: Vec<_> = doubtful.iter().map(|&i| points[i]).collect();
+        for (&i, there) in doubtful.iter().zip(round_trip(prev, cur, &again, pan)) {
+            let far = |q| mismatch(&prev.levels[0], &cur.levels[0], points[i], q);
+            found[i] = match (found[i], there) {
+                (Some(a), Some(b)) => Some(if far(b.0) < far(a.0) { b } else { a }),
+                (a, b) => a.or(b),
+            };
+        }
     }
-    // La comprobacion ida-vuelta evita aceptar una esquina que LK encontro en
-    // otra textura parecida durante un paneo, una oclusion o desenfoque.
-    let tracked_backward = lucas_kanade(cur, prev, &forward_points);
-    let mut backward_index = 0;
     let (src, dst): (Vec<_>, Vec<_>) = points
         .iter()
-        .zip(&tracked_forward)
-        .filter_map(|(&p, q)| {
-            let q = (*q)?;
-            let back = tracked_backward.get(backward_index).copied().flatten();
-            backward_index += 1;
-            let back = back?;
-            let error_sq = (back.0 - p.0).powi(2) + (back.1 - p.1).powi(2);
-            (error_sq <= FORWARD_BACKWARD_THRESHOLD.powi(2)).then_some((p, q))
+        .zip(found)
+        .filter_map(|(&p, found)| {
+            let (q, error_sq) = found?;
+            if error_sq <= MATCH_THRESHOLD.powi(2) {
+                matches.push(([p.0, p.1], [q.0, q.1]));
+            }
+            Some((p, q))
         })
         .unzip();
     if src.len() < MIN_MOTION_INLIERS {
@@ -695,7 +930,7 @@ fn estimate(prev: &[Gray], cur: &[Gray], mask: &[bool]) -> Option<CameraMotion> 
     }
     // Un grupo pequeno localizado en una sola tribuna o jugador puede ser
     // internamente coherente y aun asi no describir el movimiento de cámara.
-    if !has_spatial_support(&src, &inliers, prev[0].width, prev[0].height) {
+    if !has_spatial_support(&src, &inliers, prev.levels[0].width, prev.levels[0].height) {
         return None;
     }
     Some(CameraMotion { m })
@@ -719,6 +954,32 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn el_marcador_no_se_queda_con_todas_las_esquinas() {
+        let (width, height) = (640, 360);
+        let on_board = |x: usize, y: usize| (30..230).contains(&x) && (15..75).contains(&y);
+        let light = |i: usize| {
+            let (x, y) = (i % width, i / width);
+            if on_board(x, y) {
+                return if (x / 5 + y / 5) % 2 == 0 { 235.0 } else { 20.0 };
+            }
+            90.0 + 25.0 * (x as f32 / 4.0).sin() * (y as f32 / 3.0).cos()
+        };
+        let img = Gray {
+            data: (0..width * height).map(light).collect(),
+            width,
+            height,
+        };
+        let mask = vec![true; width * height];
+        let outside = |spread| {
+            let points = good_features(&img, &mask, 60, spread);
+            assert_eq!(points.len(), 60);
+            points.iter().filter(|(x, y)| !on_board(*x as usize, *y as usize)).count()
+        };
+        let (strongest, spread) = (outside(false), outside(true));
+        assert!(strongest < 6 && (20..=40).contains(&spread), "{strongest} {spread}");
     }
 
     #[test]
@@ -776,6 +1037,35 @@ mod tests {
         assert!(!r.reliable);
     }
 
+    /// Publico: manchas de alto contraste. Al girar cambia casi todo el color, pero no es un corte.
+    #[test]
+    fn un_giro_rapido_sobre_el_publico_no_es_corte() {
+        let (w, h) = (640, 360);
+        let crowd = |shift: i64, seed: i64| {
+            let mut out = Vec::with_capacity(w * h * 3);
+            for y in 0..h as i64 {
+                for x in 0..w as i64 {
+                    let (u, v) = ((x + shift).div_euclid(9), y.div_euclid(9));
+                    let mut mix = (u * 7919 + v * 104_729 + seed) as u64;
+                    mix ^= mix << 13;
+                    mix ^= mix >> 7;
+                    mix = mix.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 30;
+                    out.extend([mix & 255, (mix >> 8) & 255, (mix >> 16) & 255].map(|c| c as u8));
+                }
+            }
+            out
+        };
+        let frames = [crowd(0, 1), crowd(14, 1), crowd(14, 77)];
+        let mut est = CameraEstimator::with_work_height(15.0, 360);
+        let [_, turned, cut] = frames.map(|data| {
+            let image = RgbImage { data: &data, width: w, height: h };
+            (est.step(&image, &[]), est.matches().len())
+        });
+        assert!(turned.0.scene_change < 15.0 && turned.0.reliable, "{turned:?}");
+        assert!((turned.0.camera.m[2] + 14.0).abs() < 0.5, "{turned:?}");
+        assert!(cut.0.scene_change >= 15.0 && !cut.0.reliable && cut.1 == 0, "{cut:?}");
+    }
+
     /// Tiempos por parte con un cuadro 1080p (cargo test --release -- --ignored --nocapture).
     #[test]
     #[ignore]
@@ -804,21 +1094,14 @@ mod tests {
         let _ = small_hsv(&ia);
         eprintln!("hsv {:?}", t.elapsed());
         let t = Instant::now();
-        let mut pa = vec![ga];
-        let mut pb = vec![gb];
-        for _ in 0..LK_LEVELS {
-            let n = pa.last().unwrap().downsample();
-            pa.push(n);
-            let n = pb.last().unwrap().downsample();
-            pb.push(n);
-        }
+        let (pa, pb) = (Pyramid::new(ga), Pyramid::new(gb));
         eprintln!("piramides {:?}", t.elapsed());
-        let mask = vec![true; pa[0].width * pa[0].height];
+        let mask = vec![true; pa.levels[0].width * pa.levels[0].height];
         let t = Instant::now();
-        let pts = good_features(&pa[0], &mask);
+        let pts = good_features(&pa.levels[0], &mask, MAX_CORNERS, false);
         eprintln!("esquinas {:?} ({} puntos)", t.elapsed(), pts.len());
         let t = Instant::now();
-        let tr = lucas_kanade(&pa, &pb, &pts);
+        let tr = lucas_kanade(&pa, &pb, &pts, (0.0, 0.0));
         eprintln!("flujo {:?}", t.elapsed());
         let (src, dst): (Vec<_>, Vec<_>) = pts
             .iter()

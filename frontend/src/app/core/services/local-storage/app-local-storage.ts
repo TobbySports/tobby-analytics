@@ -19,6 +19,7 @@ export interface AppSettings {
   latestNewFeaturesVersion: string;
   organizerTableScale: number;
   organizerViewHidden: boolean;
+  organizerAllColumns: boolean;
   useTimelineTimeCode: boolean;
   isMainAnnotationPlaybackAudioMuted: boolean;
   isMainCodingPlaybackAudioMuted: boolean;
@@ -65,6 +66,7 @@ export class AppLocalStorage extends ReactiveLocalStorage<AppSettings> {
       latestNewFeaturesVersion: '',
       organizerTableScale: 1.0,
       organizerViewHidden: false,
+      organizerAllColumns: false,
       useTimelineTimeCode: true,
       isMainAnnotationPlaybackAudioMuted: false,
       isMainCodingPlaybackAudioMuted: false,
@@ -171,6 +173,9 @@ export class AppLocalStorage extends ReactiveLocalStorage<AppSettings> {
   }
   setOrganizerViewHidden(how: boolean): void {
     this.update({ organizerViewHidden: how });
+  }
+  setOrganizerAllColumns(how: boolean): void {
+    this.update({ organizerAllColumns: how });
   }
   setUseTimelineTimeCode(how: boolean): void {
     this.update({ useTimelineTimeCode: how });

@@ -6,6 +6,7 @@ import { createCodingTag } from '../../factories/coding/coding-tag.factory';
 import { createCodingStatic, createCodingLink } from '../../factories/coding/coding-simple.factory';
 import type { CodingItem } from './coding-elements.service';
 import { parseShortcut } from '../../libs/shortcuts';
+import { CodingTagInsertionMode } from '../../models/database/coding-tag.model';
 import { DatabaseType } from '../../models/database/database-type.model';
 import { CodingLinkType } from '../../models/rendering/coding-pad-link-options.model';
 
@@ -82,6 +83,52 @@ export function clampPadBounds(bounds: PadBounds): PadBounds {
   return { x: Math.max(0, Math.min(1 - width, bounds.x)), y: Math.max(0, bounds.y), width, height };
 }
 
+/** Alto del tablero al que equivale 1 en las posiciones, en píxeles. */
+export const PadUnit = 400;
+/** Hueco sobre las etiquetas para su rótulo. */
+const TagsGap = 0.085;
+const CodeSize = { width: 0.475, height: 0.14 };
+const TagSize = { width: 0.31, height: 0.07 };
+/** Colores de los códigos nuevos: distintos entre sí y con el nombre legible en blanco. */
+const CodeColors = ['#7d5492', '#2c5cbc', '#9c5a1c', '#28795a', '#a03c49', '#4b5568'];
+
+function storedBounds(item: PadItem): PadBounds | null {
+  const saved = item.options?.['padBounds'] as PadBounds | undefined;
+  return saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) ? clampPadBounds(saved) : null;
+}
+
+function overlaps(a: PadBounds, b: PadBounds): boolean {
+  const slack = 0.004;
+  return a.x + a.width > b.x + slack && b.x + b.width > a.x + slack && a.y + a.height > b.y + slack && b.y + b.height > a.y + slack;
+}
+
+/** Primer hueco libre del tablero, de arriba abajo. */
+function freeSlot(taken: readonly PadBounds[], tag: boolean): PadBounds {
+  const size = tag ? TagSize : CodeSize;
+  const columns = tag ? [0.02, 0.345, 0.67] : [0.015, 0.51];
+  const bottom = Math.max(0, ...taken.map((b) => b.y + b.height));
+  for (let y = 0.025; y < bottom; y += 0.0275)
+    for (const x of columns) {
+      const slot = { x, y, ...size };
+      if (!taken.some((other) => overlaps(slot, { ...other, y: other.y - 0.02, height: other.height + 0.04 }))) return slot;
+    }
+  return { x: columns[0], y: taken.length ? bottom + 0.025 : 0.025, ...size };
+}
+
+/** Disposición automática: los códigos en dos columnas, las etiquetas debajo y al final los textos. */
+function autoLayout(items: readonly PadItem[]): PadBounds[] {
+  const codes = items.filter((item) => item.type === DatabaseType.CodingCode).length;
+  const tags = items.filter((item) => item.type === DatabaseType.CodingTag).length;
+  const tagsTop = codes ? 0.165 * Math.ceil(codes / 2) + TagsGap : 0.08;
+  const textsTop = tags ? tagsTop + 0.09 * Math.ceil(tags / 3) + 0.03 : 0.025 + 0.165 * Math.ceil(codes / 2);
+  let code = 0, tag = 0, text = 0;
+  return items.map((item) => {
+    if (item.type === DatabaseType.CodingCode) { const i = code++; return { x: 0.015 + (i % 2) * 0.495, y: 0.025 + Math.floor(i / 2) * 0.165, ...CodeSize }; }
+    if (item.type === DatabaseType.CodingTag) { const i = tag++; return { x: 0.02 + (i % 3) * 0.325, y: tagsTop + Math.floor(i / 3) * 0.09, ...TagSize }; }
+    return { x: 0.015, y: textsTop + text++ * 0.12, width: 0.97, height: 0.1 };
+  });
+}
+
 @Injectable({ providedIn: 'root' })
 export class CodingPadService {
   readonly coding = inject(CodingService);
@@ -90,12 +137,13 @@ export class CodingPadService {
    * (y sus atajos) crean eventos; editando, se mueven y se configuran. Lo
    * comparten el pad y la línea de tiempo de codificación.
    */
-  readonly editing = signal(true);
+  readonly editing = signal(false);
   /** Permite dejar el panel visible como referencia sin registrar eventos por accidente. */
   readonly enabled = signal(true);
   readonly templates = CodingPadTemplates;
   readonly savedTemplates = signal<readonly SavedPadTemplate[]>(this.readSavedTemplates());
-  private clipboard: SavedPadTemplate | null = null;
+  private readonly clipboard = signal<SavedPadTemplate | null>(null);
+  readonly canPaste = computed(() => !!this.clipboard()?.items.length);
 
   private readonly elements = inject(CodingElementsService);
   /** En pausa de captura no se marca nada (como Metrica: el modo de codificación se apaga). */
@@ -123,28 +171,47 @@ export class CodingPadService {
       for (const tag of new Set(event.tagIds)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
 
-    return [...this.coding.codes(), ...this.coding.tags(), ...this.coding.captions()].map(
-      (item, index) => {
-        const saved = item.options?.['padBounds'] as PadBounds | undefined;
-
-        const fallback = {
-          x: (index % 4) * 0.25 + 0.015,
-          y: Math.floor(index / 4) * 0.18 + 0.025,
-          width: 0.22,
-          height: 0.14,
-        };
-
-        return {
-          item,
-          bounds:
-            saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite)
-              ? clampPadBounds(saved)
-              : fallback,
-          count: counts.get(item._id) ?? 0,
-        };
-      },
-    );
+    const items: PadItem[] = [...this.coding.codes(), ...this.coding.tags(), ...this.coding.captions()];
+    const stored = items.map(storedBounds);
+    const taken = stored.filter((bounds) => bounds !== null);
+    // Nadie ha colocado nada: dos columnas. Si el panel ya tiene una disposición, se respeta, y lo que
+    // no tiene sitio propio conserva el automático de siempre salvo que tape a otro.
+    const automatic = taken.length ? null : autoLayout(items);
+    return items.map((item, index) => {
+      let bounds = stored[index] ?? automatic?.[index];
+      if (!bounds) {
+        bounds = { x: (index % 4) * 0.25 + 0.015, y: Math.floor(index / 4) * 0.18 + 0.025, width: 0.22, height: 0.14 };
+        if (taken.some((other) => overlaps(bounds!, other))) bounds = freeSlot(taken, item.type === DatabaseType.CodingTag);
+        taken.push(bounds);
+      }
+      return { item, bounds, count: counts.get(item._id) ?? 0 };
+    });
   });
+
+  /** Los elementos sin sitio propio, con el que se les ve ahora: así no se mueven al colocar otro. */
+  private pinned(except: ReadonlySet<string> = new Set()): PadItem[] {
+    return this.items()
+      .filter((view) => !except.has(view.item._id) && !storedBounds(view.item))
+      .map((view) => ({ ...view.item, options: { ...view.item.options, padBounds: { ...view.bounds } } }) as PadItem);
+  }
+
+  /** Guarda un código o una etiqueta nuevos; en un panel ya colocado, en el primer hueco libre. */
+  private place(item: PadItem): string {
+    const views = this.items();
+    if (views.some((view) => storedBounds(view.item)))
+      item.options = { ...item.options, padBounds: freeSlot(views.map((view) => view.bounds), item.type === DatabaseType.CodingTag) } as PadItem['options'];
+    this.elements.save(this.ref().workspaceId, [item]);
+    return item._id;
+  }
+
+  /** Guarda un texto, dibujo o imagen nuevos debajo de lo que ya hay. */
+  private placeStatic(item: PadItem, size: PadBounds): string {
+    const views = this.items();
+    const y = views.length ? Math.max(...views.map((view) => view.bounds.y + view.bounds.height)) + 0.03 : size.y;
+    item.options = { ...item.options, padBounds: { ...size, y } } as PadItem['options'];
+    this.elements.save(this.ref().workspaceId, [...this.pinned(), item]);
+    return item._id;
+  }
 
   readonly links = computed(() => {
     const views = new Map(this.items().map((view) => [view.item._id, view]));
@@ -224,7 +291,7 @@ export class CodingPadService {
         ];
       });
 
-    this.elements.save(ref.workspaceId, items);
+    if (items.length) this.elements.save(ref.workspaceId, [...this.pinned(new Set(changes.keys())), ...items]);
   }
 
   /** Desplaza el conjunto como una unidad y conserva la distancia entre elementos. */
@@ -339,13 +406,7 @@ export class CodingPadService {
         );
     }
     // Fija las posiciones automáticas antes de insertar nuevos elementos en la cuadrícula.
-    const fixed = this.items().flatMap((view) => {
-      const stored = view.item.options?.['padBounds'] as PadBounds | undefined;
-      if (stored && [stored.x, stored.y, stored.width, stored.height].every(Number.isFinite))
-        return [];
-      return [{ ...view.item, options: { ...view.item.options, padBounds: { ...view.bounds } } }];
-    });
-    this.elements.save(ref.workspaceId, [...fixed, ...copies]);
+    this.elements.save(ref.workspaceId, [...this.pinned(), ...copies]);
     return [...mapping.values()];
   }
 
@@ -385,26 +446,25 @@ export class CodingPadService {
     const ref = this.ref();
     if (!name.trim()) throw new Error('Escribe el nombre del código');
     const order = Math.max(-1, ...this.coding.codes().map((item) => item.order)) + 1;
-    const item = createCodingCode({ name: name.trim(), order, originalOrder: order }, ref);
-    this.elements.save(ref.workspaceId, [item]);
-    return item._id;
+    return this.place(createCodingCode({ name: name.trim(), order, originalOrder: order,
+      options: { color: { color: CodeColors[order % CodeColors.length] }, showCounter: { checked: true } } }, ref));
   }
 
   addTag(name: string): string {
     const ref = this.ref();
     if (!name.trim()) throw new Error('Escribe el nombre de la etiqueta');
     const order = Math.max(-1, ...this.coding.tags().map((item) => item.order)) + 1;
-    const item = createCodingTag({ name: name.trim(), order }, ref);
-    this.elements.save(ref.workspaceId, [item]);
-    return item._id;
+    return this.place(createCodingTag({ name: name.trim(), order,
+      // Se elige antes de marcar y va en el próximo evento.
+      options: { color: { color: '#23272f' }, titleColor: { color: '#f1f4f8' }, insertionType: { selected: CodingTagInsertionMode.BeforeCode } } }, ref));
   }
 
   addStatic(preset: PadStaticPreset, text = ''): string {
     const ref = this.ref();
     const values = {
-      text: { name: text.trim() || 'Texto', color: '#edf3f1', titleColor: '#173d37', bounds: { x: .05, y: .05, width: .28, height: .1 }, shapeType: undefined },
-      heading: { name: text.trim() || 'Encabezado', color: '#173d37', titleColor: '#ffffff', bounds: { x: .05, y: .05, width: .9, height: .11 }, shapeType: undefined },
-      divider: { name: '', color: '#168d7a', titleColor: '#168d7a', bounds: { x: .05, y: .05, width: .9, height: .025 }, shapeType: undefined },
+      text: { name: text.trim() || 'Texto', color: '#191c22', titleColor: '#f1f4f8', bounds: { x: .05, y: .05, width: .28, height: .1 }, shapeType: undefined },
+      heading: { name: text.trim() || 'Encabezado', color: '#23272f', titleColor: '#ffffff', bounds: { x: .05, y: .05, width: .9, height: .11 }, shapeType: undefined },
+      divider: { name: '', color: '#4b5568', titleColor: '#4b5568', bounds: { x: .05, y: .05, width: .9, height: .025 }, shapeType: undefined },
       field: { name: '', color: '#edf3f1', titleColor: '#168d7a', bounds: { x: .05, y: .05, width: .88, height: .7 }, shapeType: 'field' as const },
       'field-filled': { name: '', color: '#3a7d44', titleColor: '#ffffff', bounds: { x: .05, y: .05, width: .88, height: .7 }, shapeType: 'field-filled' as const },
       'half-field': { name: '', color: '#edf3f1', titleColor: '#168d7a', bounds: { x: .05, y: .05, width: .88, height: .4 }, shapeType: 'half-field' as const },
@@ -413,11 +473,10 @@ export class CodingPadService {
     }[preset];
     const shapeOptions = values.shapeType ? { shapeType: { selected: values.shapeType } } : {};
     const item = createCodingStatic({ name: values.name, options: {
-      color: { color: values.color }, titleColor: { color: values.titleColor }, padBounds: values.bounds,
+      color: { color: values.color }, titleColor: { color: values.titleColor },
       ...shapeOptions,
     } }, ref);
-    this.elements.save(ref.workspaceId, [item]);
-    return item._id;
+    return this.placeStatic(item, values.bounds);
   }
 
   saveTemplate(name: string): void {
@@ -522,7 +581,7 @@ export class CodingPadService {
   copy(ids: readonly string[]): number {
     const views = this.selectedViews(ids);
     const indexes = new Map(views.map((view, index) => [view.item._id, index]));
-    this.clipboard = {
+    this.clipboard.set({
       name: 'Portapapeles',
       items: views.map(({ item }) => ({ type: item.type as SavedPadTemplate['items'][number]['type'], name: item.name, options: structuredClone(item.options ?? {}) })),
       links: this.coding.links().flatMap((link) => {
@@ -530,12 +589,12 @@ export class CodingPadService {
         const destination = indexes.get(link.options?.['destinationId']?.selected);
         return source === undefined || destination === undefined ? [] : [{ source, destination, type: link.options?.['type']?.selected as PadLinkType }];
       }),
-    };
+    });
     return views.length;
   }
 
   paste(): string[] {
-    const clipboard = this.clipboard;
+    const clipboard = this.clipboard();
     if (!clipboard?.items.length) throw new Error('No hay elementos copiados del panel');
     const ref = this.ref();
     let codeOrder = Math.max(-1, ...this.coding.codes().map((item) => item.order)) + 1;
@@ -569,20 +628,11 @@ export class CodingPadService {
     return views;
   }
 
+  /** Coloca todo como un panel nuevo: códigos en dos columnas y etiquetas debajo. */
   arrange(): void {
-    this.saveBounds(
-      new Map(
-        this.items().map((view, i) => [
-          view.item._id,
-          {
-            x: (i % 4) * 0.25 + 0.015,
-            y: Math.floor(i / 4) * 0.18 + 0.025,
-            width: 0.22,
-            height: 0.14,
-          },
-        ]),
-      ),
-    );
+    const views = this.items();
+    const layout = autoLayout(views.map((view) => view.item));
+    this.saveBounds(new Map(views.map((view, i) => [view.item._id, layout[i]])));
   }
 
   /** Crea un panel inicial completo en una secuencia vacía, como un solo paso de deshacer. */
@@ -594,18 +644,19 @@ export class CodingPadService {
     const now = Date.now();
     const header = createCodingStatic({
       name: template.name,
-      options: { color: { color: '#173d37' }, titleColor: { color: '#ffffff' }, padBounds: { x: .02, y: .02, width: .96, height: .1 } },
+      options: { color: { color: '#23272f' }, titleColor: { color: '#ffffff' }, padBounds: { x: .015, y: .025, width: .97, height: .08 } },
       dateCreation: now,
       dateUpdate: now,
     }, ref);
-    const codeWidth = .3;
+    const tagsTop = .13 + Math.ceil(template.codes.length / 2) * .165 + TagsGap - .025;
     const codeItems = template.codes.map((name, order) => createCodingCode({
       name,
       order,
       originalOrder: order,
       options: {
-        color: { color: order % 2 ? '#286d61' : '#20584f' },
-        padBounds: { x: .02 + (order % 3) * .32, y: .15 + Math.floor(order / 3) * .17, width: codeWidth, height: .13 },
+        color: { color: CodeColors[order % CodeColors.length] },
+        showCounter: { checked: true },
+        padBounds: { x: .015 + (order % 2) * .495, y: .13 + Math.floor(order / 2) * .165, ...CodeSize },
       },
       dateCreation: now,
       dateUpdate: now,
@@ -614,8 +665,10 @@ export class CodingPadService {
       name,
       order,
       options: {
-        color: { color: order % 2 ? '#f2c94c' : '#f7df7b' },
-        padBounds: { x: .02 + (order % 4) * .24, y: .52 + Math.floor(order / 4) * .15, width: .22, height: .11 },
+        color: { color: '#23272f' },
+        titleColor: { color: '#f1f4f8' },
+        insertionType: { selected: CodingTagInsertionMode.BeforeCode },
+        padBounds: { x: .02 + (order % 3) * .325, y: tagsTop + Math.floor(order / 3) * .09, ...TagSize },
       },
       dateCreation: now,
       dateUpdate: now,
@@ -632,11 +685,9 @@ export class CodingPadService {
       options: {
         image: { path },
         color: { color: '#ffffff' },
-        padBounds: { x: .05, y: .05, width: .3, height: .25 },
       },
     }, ref);
-    this.elements.save(ref.workspaceId, [item]);
-    return item._id;
+    return this.placeStatic(item, { x: .05, y: .05, width: .3, height: .25 });
   }
 
   appearance(id: string): PadAppearance {
@@ -662,7 +713,8 @@ export class CodingPadService {
 
     const item = this.items().find((view) => view.item._id === id)?.item;
 
-    if (!item || !value.name.trim()) throw new Error('Escribe un nombre para el elemento');
+    // Los separadores y dibujos del campo no llevan nombre.
+    if (!item || (!value.name.trim() && item.type !== DatabaseType.CodingStatic)) throw new Error('Escribe un nombre para el elemento');
 
     const shortcut = value.shortcut.trim();
     if (shortcut) {
@@ -718,7 +770,11 @@ export class CodingPadService {
 
     if (!item) return;
 
-    if (item.type === DatabaseType.CodingTag) this.coding.pressTag(id);
+    if (item.type === DatabaseType.CodingTag) {
+      // Pulsarla otra vez la quita del próximo evento.
+      if (this.coding.pendingTagIds().has(id)) this.coding.releaseTag(id);
+      else this.coding.pressTag(id);
+    }
 
     if (item.type === DatabaseType.CodingCode) {
       if (this.coding.recordingEvent()?.codeId === id) this.coding.finishRecording(time);

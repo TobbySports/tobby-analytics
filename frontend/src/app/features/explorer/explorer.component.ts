@@ -1,4 +1,5 @@
-import { Component, inject, ViewEncapsulation } from '@angular/core';
+import { IconComponent } from '../../shared/ui/icon.component';
+import { Component, effect, ElementRef, inject, viewChild, ViewEncapsulation } from '@angular/core';
 import { ExplorerService, ExplorerView } from './core/explorer.service';
 import { ExplorerDialogsService } from './explorer-dialogs.service';
 import { ExplorerFlowsService } from './explorer-flows.service';
@@ -12,16 +13,16 @@ import { ExplorerWorkspacesComponent } from './explorer-workspaces.component';
  */
 @Component({
   selector: 'app-explorer',
-  imports: [ExplorerWorkspacesComponent, ExplorerSearchComponent],
+  imports: [ExplorerWorkspacesComponent, ExplorerSearchComponent, IconComponent],
   template: `
     @if (explorer.isOpen() && !explorer.minimized()) {
-      <div class="explorer" role="dialog" aria-label="Explorador">
+      <div class="explorer studio-shell" role="dialog" aria-label="Explorador">
         <div class="titlebar">
-          <span class="badge" aria-hidden="true">⌕</span>
+          <span class="badge"><tb-icon name="search"/></span>
           <span class="title">Explorador</span>
           <span class="grow"></span>
-          <button type="button" class="icon" aria-label="Minimizar el Explorador" title="Minimizar" (click)="explorer.minimized.set(true)">–</button>
-          <button type="button" class="icon" aria-label="Cerrar el Explorador" title="Cerrar" (click)="flows.requestClose()">✕</button>
+          <button type="button" class="icon" aria-label="Minimizar el Explorador" title="Minimizar" (click)="explorer.minimized.set(true)"><tb-icon name="minus"/></button>
+          <button type="button" class="icon" aria-label="Cerrar el Explorador" title="Cerrar" (click)="flows.requestClose()"><tb-icon name="close"/></button>
         </div>
         <div class="content">
           @if (explorer.view() === view.WorkspaceSelection) {
@@ -33,10 +34,11 @@ import { ExplorerWorkspacesComponent } from './explorer-workspaces.component';
 
         @if (dialogs.current(); as dialog) {
           <div class="modal-backdrop">
-            <form class="modal" (submit)="$event.preventDefault()">
+            <!-- Escape hace lo mismo que «Cancelar». -->
+            <form #modal class="modal" role="dialog" aria-modal="true" (submit)="$event.preventDefault()" (keydown.escape)="$event.stopPropagation(); cancelDialog(modal)">
               @switch (dialog.kind) {
                 @case ('create-session') {
-                  <h3>Crear Nueva Sesión</h3>
+                  <h3>Crear una sesión</h3>
                   <label>Nombre de la sesión <input #name type="text" [value]="dialog.name" (keydown.enter)="dialog.resolve({ name: name.value, copySettings: copy.checked }); dialogs.done()"></label>
                   <label class="check"><input #copy type="checkbox"> Copiar la configuración de la sesión actual</label>
                   <p class="hint">Incluye los proyectos seleccionados, las secuencias de codificación, los criterios de búsqueda, los filtros y las selecciones actuales.</p>
@@ -46,7 +48,7 @@ import { ExplorerWorkspacesComponent } from './explorer-workspaces.component';
                   </div>
                 }
                 @case ('rename-session') {
-                  <h3>Renombrar Sesión</h3>
+                  <h3>Renombrar la sesión</h3>
                   <input #rename type="text" aria-label="Nombre" [value]="dialog.name" (keydown.enter)="dialog.resolve(rename.value.trim() || null); dialogs.done()">
                   <div class="buttons">
                     <button type="button" class="ghost" (click)="dialog.resolve(null); dialogs.done()">Cancelar</button>
@@ -94,4 +96,17 @@ export class ExplorerComponent {
   protected readonly dialogs = inject(ExplorerDialogsService);
   protected readonly flows = inject(ExplorerFlowsService);
   protected readonly view = ExplorerView;
+  private readonly modal = viewChild<ElementRef<HTMLFormElement>>('modal');
+
+  constructor() {
+    // Al abrirse una ventana, el teclado va a su campo o a su botón principal.
+    effect(() => {
+      const modal = this.modal()?.nativeElement;
+      if (this.dialogs.current() && modal) setTimeout(() => modal.querySelector<HTMLElement>('input[type=text], .primary')?.focus());
+    });
+  }
+
+  protected cancelDialog(modal: HTMLFormElement): void {
+    modal.querySelector<HTMLButtonElement>('.buttons .ghost')?.click();
+  }
 }

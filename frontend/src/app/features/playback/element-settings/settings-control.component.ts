@@ -45,14 +45,14 @@ export function colorValueToCss({ color, opacity }: ColorValue): string {
           }
           @case ('Positional') {
             <span class="axes">
-              <app-number-field [ariaLabel]="d.label + ' X'" [value]="axisValue('x')" [min]="axis('x').min" [max]="axis('x').max" [step]="axis('x').step"
-                [decimals]="axis('x').decimals" [unit]="axis('x').label || unitLabel(axis('x'))" [disabled]="disabled()" (edit)="onAxis('x', $event)" />
-              <app-number-field [ariaLabel]="d.label + ' Y'" [value]="axisValue('y')" [min]="axis('y').min" [max]="axis('y').max" [step]="axis('y').step"
-                [decimals]="axis('y').decimals" [unit]="axis('y').label || unitLabel(axis('y'))" [disabled]="disabled()" (edit)="onAxis('y', $event)" />
+              <span class="axis"><small aria-hidden="true">X</small><app-number-field [ariaLabel]="d.label + ' X'" [value]="axisValue('x')" [min]="axis('x').min" [max]="axis('x').max" [step]="axis('x').step"
+                [decimals]="axis('x').decimals" [unit]="axisUnit('x')" [disabled]="disabled()" (edit)="onAxis('x', $event)" /></span>
+              <span class="axis"><small aria-hidden="true">Y</small><app-number-field [ariaLabel]="d.label + ' Y'" [value]="axisValue('y')" [min]="axis('y').min" [max]="axis('y').max" [step]="axis('y').step"
+                [decimals]="axis('y').decimals" [unit]="axisUnit('y')" [disabled]="disabled()" (edit)="onAxis('y', $event)" /></span>
             </span>
           }
           @case ('Color') {
-            <app-color-field [ariaLabel]="d.label" [value]="colorValue()" [showOpacity]="!values()?.disableAlpha" [disabled]="disabled()" (edit)="onColor($event)" />
+            <app-color-field [ariaLabel]="d.label" [value]="colorValue()" [showHex]="true" [showOpacity]="!values()?.disableAlpha" [disabled]="disabled()" (edit)="onColor($event)" />
           }
           @case ('Dropdown') {
             <app-select-field [ariaLabel]="d.label" [value]="$any(value())" [options]="dropdownOptions()" [disabled]="disabled()" (edit)="onSelect($event)" />
@@ -79,9 +79,9 @@ export function colorValueToCss({ color, opacity }: ColorValue): string {
     </div>
   `,
   styles: `
-    :host { display: block; --number-field-width: 4.2rem; }
+    :host { display: block; --number-field-width: 4rem; }
     :host(.disabled) .label { opacity: .5; }
-    .row { display: grid; grid-template-columns: minmax(6.5rem, 34%) minmax(0, 1fr) auto; align-items: center; gap: .4rem; min-height: 1.9rem; }
+    .row { display: grid; grid-template-columns: 32% minmax(0, 1fr) auto; align-items: center; gap: 5px; min-height: var(--compact,30px); }
     /* En paneles angostos los controles se achican en vez de desbordar sobre la estrella. */
     .control > * { min-width: 0; max-width: 100%; }
     .control app-select-field { flex: 1 1 auto; }
@@ -90,14 +90,16 @@ export function colorValueToCss({ color, opacity }: ColorValue): string {
     .control app-select-field ::ng-deep .trigger { min-width: 0; width: 100%; }
     .control app-select-field ::ng-deep .trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .row.wide { align-items: start; }
-    .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .88rem; }
+    .label { overflow-wrap:anywhere; font-size:var(--label,13px); color:var(--muted,inherit); }
     .control { min-width: 0; display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
     .control app-number-field, .control app-color-field { flex: 1 1 auto; }
-    .axes { display: flex; gap: .35rem; flex-wrap: wrap; }
+    .axes { display: grid; gap:4px 7px; grid-template-columns:repeat(auto-fit,minmax(min(60px,100%),1fr)); width:100%; }
+    .axis { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .axis small { flex: none; color: var(--muted,inherit); }
     textarea { width: 100%; box-sizing: border-box; resize: vertical; }
     .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; font-size: .85rem; }
-    .star { border: none; background: none; padding: 0 .15rem; font-size: 1.05rem; color: #8a9599; line-height: 1; }
-    .star.on { color: #e0a100; }
+    .star { border: none; background: none; padding: 0; width:20px; min-height:var(--compact,28px); font-size:16px; color: #8a9599; cursor:pointer; }
+    .star.on, .star:hover { color:var(--favorite,#b7791f); }
   `,
 })
 export class SettingsControlComponent {
@@ -122,6 +124,12 @@ export class SettingsControlComponent {
 
   protected axis(key: 'x' | 'y'): SettingsNumberValues {
     return (this.values() ?? this.def().values)[key] as SettingsNumberValues;
+  }
+
+  /** «pt» no dice nada en una posición: ahí basta con la X o la Y. */
+  protected axisUnit(key: 'x' | 'y'): string {
+    const axis = this.axis(key);
+    return axis.label || (axis.unit && axis.unit !== 'NoUnit' ? this.unitLabel(axis) : '');
   }
 
   protected axisValue(key: 'x' | 'y'): number {

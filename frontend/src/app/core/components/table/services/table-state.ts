@@ -125,7 +125,7 @@ export class TableState<T> {
   // -- Columnas -------------------------------------------------------------
 
   resizeColumn(columnId: string, width: number): void {
-    this.columns.update((columns) => columns.map((c) => (c.id === columnId ? { ...c, width: Math.max(MinColumnWidth, Math.round(width)) } : c)));
+    this.columns.update((columns) => columns.map((c) => (c.id === columnId ? { ...c, track: undefined, width: Math.max(MinColumnWidth, Math.round(width)) } : c)));
   }
 
   reorderColumn(fromIndex: number, toIndex: number): void {

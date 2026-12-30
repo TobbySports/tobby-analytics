@@ -66,6 +66,8 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
     if (this.options.visibility3dAnnotations.selected === Visibility3dAnnotationsType.RadarOnly) {
       this._returnBorrowed();
       this._borrow3dAnnotations();
+      // Al devolverlos recuperan su opacidad: sin esto saltarían al 100 % con el radar a medio desvanecer.
+      this.propagateOpacity();
     }
   };
 
@@ -240,7 +242,10 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
   setVisibility3dAnnotations(visibility: Visibility3dAnnotationsType): void {
     this.options = { ...this.options, visibility3dAnnotations: { selected: visibility } };
     if (visibility === Visibility3dAnnotationsType.VideoAndRadar) {
-      this._scene.onBeforeRender = () => this._borrow3dAnnotations();
+      this._scene.onBeforeRender = () => {
+        // Oculto no hay dónde mostrarlos, y moverlos en cada cuadro frenaba la reproducción.
+        if (this.rootGroupObject.visible) this._borrow3dAnnotations();
+      };
       this._scene.onAfterRender = () => this._returnBorrowed();
     } else {
       this._scene.onBeforeRender = () => {};

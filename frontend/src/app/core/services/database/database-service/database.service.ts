@@ -68,6 +68,14 @@ export class DatabaseService {
     this._tokenManager.destroy();
   }
 
+  /** Confirma las escrituras de todos los proyectos antes de salir. */
+  async flush(): Promise<void> {
+    // Se intentan todos: el fallo de un proyecto no deja sin guardar a los demás.
+    const results = await Promise.allSettled([...this._workspaces.values()].map((workspace) => workspace.flush()));
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
   /** Abre (o reusa) el workspace del archivo `path`. `null` si no se pudo. */
   /** Aperturas en curso por id de proyecto. */
   private readonly _opening = new Map<string, Promise<WorkspaceDatabases>>();
@@ -202,7 +210,8 @@ export class DatabaseService {
     } catch (error) {
       console.error(`Failed to purge workspace databases: ${error}`);
     }
-    await this._forceClose(workspace.id);
+    // Se está borrando: lo que no se pudo escribir ya no importa.
+    await this._forceClose(workspace.id, true);
     try {
       await WorkspaceUtils.removeWorkspaceFolder(workspace.folderPath);
     } catch (error) {
@@ -250,11 +259,11 @@ export class DatabaseService {
     }
   }
 
-  private async _forceClose(workspaceId: string): Promise<void> {
+  private async _forceClose(workspaceId: string, discardPending = false): Promise<void> {
     this._tokenManager.forceInvalidateByGroupKey(workspaceId);
     const workspace = this._workspaces.get(workspaceId);
     if (workspace) {
-      await workspace.close();
+      await workspace.close(discardPending);
       this._workspaces.delete(workspaceId);
       this.updateWorkspacesState();
     }

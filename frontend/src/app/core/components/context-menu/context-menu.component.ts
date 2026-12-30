@@ -1,18 +1,19 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, effect, untracked, ElementRef, HostListener, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, effect, untracked, ElementRef, HostListener, computed, inject, signal, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { filter, switchMap } from 'rxjs';
 import { Z_INDEX } from '../../constants/z-index.constants';
+import { StudioState } from '../../services/studio-state';
 import { ContextMenuSeparator, ContextMenuService, type ContextMenuElement } from '../../services/context-menu.service';
 import { LanguageService, type Translation } from '../../services/language.service';
 import { LocalStorageService } from '../../services/local-storage/local-storage.service';
 import { generateShortcutTooltip } from '../../services/shortcut-service.utils';
 
-/** Alto de la barra de estado: el menú no la tapa. */
-export const StatusBarHeightPx = 24;
+/** Margen que el menú deja abajo. */
+const BottomMarginPx = 8;
 
-/** Corre el menú para que entre en la ventana sin tapar la barra de estado. */
-export function fitMenuPosition(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number, bottomReserved = StatusBarHeightPx): { x: number; y: number; maxHeight: number } {
+/** Corre el menú para que entre en la ventana. */
+export function fitMenuPosition(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number, bottomReserved = BottomMarginPx): { x: number; y: number; maxHeight: number } {
   const maxBottom = viewportHeight - bottomReserved;
   return {
     x: Math.max(0, Math.min(x, viewportWidth - width)),
@@ -43,7 +44,7 @@ export function toggleKeepOpen(siblings: readonly ContextMenuElement[], child: C
   imports: [NgTemplateOutlet],
   template: `
     @if (open()) {
-      <div class="menus" [style.z-index]="zIndex">
+      <div class="menus" [class.studio-shell]="studio.enabled()" [style.z-index]="zIndex">
         <ng-container *ngTemplateOutlet="list; context: { $implicit: menu().element, level: 0, left: menu().xPosition, top: menu().yPosition }" />
         @for (sub of submenus(); track $index) {
           <ng-container *ngTemplateOutlet="list; context: { $implicit: sub.element, level: $index + 1, left: sub.x, top: sub.y }" />
@@ -76,7 +77,7 @@ export function toggleKeepOpen(siblings: readonly ContextMenuElement[], child: C
   styles: `
     :host { display: contents; }
     .menus { position: fixed; inset: 0; pointer-events: none; }
-    .menu { position: fixed; pointer-events: auto; min-width: 12rem; max-width: 22rem; max-height: calc(100vh - 24px); overflow: auto; margin: 0; padding: .25rem 0; list-style: none;
+    .menu { position: fixed; pointer-events: auto; min-width: 12rem; max-width: 28rem; max-height: calc(100vh - 24px); overflow: auto; margin: 0; padding: .25rem 0; list-style: none;
       background: #fff; color: #1d2933; border: 1px solid #acc7c0; border-radius: .35rem; box-shadow: 0 8px 22px #0003; font-size: .95rem; }
     button { display: flex; align-items: center; gap: .5rem; width: 100%; margin: 0; padding: .32rem .7rem .32rem .4rem; border: none; border-radius: 0; background: none; color: inherit; text-align: left; }
     button:hover:not(:disabled), button:focus-visible { background: #e3efec; outline: none; }
@@ -85,6 +86,13 @@ export function toggleKeepOpen(siblings: readonly ContextMenuElement[], child: C
     .label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .shortcut, .arrow { opacity: .65; font-size: .85em; white-space: nowrap; }
     .separator { height: 1px; margin: .25rem 0; background: #dce4e3; }
+    .studio-shell .menu { padding: 5px; background: #1b1f26; color: var(--ink); border-color: #4a515d; border-radius: 10px; box-shadow: 0 12px 32px #0009; font: 400 var(--body)/1.35 var(--font-ui); scrollbar-width: thin; }
+    .studio-shell button { padding: 6px 10px 6px 6px; border-radius: 6px; }
+    .studio-shell button:is(:hover, :focus-visible, [aria-expanded=true]):not(:disabled) { background: var(--hover); outline: none; }
+    .studio-shell button[style*="color"] { color: var(--danger) !important; }
+    .studio-shell .mark { color: var(--mint); }
+    .studio-shell .separator { margin: 5px 6px; background: var(--edge); }
+    .studio-shell .shortcut { font-size: var(--caption); }
   `,
 })
 export class ContextMenuComponent {
@@ -92,6 +100,7 @@ export class ContextMenuComponent {
   private readonly _language = inject(LanguageService);
   private readonly _storage = inject(LocalStorageService);
   private readonly _host = inject(ElementRef<HTMLElement>);
+  protected readonly studio = inject(StudioState);
   protected readonly separator = ContextMenuSeparator;
   protected readonly zIndex = Z_INDEX.overlayBase + 3;
   protected readonly open = toSignal(this._service.isOpen$, { initialValue: false });
@@ -108,9 +117,15 @@ export class ContextMenuComponent {
   });
   private _previousFocus: HTMLElement | null = null;
   private _fitted = new WeakSet<HTMLElement>();
+  /** El último menú acomodado: al pasar de uno a otro se reutiliza la misma lista y hay que repetirlo. */
+  private _fittedMenu: unknown = null;
   private _focusSubmenu = false;
 
   constructor() {
+    // Antes que nadie («capture»): la línea de tiempo y otras zonas se quedan con sus clics, y el menú no se cerraba.
+    const outside = (event: PointerEvent) => this.onOutside(event);
+    document.addEventListener('pointerdown', outside, true);
+    inject(DestroyRef).onDestroy(() => document.removeEventListener('pointerdown', outside, true));
     // Al abrir: acomoda cada menú dentro de la ventana y enfoca su primera opción.
     effect(() => {
       const open = this.open();
@@ -125,7 +140,12 @@ export class ContextMenuComponent {
     {
       if (!open) {
         this._fitted = new WeakSet();
+        this._fittedMenu = null;
         return;
+      }
+      if (this._fittedMenu !== this._menu().element) {
+        this._fittedMenu = this._menu().element;
+        this._fitted = new WeakSet();
       }
       const lists = [...(this._host.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('ul.menu')];
       for (const list of lists) {
@@ -212,7 +232,9 @@ export class ContextMenuComponent {
       case 'ArrowRight': {
         const active = document.activeElement as HTMLElement;
         const child = element.children?.[Number(active?.dataset['index'])];
-        if (child?.children?.length) this._openSubmenu(document.activeElement as HTMLElement, element, child, level, true);
+        // Sin submenú, la tecla queda para la barra de menús de la cabecera, que pasa al siguiente.
+        if (!child?.children?.length) return;
+        this._openSubmenu(document.activeElement as HTMLElement, element, child, level, true);
         break;
       }
       case 'ArrowLeft':
@@ -245,9 +267,16 @@ export class ContextMenuComponent {
     this._focusSubmenu = focus;
   }
 
-  @HostListener('document:pointerdown', ['$event'])
   protected onOutside(event: PointerEvent): void {
     if (this.open() && !(event.target as Element)?.closest?.('ul.menu')) this.close();
+  }
+
+  /** Escape cierra también si el foco se quedó fuera del menú. */
+  @HostListener('document:keydown.escape', ['$event'])
+  protected onEscape(event: Event): void {
+    if (!this.open() || event.defaultPrevented) return;
+    event.preventDefault();
+    this.close();
   }
 
   @HostListener('window:blur')

@@ -303,8 +303,12 @@ export class Playback {
   get allowBuffering(): boolean {
     return this._allowBuffering;
   }
+  /** El video se ve en otra ventana: el reloj sigue, pero le alcanzan pocos ticks. */
+  relaxed = false;
+
   /** Necesita ticks a 60 Hz (reproduce, se arrastra, en vivo o con buffer); si no, alcanzan pocos. */
   get needsSmoothTicks(): boolean {
+    if (this.relaxed && !this._isSeeking) return false;
     return this._isPlaying || this._isSeeking || this._isLive || this._allowBuffering;
   }
   /** Hay algo para reproducir (la zona enfocada no esta vacia). */
@@ -433,13 +437,19 @@ export class Playback {
     }
   }
 
-  /** Play/pausa; con `reset` arranca desde el inicio de la zona enfocada. */
+  /** Play/pausa; con `reset`, o si ya terminó, arranca desde el inicio de la zona enfocada. */
   togglePlay(reset = false, broadcast = true): void {
     if (this._isPlaying) {
       this.pause(true, broadcast);
     } else {
-      this.play(reset ? this._timeCodeStartFocus.frameCount : undefined, broadcast);
+      this.play(reset || this._isFinished() ? this._timeCodeStartFocus.frameCount : undefined, broadcast);
     }
+  }
+
+  /** En el último cuadro no queda nada que reproducir. En vivo no hay final: ahí se espera a lo que llega. */
+  private _isFinished(): boolean {
+    const end = this._timeCodeEndFocus.frameCount;
+    return !this._allowLive && !this._allowBuffering && this._timeCode.frameCount >= end && end > this._timeCodeStartFocus.frameCount;
   }
 
   /**

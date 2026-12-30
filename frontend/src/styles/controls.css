@@ -1,0 +1,86 @@
+/* Atributos optativos sobre controles nativos. Mantienen foco, teclado y formularios. */
+.studio-shell button[tbButton] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  flex-shrink: 0;
+  gap: var(--space-2);
+  min-height: var(--control);
+  box-sizing: border-box;
+  padding: 0 var(--space-3);
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font: 500 var(--label)/1.25 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion), color var(--motion), border-color var(--motion);
+}
+.studio-shell button[tbButton="icon"] { width: var(--control); padding: 0; }
+.studio-shell button[tbButton="quiet"] { color: var(--muted); padding-inline: var(--space-2); }
+.studio-shell button[tbButton="tab"] { color: var(--muted); border-radius: 0; padding-inline: var(--space-2); }
+.studio-shell button[tbButton]:enabled:hover { background: var(--hover); color: var(--ink); }
+.studio-shell button[tbButton][aria-pressed=true] { background: var(--selected); color: var(--mint); }
+.studio-shell button[tbButton="tab"][aria-pressed=true] {
+  color: var(--ink); background: transparent; box-shadow: inset 0 -2px var(--mint);
+}
+.studio-shell button[tbButton="primary"], .studio-shell button[tbButton="primary"][aria-pressed=true] {
+  background: var(--mint); color: var(--on-mint); font-weight: 600;
+}
+.studio-shell button[tbButton="primary"]:enabled:hover { background: var(--focus); color: var(--on-mint); }
+.studio-shell button[tbButton]:enabled:active { border-color: currentColor; }
+.studio-shell button[tbButton]:disabled { opacity: .45; cursor: default; }
+.studio-shell :is(input, select, textarea)[tbField] {
+  min-width: 0; box-sizing: border-box; min-height: var(--control);
+  padding: var(--space-1) var(--space-2); border-radius: var(--radius);
+  background: var(--base); color: var(--ink); border: 1px solid var(--edge);
+  font: 400 var(--body)/1.4 var(--font-ui); color-scheme: dark;
+}
+.studio-shell [tbField]::placeholder { color: var(--muted); }
+.studio-shell [tbField][aria-invalid=true] { border-color: var(--danger); }
+.studio-shell :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.studio-shell :is(output, [tbField][type=number]) { font-variant-numeric: tabular-nums; }
+@media (forced-colors: active) {
+  .studio-shell button[tbButton][aria-pressed=true] { border-color: Highlight; }
+}
+/* La misma rueda en toda la app: mensajes de espera, ventanas de progreso y proyectos que se abren. */
+.tb-spinner {
+  flex: none; display: inline-block; box-sizing: border-box; width: var(--spinner, 1.1em); height: var(--spinner, 1.1em);
+  border: max(2px, .12em) solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor;
+  border-radius: 50%; animation: tb-spin .9s linear infinite;
+}
+@keyframes tb-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tb-spinner { animation-duration: 3s; } }
+/*
+ * Ventanas: título fijo arriba, contenido que se desplaza y botones siempre a la vista abajo.
+ * Vale para <dialog class="tb-dialog"> y para una caja dentro de su propio fondo.
+ */
+.tb-dialog {
+  box-sizing: border-box; flex-direction: column; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); padding: 0; overflow: hidden;
+  border: 1px solid #acc7c0; border-radius: var(--radius-panel, .5rem); background: #fff; color: #1d2933; box-shadow: 0 24px 64px #0007;
+}
+.tb-dialog:not(dialog), dialog.tb-dialog[open] { display: flex; }
+dialog.tb-dialog::backdrop { background: #0d1a2088; }
+.tb-dialog > header { flex: none; display: flex; align-items: center; gap: 8px; margin: 0; padding: 14px 14px 10px 20px; background: none; border: 0; }
+.tb-dialog > header :is(h2, h3) { flex: 1; min-width: 0; margin: 0; font-size: var(--title, 1.1rem); font-weight: 600; }
+.tb-dialog > .content { flex: 1; min-height: 0; overflow: auto; padding: 0 20px 16px; }
+.tb-dialog > .content > p:first-child { margin-top: 0; }
+.tb-dialog > footer { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 0; padding: 12px 20px; border-top: 1px solid #dce4e3; }
+.studio-shell .tb-dialog, .tb-dialog.studio-shell {
+  border-color: #4a515d; background: #1b1f26; color: var(--ink); font: 400 var(--body)/1.5 var(--font-ui); color-scheme: dark; accent-color: var(--mint);
+  & > footer { border-color: var(--edge); }
+}
+.studio-shell button[tbButton="outline"] { border-color: var(--edge); padding-inline: var(--space-4); }
+.studio-shell button[tbButton="danger"] { background: #d0403a; color: #fff; font-weight: 600; }
+.studio-shell button[tbButton="danger"]:enabled:hover { background: #b93630; color: #fff; }
+/* Campos de un formulario en columnas iguales: la etiqueta encima y el control a todo el ancho. */
+.tb-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); gap: 10px 14px; align-items: end; }
+.tb-form > .wide { grid-column: 1 / -1; }
+.tb-form > label:not(.check) { display: grid; gap: 4px; min-width: 0; font-size: var(--label, .85rem); }
+.tb-form > label:not(.check) > :is(input, select) { width: 100%; margin: 0; box-sizing: border-box; font-size: var(--body, 1rem); }
+.tb-form > label.check { display: flex; align-items: center; gap: 8px; min-height: var(--control, 30px); }
+.tb-form > label.check > input { margin: 0; }
+.tb-form > p { margin: 0; }

@@ -54,6 +54,21 @@ pub fn command(name: &str) -> Command {
     command
 }
 
+/// FFmpeg para trabajos largos en segundo plano (analisis, conversiones, miniaturas): cede el
+/// procesador a la ventana y al video. No es para grabar en vivo ni para exportar.
+pub fn background_command(name: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut command = command(name);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    command
+}
+
 /// Lanza una vez `ffprobe -version` y `ffmpeg -version` en segundo plano, con
 /// prioridad baja: Windows carga los binarios (228 MB cada uno) y el antivirus los
 /// revisa ahora, no en la primera importacion (arranque en frio medido: ~14 s).

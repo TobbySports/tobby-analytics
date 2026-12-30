@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { VideoRenderer } from '../media/video.renderer';
 import { createLabelText, type TextMeshFactory, type TextMeshLike } from '../text/text-mesh';
+import { placeVideoGuide } from './video-guide';
 
 /** Una caja de un jugador en un instante, en coordenadas de la imagen (0..1, arriba a la izquierda = 0,0). */
 export interface PlayerTrackBox {
@@ -61,7 +62,6 @@ export class PlayerTracksOverlay {
   private readonly _cornersXY = new Float32Array(8);
   private readonly _corner = new THREE.Vector3();
   private readonly _color = new THREE.Color();
-  private _parent: THREE.Object3D | null = null;
   /** Cajas dibujadas en el último cuadro (para saber qué jugador hay bajo el puntero). */
   private _last: readonly PlayerTrackBox[] = [];
 
@@ -77,19 +77,15 @@ export class PlayerTracksOverlay {
     this._group.name = 'player-tracks-overlay';
   }
 
-  /** Actualiza las cajas para el cuadro que muestra el video. Devuelve si cambió algo. */
-  update(video: VideoRenderer | null, mediaId: string | null, element: HTMLVideoElement | null): boolean {
+  /** Actualiza las cajas para el cuadro que muestra el video (`over`: el croma, si hay). Devuelve si cambió algo. */
+  update(video: VideoRenderer | null, mediaId: string | null, element: HTMLVideoElement | null, over: THREE.Object3D | null = null): boolean {
     const mesh = video?.mesh ?? null;
     if (!mesh || !mesh.visible || !mesh.parent || !mediaId || !element) {
       const was = this._lines.geometry.drawRange.count > 0;
       this._hideAll();
       return was;
     }
-    if (this._parent !== mesh.parent) {
-      this._group.removeFromParent();
-      mesh.parent.add(this._group);
-      this._parent = mesh.parent;
-    }
+    placeVideoGuide(this._group, mesh.parent, over);
     mesh.updateMatrix();
     const boxes = this._source.boxesAt(mediaId, video?.displayedSeconds ?? element.currentTime).slice(0, MaxBoxes);
     this._last = boxes;
@@ -219,6 +215,5 @@ export class PlayerTracksOverlay {
     }
     this._labels.clear();
     this._labelIdle.clear();
-    this._parent = null;
   }
 }

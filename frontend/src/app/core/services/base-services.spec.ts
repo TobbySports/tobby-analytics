@@ -182,10 +182,20 @@ describe('NotificationsCenterService', () => {
     displayNotificationFromError(service, 'otra cosa');
     expect(add.mock.calls.map((c) => c[0].title)).toEqual(['notifications.noDiskSpace.title', 'notifications.ioError.title', 'notifications.unknownError.title']);
   });
+
+  it('si falló el guardado, dice que el cambio no se ha perdido y por qué falló', () => {
+    resetNotificationErrorHistory();
+    const service = new NotificationsCenterService();
+    const add = vi.spyOn(service, 'addNotification');
+    displayNotificationFromError(service, 'sqlite: database is locked', true);
+    const { title, description } = add.mock.calls[0][0];
+    expect(title).toBe('notifications.saveError.title');
+    expect(description).toEqual([expect.stringContaining('Otro programa'), 'notifications.saveError.description']);
+  });
 });
 
 describe('ContextMenuService y StatusBarService', () => {
-  it('el menu se abre en el siguiente ciclo, sin tapar la barra de estado', async () => {
+  it('el menu se abre en el siguiente ciclo, sin empezar pegado al borde de abajo', async () => {
     vi.useFakeTimers();
     const service = new ContextMenuService();
     const handle = vi.fn();
@@ -202,7 +212,7 @@ describe('ContextMenuService y StatusBarService', () => {
     vi.useRealTimers();
   });
 
-  it('la barra de estado solo la borra quien puso el mensaje', () => {
+  it('el mensaje de estado solo lo borra quien lo puso', () => {
     const service = new StatusBarService<{ text: string }>();
     const values: unknown[] = [];
     service.tooltip$.subscribe((v) => values.push(v));

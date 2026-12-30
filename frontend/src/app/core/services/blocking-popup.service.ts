@@ -86,6 +86,12 @@ export class BlockingPopupService {
     return this._showBlockingPopup(BlockingPopupType.Component, type, { type }, isClosable, data, transparent, clearBackdrop) as Promise<BlockingPopupResult<R>>;
   }
 
+  /** Pide un texto en un diálogo de la app (los del navegador congelan la ventana). `null` si se cancela. */
+  async askText(title: string, value: string, options: { action?: string; hint?: string; optional?: boolean } = {}): Promise<string | null> {
+    const { actionType, returnData } = await this.showComponentPopup<string>(ComponentPopupType.Rename, { title, name: value, action: 'Guardar', ...options });
+    return actionType === 'ok' ? returnData?.trim() ?? '' : null;
+  }
+
   /** Cierra el popup de ese tipo como si se hubiera cancelado. */
   hideBlockingPopup(type: BlockingPopupInnerType): void {
     this._blockingPopups$.value.find((v) => v.innerType === type)?.dismiss();

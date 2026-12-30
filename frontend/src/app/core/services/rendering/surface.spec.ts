@@ -40,6 +40,19 @@ function srf(frames: number[][], width: number, height: number, fps = 25, fromFr
 }
 
 describe('archivo de superficie (.srf)', () => {
+  it('rechaza dimensiones o FPS corruptos y oculta celdas no finitas', () => {
+    for (const [offset, value] of [[20, -1], [24, 0], [40, -1]]) {
+      const bad = srf([[1]], 1, 1);
+      new DataView(bad).setInt32(offset, value, true);
+      expect(() => parseSurfaceFile(bad)).toThrow(/no es válido/);
+    }
+    const badFps = srf([[1]], 1, 1, 0);
+    expect(() => parseSurfaceFile(badFps)).toThrow(/no es válido/);
+    const nonFinite = srf([[1, 1]], 2, 1);
+    new DataView(nonFinite).setUint16(44, 0x7c00, true);
+    new DataView(nonFinite).setUint16(46, 0x7e00, true);
+    expect([...parseSurfaceFile(nonFinite).data]).toEqual([SurfaceInvalidValue, SurfaceInvalidValue]);
+  });
   it('decodifica f16', () => {
     expect(f16ToNumber(0x3c00)).toBe(1);
     expect(f16ToNumber(0xc000)).toBe(-2);
@@ -88,6 +101,12 @@ describe('archivo de superficie (.srf)', () => {
     expect(reads).toBe(2);
     const broken = new SurfaceLibrary(async () => new ArrayBuffer(4));
     expect(await broken.load('roto.srf')).toBeNull();
+    // Una lectura fallida no queda para siempre: la siguiente vuelve al disco.
+    let ready = false;
+    const busy = new SurfaceLibrary(async () => (ready ? srf([[1]], 1, 1) : new ArrayBuffer(4)));
+    expect(await busy.load('x.srf')).toBeNull();
+    ready = true;
+    expect(await busy.load('x.srf')).not.toBeNull();
   });
 });
 

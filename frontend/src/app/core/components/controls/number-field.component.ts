@@ -27,6 +27,12 @@ let nextId = 0;
             [min]="min()" [max]="max()" [step]="step()" [disabled]="disabled()"
             (input)="onType($any($event.target))" (change)="end()" (blur)="end()" (keydown)="onKey($event)" (wheel)="onWheel($event)">
           @if (unit()) { <span class="unit" aria-hidden="true">{{ unit() }}</span> }
+          @if (stepper()) {
+            <span class="stepper" aria-hidden="true">
+              <button type="button" tabindex="-1" [disabled]="disabled()" (click)="bump(1)"></button>
+              <button type="button" tabindex="-1" [disabled]="disabled()" (click)="bump(-1)"></button>
+            </span>
+          }
         </span>
       </div>
     </div>
@@ -35,13 +41,17 @@ let nextId = 0;
     :host { display: inline-block; }
     .field { display: flex; flex-direction: column; gap: .15rem; }
     .label { font-size: .9em; }
-    /* En paneles angostos el deslizador se achica y, si no alcanza, el número baja de línea. */
-    .row { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+    /* En paneles angostos el deslizador se achica y, si no alcanza, el número baja de línea (salvo que se pida una sola). */
+    .row { display: flex; align-items: center; gap: .35rem; flex-wrap: var(--number-row-wrap, wrap); }
     .box { display: inline-flex; align-items: center; gap: .2rem; }
     input[type=number] { width: var(--number-field-width, 4.5rem); margin: 0; }
-    input[type=range] { margin: 0; flex: 1 1 5rem; min-width: 4rem; }
+    input[type=range] { margin: 0; flex: 1 1 var(--number-slider, 5rem); min-width: var(--number-slider, 4rem); }
     .box { flex: none; }
     .unit { opacity: .75; font-size: .9em; }
+    .stepper { display: inline-grid; }
+    .stepper button { padding: 0; margin: 0; border: 0; background: none; color: inherit; line-height: 0; cursor: pointer; }
+    .stepper button::before { content: ''; display: inline-block; border: 4px solid transparent; border-top-width: 0; border-bottom: 5px solid currentColor; }
+    .stepper button:last-child::before { transform: rotate(180deg); }
     .invalid input[type=number] { outline: 2px solid #c2410c; }
   `,
 })
@@ -57,6 +67,8 @@ export class NumberFieldComponent implements OnDestroy {
   readonly decimals = input<number | null>(null);
   readonly unit = input('');
   readonly slider = input(false);
+  /** Flechas propias para subir y bajar un paso, después de la unidad. */
+  readonly stepper = input(false);
   readonly disabled = input(false);
   readonly edit = output<EditEvent<number>>();
 
@@ -156,6 +168,13 @@ export class NumberFieldComponent implements OnDestroy {
     this.preview(this.current() + (event.deltaY < 0 ? step : -step), 'wheel');
     if (this._wheelTimer) clearTimeout(this._wheelTimer);
     this._wheelTimer = setTimeout(() => this.end(), WheelCommitDelayMs);
+  }
+
+  /** Un paso arriba o abajo con las flechas: cada clic es un cambio. */
+  protected bump(direction: 1 | -1): void {
+    this.end();
+    this.preview(this.current() + direction * this.step(), 'wheel');
+    this.end();
   }
 
   /** Termina el gesto: guarda el valor (ajustado al rango) o, si no es válido, vuelve al de antes. */

@@ -13,8 +13,11 @@
     "windows": [
       {
         "title": "Tobby Analytics",
-        "width": 800,
-        "height": 600,
+        "width": 1200,
+        "height": 680,
+        "minWidth": 900,
+        "minHeight": 560,
+        "maximized": true,
         "resizable": true,
         "fullscreen": false
       }

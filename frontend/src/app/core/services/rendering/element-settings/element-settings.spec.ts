@@ -312,6 +312,7 @@ describe('componente del panel', () => {
     const session = TestBed.inject(DrawingSessionService);
     session.target.set(target);
     session.selection.set([id]);
+    TestBed.inject(FlexibleLayoutService).studio.level.set('advanced');
     const fixture = TestBed.createComponent(ElementSettingsComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -324,6 +325,101 @@ describe('componente del panel', () => {
     const row = (label: string) => [...root.querySelectorAll('app-settings-control')].find((e) => e.querySelector('.label')?.textContent?.trim() === label)!;
     return { session, fixture, root, tab, row };
   }
+
+  it('abre la apariencia sin favoritos, busca en todas las secciones y limpia al cambiar de dibujo', async () => {
+    const ring = editor.create(target, 'ring', 0, 1);
+    const other = editor.create(target, 'magnifier', 0, 1);
+    const { fixture, session, root, tab, row } = await open(ring._id);
+    expect(root.querySelector('.tabs .active')?.textContent?.trim()).toBe('Todo');
+    expect(row('Radio')).toBeTruthy();
+    tab('Efectos');
+    const search = root.querySelector<HTMLInputElement>('.lookup input')!;
+    search.value = 'rotacion';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(row('Rotación')).toBeTruthy();
+    expect(row('Radio')).toBeUndefined();
+    session.select([other._id]);
+    fixture.detectChanges();
+    expect(search.value).toBe('');
+    expect(row('Zoom')).toBeTruthy();
+    fixture.destroy();
+  });
+
+  it('aplica el color hexadecimal sin borrar la opacidad y permite deshacer visibilidad y bloqueo', async () => {
+    const ring = editor.create(target, 'ring', 0, 1);
+    const { fixture, root, row } = await open(ring._id);
+    const color = row('Color');
+    const opacity = color.querySelector<HTMLInputElement>('input[type=number]')!;
+    opacity.value = '65';
+    opacity.dispatchEvent(new Event('input'));
+    opacity.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    const hex = color.querySelector<HTMLInputElement>('.hex')!;
+    hex.value = 'ffda45';
+    hex.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    const read = () => editor.items(target)[0].options!;
+    expect(read()['color'].color).toBe('rgba(255, 218, 69, 0.65)');
+    hex.value = 'inválido';
+    hex.dispatchEvent(new Event('change'));
+    expect(hex.value).toBe('#ffda45');
+    root.querySelector<HTMLButtonElement>('.lookup [aria-label=Visible]')!.click();
+    fixture.detectChanges();
+    expect(read()['isVisible'].checked).toBe(false);
+    root.querySelector<HTMLButtonElement>('.lookup [aria-label^=Bloquear]')!.click();
+    fixture.detectChanges();
+    expect(read()['isLocked'].checked).toBe(true);
+    const history = TestBed.inject(UndoRedoService);
+    await history.undo();
+    expect(read()['isLocked']?.checked).toBeFalsy();
+    await history.undo();
+    expect(read()['isVisible'].checked).toBe(true);
+    fixture.destroy();
+  });
+
+  it('Enlace + Anillo abre sus piezas por separado y cambiar el radio no altera el enlace', async () => {
+    const presets = TestBed.inject(VisualizationService);
+    await presets.builtinsReady;
+    const [id] = presets.insertPreset('builtin|link-ring-1', target, 0, 16 / 9);
+    const { fixture, root, row } = await open(id);
+    const items = () => editor.items(target);
+    const link = items().find(v => v.innerType === VideoComponentType.Line)!;
+    const before = structuredClone(link.options);
+    const titles = [...root.querySelectorAll('.group header .title')].map(el => el.textContent);
+    expect(titles.some(t => t?.includes('Anillo Exterior'))).toBe(true);
+    expect(titles.some(t => t?.includes('Enlace'))).toBe(true);
+    const radius = row('Radio').querySelector<HTMLInputElement>('input[type=number]')!;
+    radius.value = '0.08';
+    radius.dispatchEvent(new Event('input'));
+    radius.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(items().some(v => v.innerType === VideoComponentType.Ring && v.options?.['radius']?.value === 0.08)).toBe(true);
+    expect(items().find(v => v._id === link._id)?.options).toEqual(before);
+    fixture.destroy();
+  });
+
+  it('en Rápidas, el color y el radio son los del mismo dibujo que edita Avanzadas y cada cambio se deshace', async () => {
+    const ring = editor.create(target, 'ring', 0, 1);
+    const { fixture, root } = await open(ring._id);
+    const studio = TestBed.inject(FlexibleLayoutService).studio;
+    studio.level.set('quick');
+    fixture.detectChanges();
+    const read = () => editor.items(target)[0].options!;
+    const before = structuredClone(read());
+    expect([...root.querySelectorAll('tb-quick-settings section')].map((e) => e.getAttribute('aria-label')).slice(0, 1)).toEqual(['Apariencia']);
+    const hex = root.querySelector<HTMLInputElement>('tb-quick-settings .hex')!;
+    hex.value = '63edb0';
+    hex.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(read()['color'].color.toLowerCase()).toBe('#63edb0');
+    studio.level.set('advanced');
+    fixture.detectChanges();
+    expect(root.querySelector<HTMLInputElement>('app-settings-control .hex')!.value.toLowerCase()).toBe('#63edb0');
+    await TestBed.inject(UndoRedoService).undo();
+    expect(read()).toEqual(before);
+    fixture.destroy();
+  });
 
   it('pone el título del panel con el nombre del elemento (sin volver a dispararse)', async () => {
     const item = editor.create(target, 'ring', 0, 1);

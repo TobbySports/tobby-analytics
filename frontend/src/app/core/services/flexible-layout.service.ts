@@ -1,8 +1,9 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { of, switchMap } from 'rxjs';
+import { of, Subject, switchMap } from 'rxjs';
 import { LayoutState, movePanel, normalizeLayout, nudgePanel, resizeColumns, toggleCollapsed } from './flexible-layout.utils';
 import { LocalStorageService } from './local-storage/local-storage.service';
+import { StudioState } from './studio-state';
 
 /** Un panel que se puede acomodar. */
 export interface LayoutPanelDefinition {
@@ -85,6 +86,8 @@ export const LayoutPresets: readonly LayoutPreset[] = [
  */
 @Injectable({ providedIn: 'root' })
 export class FlexibleLayoutService {
+  readonly studio = inject(StudioState);
+  readonly trackingMenu = new Subject<{ id: 'field-tracking' | 'player-tracking' | 'clip-tracking'; x: number; y: number }>();
   private readonly _storage = inject(LocalStorageService);
   private readonly _saved = toSignal(this._storage.ready$.pipe(switchMap((ready) => (ready ? this._storage.flexibleLayout.data$ : of(null)))), { initialValue: null });
   private readonly _local = signal<LayoutState | null>(null);
@@ -136,7 +139,15 @@ export class FlexibleLayoutService {
     this._persist(this.layout());
   }
 
+  /** El panel está a la vista: abierto en el estudio, o sin plegar en los paneles libres. */
+  isShown(id: string): boolean {
+    if (this.studio.enabled()) return this.studio.isShown(id);
+    const panel = this.layout().columns.flatMap((column) => column.panels).find((p) => p.id === id);
+    return !!panel && !panel.collapsed;
+  }
+
   toggle(id: string): void {
+    if (this.studio.enabled()) return this.studio.toggle(id);
     this._set(toggleCollapsed(this.layout(), id));
   }
 
@@ -148,6 +159,7 @@ export class FlexibleLayoutService {
   closeFocused(): void {
     const id = this._focusedPanelId();
     if (!id) return;
+    if (this.studio.enabled()) return this.studio.close(id);
     const current = this.layout().columns.flatMap((column) => column.panels).find((p) => p.id === id);
     if (current && !current.collapsed) this.toggle(id);
   }
@@ -155,6 +167,7 @@ export class FlexibleLayoutService {
   applyPreset(index: number): void {
     const preset = LayoutPresets[index];
     if (!preset) throw new Error('Disposición desconocida');
+    this.studio.enabled.set(false);
     const ids = this._panels().map((p) => p.id);
     this._set(normalizeLayout(preset.layout, ids, DefaultLayout));
     this._focusedPanelId.set(null);
@@ -162,6 +175,10 @@ export class FlexibleLayoutService {
 
   /** Despliega el panel (si estaba plegado) y lo lleva a la vista. */
   reveal(id: string): void {
+    if (this.studio.enabled()) {
+      this.studio.reveal(id);
+      return;
+    }
     const panel = this.layout().columns.flatMap((column) => column.panels).find((p) => p.id === id);
     if (panel?.collapsed) this.toggle(id);
     setTimeout(() => document.querySelector(`[data-panel-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));

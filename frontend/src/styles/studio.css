@@ -1,0 +1,177 @@
+/* Tema limitado al estudio. Los diálogos y ventanas externas mantienen su propio contexto. */
+main.studio-shell {
+  margin:0; max-width:none; min-height:100dvh; box-sizing:border-box;
+  padding:0; color:var(--ink); background:var(--base); font:400 var(--body)/1.4 var(--font-ui);
+  accent-color:var(--mint);
+}
+/* Barras de desplazamiento finas y sin flechas. */
+.studio-shell ::-webkit-scrollbar {width:7px;height:7px}
+.studio-shell ::-webkit-scrollbar-thumb {background:#8491a55c;border:1px solid transparent;border-radius:9px;background-clip:padding-box}
+.studio-shell ::-webkit-scrollbar-thumb:hover {background-color:#6b7583}
+.studio-shell ::-webkit-scrollbar-corner {background:transparent}
+main.studio-shell > header {
+  flex-wrap:nowrap;gap:var(--space-3);min-height:clamp(40px,5.3vh,50px);box-sizing:border-box;
+  padding:0 14px;border-bottom:1px solid var(--edge);background:var(--base);
+}
+main.studio-shell > header h1 {gap:.3em;margin:0;font:600 var(--brand)/1 var(--font-ui);letter-spacing:-.2px;white-space:nowrap;color:var(--ink)}
+main.studio-shell > header.integrated {padding-right:0;user-select:none;gap:8px;position:sticky;top:0;z-index:12}
+.integrated h1 > * {pointer-events:none}
+main.studio-shell > header.integrated nav:last-child {align-self:stretch;gap:4px}
+.integrated .window-actions {display:flex;align-self:stretch;margin-left:6px}
+main.studio-shell .window-actions button {width:clamp(32px,3vw,46px);padding:0;border:0;border-radius:0;font:16px/1 "Segoe UI",sans-serif}
+main.studio-shell .window-actions button:last-child {font-size:21px}
+main.studio-shell .window-actions button:last-child:hover {background:#c42b37;color:white}
+@media(max-width:1250px) {
+  main.studio-shell > header.integrated h1 .light {display:none}
+  main.studio-shell > header.integrated button.workspace-title {font-size:var(--body);max-width:16vw}
+}
+@media(max-width:1100px) {
+  main.studio-shell > header.integrated h1 span,main.studio-shell > header.integrated button.workspace-title {display:none}
+  main.studio-shell > header.integrated nav {flex:0 0 auto}
+  main.studio-shell > header.integrated nav:first-of-type {flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:thin}
+}
+@media(max-width:900px) {
+  main.studio-shell > header.integrated button[tbButton]:is(.present,.export) {font-size:0;--icon:17px;padding-inline:8px}
+}
+main.studio-shell > header .brand {height:1.42em;margin-right:.25em;fill:var(--mint)}
+main.studio-shell > header nav {flex-wrap:nowrap;gap:var(--space-1)}
+main.studio-shell > header nav:last-child {gap:var(--space-2);margin-left:auto}
+main.studio-shell > header [tbButton=quiet] {color:var(--ink)}
+.studio-shell > .project-tabs {padding:2px 12px;margin:0;flex-wrap:nowrap;overflow:auto;border:0;background:var(--surface)}
+.studio-shell .project-tab {background:transparent;border:0;white-space:nowrap}
+main.studio-shell .project-tab.active {background:var(--raised);box-shadow:inset 0 -2px var(--mint)}
+.studio-shell > p {margin:4px 12px}
+main.studio-shell :is(.news-panel,.empty-live,.startup-loading,.event-settings) {background:var(--surface);border-color:var(--edge);color:var(--ink)}
+main.studio-shell :is(.start .empty-live summary,.event-settings h4) {color:var(--mint)}
+/* Las novedades van encima, sin empujar el estudio. */
+main.studio-shell > .news-panel {
+  position:fixed;z-index:60;top:clamp(48px,7vh,64px);left:50%;translate:-50%;box-sizing:border-box;
+  width:min(40rem,calc(100vw - 32px));margin:0;padding:var(--space-4);border-radius:12px;background:#1b1f26;box-shadow:0 18px 48px #000a;
+  & h2 {font-size:var(--title)}
+  & button {display:block;margin-left:auto;background:var(--raised);border-color:var(--edge)}
+}
+/* Proyecto abierto sin ningún clip: la lista a lo alto y, al lado, cómo empezar. */
+main.studio-shell:has(>.organizer-alone) {display:flex;flex-direction:column;height:100dvh;min-height:460px}
+.studio-shell > .organizer-alone {
+  flex:1;min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr) minmax(250px,24rem);gap:var(--space-4);padding:var(--space-4);
+  & :is(app-organizer-panel,.organizer) {min-height:0;height:100%}
+  & app-table.table {flex:1;min-height:120px;height:auto}
+  & .start {overflow:auto}
+  & .start h2 {margin:.2em 0 .4em;font-size:calc(var(--title)*1.25)}
+  & .start>p {margin:0 0 var(--space-4);color:var(--muted)}
+}
+.studio-shell > :is(header,.project-tabs,.organizer-alone,.news-panel,.empty-live) button:where(:not([tbButton])),
+app-studio :is(.playback>.controls,.organizer,.plain,app-code-settings,app-tag-settings,app-annotation-list) button:where(:not([tbButton])) {
+  background:transparent;color:var(--ink);border:1px solid transparent;border-radius:6px;
+  font-size:12px;cursor:pointer;margin:0;padding:6px 8px;
+}
+.studio-shell button:disabled {opacity:.42;cursor:default}
+.studio-shell button:where(:not([tbButton])):enabled:hover {background-color:#859ab62b}
+.studio-shell :is(.controls,.organizer,app-element-settings,.plain,app-annotation-list) :is(input:not([type=range],[type=color],[type=checkbox],[type=radio]),select,textarea):where(:not([tbField])) {
+  background:var(--base);color:var(--ink);border:1px solid var(--edge);border-radius:5px;
+  padding:5px;min-width:0;max-width:100%;box-sizing:border-box;color-scheme:dark;
+}
+.studio-shell app-startup .startup {margin:5vh auto;max-width:1180px}
+.studio-shell app-startup .intro {background:radial-gradient(ellipse at top left,#13483e,transparent 75%),#152524}
+.studio-shell app-table :is(.table,.header,.row,.cell) {border-color:var(--edge)}
+.studio-shell app-table .table {background:var(--surface);color:var(--ink)}
+.studio-shell app-table :is(.header,.row:hover) {background:var(--raised)}
+.studio-shell app-table .row.selected {background:var(--selected)}
+.studio-shell app-table .row.error {color:var(--danger)}
+.studio-shell app-timeline-panel tb-timeline-toolbar {padding-left:calc(var(--head) - 1px)}
+@media (min-width:961px) {
+  app-studio [data-panel-id=timeline] {container:timeline/size}
+  .studio-shell app-timeline-panel {display:flex;flex-direction:column;height:100%}
+  .studio-shell app-timeline {flex:1;min-height:0}
+  .studio-shell app-timeline :is(.timeline,.frame) {display:flex;flex-direction:column;min-height:0}
+  .studio-shell app-timeline .timeline {height:100%;box-sizing:border-box}
+  .studio-shell app-timeline .frame {flex:1}
+  .studio-shell app-timeline .viewport {flex:1;max-height:none}
+}
+app-studio .plain {min-width:0;margin:0;padding:0;border:0}
+app-studio .player>app-playback-panel {display:block;min-width:0;min-height:0;height:100%;overflow:auto}
+app-studio app-visualization-panel {--catalog-height:100%}
+main.workspace-open {
+  display:flex;
+  flex-direction:column;
+  height:100dvh;
+  min-height:540px;
+}
+main.workspace-open > header {flex:none}
+main.workspace-open > header h1 {padding:.25em var(--space-4) .25em 0;border-right:1px solid #59616d}
+main.workspace-open > header nav {flex:1 0 0}
+main.workspace-open > header nav:last-child {justify-content:flex-end}
+.studio-shell button[tbButton].workspace-title {flex:0 1 auto;min-width:0;gap:.6em;font-size:var(--body);--icon:1.15em}
+.workspace-title strong {overflow:hidden;font-weight:600;text-overflow:ellipsis}
+.workspace-title tb-icon:first-child {color:var(--mint)}
+.workspace-title tb-icon:last-child {--icon:.95em}
+.studio-shell > header button[tbButton]:is(.present,.export) {gap:.6em;padding-inline:clamp(10px,1.2vw,18px);font-size:var(--body);font-weight:500}
+.studio-shell > header button[tbButton].present {border-color:#cdd4de}
+.studio-shell > header button[tbButton].export {padding-inline:clamp(12px,1.6vw,26px);font-weight:700}
+.workspace-open > .project-tabs {flex:none}
+.workspace-open > app-flexible-layout {display:block;flex:1;min-height:420px}
+@media(min-width:961px) {
+  app-studio [data-panel-id=organizer] app-organizer-panel,
+  app-studio [data-panel-id=organizer] .organizer {height:100%}
+  app-studio [data-panel-id=organizer] app-table.table {flex:1;min-height:120px;height:auto}
+}
+@media(max-width:960px) {
+  .studio-shell > .organizer-alone {grid-template:minmax(0,1fr) auto/minmax(0,1fr)}
+  main.workspace-open {height:auto}
+  .workspace-open .workspace-title {display:none}
+}
+app-studio .playback:not(.showcase,.second-screen,.preview) {
+  display:flex;flex-direction:column;gap:0;height:100%;min-height:0;min-width:0;
+}
+app-studio .playback:not(.showcase,.second-screen,.preview) .stage-box {flex:1;min-height:90px;container-type:size;display:grid;place-items:center}
+app-studio .playback:not(.showcase,.second-screen,.preview) .stage {width:min(100cqw,177.7778cqh)}
+app-studio .controls {flex:none;padding:0 var(--space-2) 2px;font-size:var(--body);--icon:1.35em}
+app-studio .controls button[tbButton] {font-size:var(--body)}
+app-studio .controls .frame {width:calc(var(--control)*.62);color:var(--muted);--icon:1.15em}
+app-studio .controls .clock output {font-size:calc(var(--body)*1.06);letter-spacing:.2px}
+app-studio .controls .end {margin-left:var(--space-1);color:var(--muted)}
+app-studio .controls .transport {gap:var(--space-1)}
+app-studio .controls .skip {--icon:1.75em}
+app-studio .controls .skip b {font:700 .62em/1 var(--font-ui)}
+app-studio .controls .play {--icon:1.95em}
+.studio-shell .controls .extras select {border:0;background:transparent;padding:4px 7px}
+.studio-shell .controls .extras select:enabled:hover {background:var(--hover)}
+.studio-shell .controls .extras option {background:var(--raised);color:var(--ink)}
+/* Por dónde va el clip: una línea fina bajo el vídeo; el tirador aparece al acercarse. */
+app-studio .playback>input[type=range] {
+  appearance:none;flex:none;width:100%;height:13px;margin:0;background:transparent;cursor:pointer;
+  &::-webkit-slider-runnable-track {height:3px;background:linear-gradient(to right,var(--mint) var(--done,0%),#3b424d var(--done,0%))}
+  &::-webkit-slider-thumb {appearance:none;width:12px;height:12px;margin-top:-4.5px;border-radius:50%;background:var(--mint);opacity:0;transition:opacity var(--motion)}
+  &:is(:hover,:focus-visible,:active)::-webkit-slider-thumb {opacity:1}
+}
+app-studio :is([data-panel-id=export],[data-panel-id=capture],[data-panel-id=communication],[data-panel-id=canvas-options]) {
+  color-scheme:dark;line-height:1.5;
+  & fieldset {min-width:0;border:1px solid var(--edge);border-radius:8px;padding:10px}
+  & legend {font-weight:600;color:var(--mint)}
+  & :is(input,select,textarea,button) {max-width:100%;box-sizing:border-box}
+  & :is(button:not([tbButton]),select,input[type=text],input[type=number]):not(app-timeline *) {padding:5px 7px;background:var(--raised);color:var(--ink);border:1px solid var(--edge);border-radius:5px}
+}
+app-studio .playback:not(.showcase,.second-screen,.preview)>.stage-box {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+app-studio .playback:not(.showcase,.second-screen,.preview)>.stage-box>.stage {max-width:100%}
+
+@media(pointer:coarse) {
+  app-studio .controls select {min-height:42px}
+}
+
+/* Barra de zoom de la línea de tiempo (aquí, porque los estilos del componente están en su límite de tamaño). */
+app-timeline {
+  .drawing-trim {display:flex; width:100%; min-width:0; align-items:center; justify-content:space-between; gap:1px; font-size:11px; color:var(--muted,#adb6c5)}
+  .drawing-trim button {flex:1; min-width:0; max-width:23px; height:23px; padding:0; border:0; border-radius:4px; background:var(--raised,#23272f); color:var(--mint,#63edb0); font-size:14px; cursor:pointer}
+  .drawing-trim button:hover {background:var(--hover,#303640)}
+  .drawing-trim button:disabled {opacity:.4; cursor:default}
+  .lane .bar.short-drawing .handle {pointer-events:none; opacity:0}
+  .lane .bar.group-bar {border-top:2px solid var(--bright)}
+  .lane.nested .bar:not(.selected) {border-left:3px solid var(--bright)}
+  .zoombar { position:relative; height:9px; user-select:none }
+  .zoombar.idle { visibility:hidden }
+  .zoom-thumb { position:absolute; top:2px; height:5px; min-width:16px; background:#4a525e; border-radius:4px; cursor:grab; touch-action:none }
+  .zoom-thumb:hover { background:#6b7583 }
+  .zoom-knob { position:absolute; top:-2px; left:-5px; width:9px; height:9px; border-radius:50%; background:var(--mint); cursor:ew-resize; touch-action:none; opacity:0 }
+  .zoombar:hover .zoom-knob { opacity:1 }
+  .zoom-knob.end { left:auto; right:-5px }
+}

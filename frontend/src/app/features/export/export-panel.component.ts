@@ -1,3 +1,4 @@
+import { MessageComponent } from '../../shared/ui/message.component';
 import { Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { DatabaseType } from '../../core/models/database/database-type.model';
@@ -8,7 +9,7 @@ import { ExportFileNamePartType } from '../../core/models/export/export-file-nam
 import type { TimelineDocument } from '../../core/services/database/timeline-database';
 import type { WorkspaceDatabases } from '../../core/services/database/workspace-databases';
 import { ExportVideoService, type ExportJob, type ExportJobOrigin } from '../../core/services/export/export-video.service';
-import { ExportLayers, timelineRange, type ExportItem } from '../../core/services/export/export-video.utils';
+import { ExportLayers, PreviewFps, outputFps, previewName, previewSettings, timelineRange, type ExportItem } from '../../core/services/export/export-video.utils';
 import { TimelineThumbnailService } from '../../core/services/export/timeline-thumbnail.service';
 import { FileDialogService } from '../../core/services/file-dialog.service';
 import { LocalStorageService } from '../../core/services/local-storage/local-storage.service';
@@ -60,7 +61,7 @@ const duration = formatSequenceTime;
  */
 @Component({
   selector: 'app-export-panel',
-  imports: [SelectFieldComponent],
+  imports: [SelectFieldComponent, MessageComponent],
   template: `
     <section aria-label="Exportar video">
       @if (events(); as group) {
@@ -89,7 +90,7 @@ const duration = formatSequenceTime;
               <label>
                 <input type="checkbox" [disabled]="!hasVideo(timeline)" [checked]="isSelected(timeline)" (change)="toggle(timeline, $any($event.target).checked)">
                 @if (thumbnail(timeline); as url) { <img [src]="url" alt=""> } @else { <span class="thumb"></span> }
-                <span class="name">{{ timeline.name || 'Sin nombre' }}</span>
+                <span class="name" [title]="timeline.name">{{ timeline.name || 'Sin nombre' }}</span>
                 <span class="length">{{ hasVideo(timeline) ? length(timeline) : 'sin video' }}</span>
               </label>
               @if (isSelected(timeline)) {
@@ -125,6 +126,10 @@ const duration = formatSequenceTime;
           <label>Bitrate (Mbps) <input type="number" min="0.1" max="200" step="0.1" [value]="settings().videoBitrate.value / 1000000" (change)="setBitrate(+$any($event.target).value)"></label>
         }
         <label><input type="checkbox" [checked]="settings().videoHardwareAcceleration.checked" (change)="set({ videoHardwareAcceleration: { checked: $any($event.target).checked } })"> Aceleración de codificación por hardware</label>
+        <label><input type="checkbox" [checked]="settings().nativeClip?.checked ?? false" (change)="set({ nativeClip: { checked: $any($event.target).checked } })"> Motor rápido</label>
+        @if (settings().nativeClip?.checked) {
+          <small>Pone los dibujos sobre el video sin pasarlo por la pantalla. Funciona con cualquier tarjeta gráfica, tamaño, FPS y calidad. Las lupas, los arrastradores y los videos girados o con bandas van con el motor habitual, y se indica el motivo.</small>
+        }
         <label><input type="checkbox" [checked]="settings().videoDirectGpuRendering.checked" (change)="set({ videoDirectGpuRendering: { checked: $any($event.target).checked } })"> Lectura asíncrona de la GPU</label>
         <label>Formato de píxel
           <select [value]="settings().videoPixelFormat.selected" (change)="set({ videoPixelFormat: { selected: $any($event.target).value } })">
@@ -135,7 +140,7 @@ const duration = formatSequenceTime;
         @if (settings().hasAudio.checked) {
           <label>Frecuencia de audio
             <select [value]="settings().audioSampleRate.selected" (change)="set({ audioSampleRate: { selected: $any($event.target).value } })">
-              @for (rate of audioRates; track rate) { <option [value]="rate">{{ rate }} kHz</option> }
+              @for (rate of audioRates; track rate) { <option [value]="rate" [selected]="rate === settings().audioSampleRate.selected">{{ rate }} kHz</option> }
             </select>
           </label>
         }
@@ -177,7 +182,10 @@ const duration = formatSequenceTime;
           <button (click)="chooseFolder()">Elegir carpeta…</button>
         </div>
         <p class="hint">{{ summary() }}</p>
-        <button class="primary" [disabled]="!items().length || !settings().location.path || validating()" (click)="start()">{{ validating() ? 'Comprobando…' : 'Exportar' }}</button>
+        <button class="primary" tbButton="primary" [disabled]="!items().length || !settings().location.path || validating()" (click)="start()">{{ validating() ? 'Comprobando…' : 'Exportar' }}</button>
+        @if (canPreview()) {
+          <button type="button" title="Mismo tamaño y dibujos, con la mitad de cuadros o menos: para revisar antes de exportar. No cambia tus ajustes." [disabled]="!settings().location.path || validating()" (click)="start(true)">Vista previa rápida (25 cuadros por segundo)</button>
+        }
       </fieldset>
       <fieldset>
         <legend>Cola</legend>
@@ -192,7 +200,9 @@ const duration = formatSequenceTime;
                 @if (isActive(job)) {
                   <progress max="1" [value]="job.progress" [attr.aria-label]="'Progreso de ' + job.name"></progress>
                 }
-                @if (job.message) { <p role="alert" class="message">{{ job.message }}</p> }
+                @if (tookLabel(job); as took) { <p class="hint" [title]="job.stages ?? ''">{{ took }}</p> }
+                @if (job.fallback) { <p class="hint">Se usó el motor habitual: {{ job.fallback }}</p> }
+                <tb-message [text]="job.message"/>
                 @for (origin of job.origins ?? []; track origin.timelineId + ':' + origin.start + ':' + origin.end) {
                   <button type="button" [disabled]="!canOpenOrigin(origin)" [title]="canOpenOrigin(origin) ? 'Abrir la secuencia en este tramo' : 'El proyecto de origen no está abierto'"
                     (click)="openOrigin.emit(origin)">Ir a {{ origin.name }} · {{ duration(origin.start) }}–{{ duration(origin.end) }}</button>
@@ -210,7 +220,7 @@ const duration = formatSequenceTime;
           <p class="hint">Todavía no exportaste nada.</p>
         }
       </fieldset>
-      @if (error()) { <p role="alert">{{ error() }}</p> }
+      <tb-message [text]="error()" [closable]="true" (closed)="error.set('')"/>
     </section>
   `,
   styles: `
@@ -218,10 +228,10 @@ const duration = formatSequenceTime;
     fieldset { display: flex; flex-direction: column; gap: .35rem; margin: 0; }
     label { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
     ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .25rem; }
-    .timelines { max-height: 16rem; overflow: auto; }
+    .timelines { max-height: 16rem; overflow: hidden auto; }
     .timelines label { flex-wrap: nowrap; }
-    .timelines li { display: flex; align-items: center; gap: .25rem; }
-    .timelines li > label { flex: 1; }
+    .timelines li { min-width: 0; display: flex; align-items: center; gap: .25rem; }
+    .timelines li > label { flex: 1; min-width: 0; }
     .order-actions { display: flex; gap: .15rem; }
     .timelines img, .thumb { width: 64px; height: 36px; object-fit: cover; border-radius: 3px; background: #1f2937; flex: none; }
     .timelines .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -237,7 +247,6 @@ const duration = formatSequenceTime;
     .row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .actions { justify-content: flex-start; }
     progress { width: 100%; }
-    .message { margin: 0; font-size: .85em; white-space: pre-wrap; max-height: 6rem; overflow: auto; }
     [data-status='error'] { border-color: #ef444488; }
     [data-status='finished'] { border-color: #22c55e66; }
     .name-parts li { display: flex; align-items: center; gap: .25rem; }
@@ -459,21 +468,37 @@ export class ExportPanelComponent {
     if (path) this.set({ location: { path } });
   }
 
-  protected async start(): Promise<void> {
+  /** La vista previa solo ahorra si el video sale a más de 25 cuadros por segundo. */
+  protected canPreview(): boolean {
+    const items = this.items();
+    return items.length > 0 && this.settings().layers.selected !== ExportLayers.Video && outputFps(this.settings(), items) >= PreviewFps * 1.5;
+  }
+
+  /** `preview`: a 25 cuadros por segundo y con otro nombre; los ajustes elegidos no cambian. */
+  protected async start(preview = false): Promise<void> {
     this.error.set('');
+    const settings = preview ? previewSettings(this.settings(), new Date()) : this.settings();
+    const singleName = preview ? previewName(this.singleName() || this.items()[0]?.timeline.name || '', new Date()) : this.singleName();
     this.validating.set(true);
     try {
-      const issues = await this.exports.validate(this.items(), this.settings(), this.singleName());
+      const issues = await this.exports.validate(this.items(), settings, singleName);
       if (issues.length) {
         this.error.set(`No se puede exportar:\n${issues.map((issue) => `• ${issue}`).join('\n')}`);
         return;
       }
-      this.exports.export(this.items(), this.settings(), this.singleName());
+      this.exports.export(this.items(), settings, singleName);
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : String(error));
     } finally {
       this.validating.set(false);
     }
+  }
+
+  /** «Tardó 1:05» con el detalle por etapas al pasar el cursor. */
+  protected tookLabel(job: ExportJob): string {
+    if (job.status !== ExportStatus.Finished || !job.seconds) return '';
+    const seconds = Math.max(1, Math.round(job.seconds));
+    return `Tardó ${seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}`;
   }
 
   protected isActive(job: ExportJob): boolean {

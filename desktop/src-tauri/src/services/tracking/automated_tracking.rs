@@ -20,12 +20,14 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime, State};
+use tracking_engine::pacing;
 use tracking_engine::player_tracking::appearance::RgbImage;
 use tracking_engine::player_tracking::detector::{init_runtime, remembered_detector, Device};
 use tracking_engine::player_tracking::segment::SegmentProcessor;
 use tracking_engine::player_tracking::video::{probe_size, FrameReader};
 use tracking_engine::player_tracking::{TrackSet, TrackingParams};
 
+use super::turns::Turns;
 use crate::services::ffmpeg;
 
 pub const EVENT: &str = "player-tracking";
@@ -93,6 +95,9 @@ pub struct PlayerTrackingJobs {
     jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     last: Mutex<HashMap<String, PlayerTrackingEvent>>,
 }
+
+/// Solo una deteccion de clip completo a la vez.
+static TURNS: Turns = Turns::new();
 
 /// Archivo donde queda el error del ultimo intento (al lado del resultado).
 pub fn error_path(output_path: &str) -> PathBuf {
@@ -196,7 +201,7 @@ fn run<R: Runtime>(
     )?;
     let (w, h) = probe_size(ffmpeg::command("ffprobe"), &video).map_err(|e| e.to_string())?;
     let mut reader = FrameReader::spawn(
-        ffmpeg::command("ffmpeg"),
+        ffmpeg::background_command("ffmpeg"),
         &video,
         start_s,
         duration_s,
@@ -236,7 +241,10 @@ fn run<R: Runtime>(
     );
     let mut seg = SegmentProcessor::new(detector, fps, &params, (start_s * fps).round() as u64);
     seg.push(&control).map_err(|e| e.to_string())?;
+    let mut paced = Instant::now();
     loop {
+        pacing::give_way(paced.elapsed());
+        paced = Instant::now();
         if cancel.load(Ordering::Relaxed) {
             return Ok(Outcome::Canceled);
         }
@@ -297,6 +305,12 @@ fn run<R: Runtime>(
     )))
 }
 
+/// La ventana avisa que se reproduce o se edita: los analisis en curso le dejan sitio.
+#[tauri::command]
+pub fn analysis_give_way() {
+    pacing::ui_in_use();
+}
+
 /// Empieza el seguimiento de un tramo en segundo plano.
 #[tauri::command]
 pub fn player_tracking_start<R: Runtime>(
@@ -322,8 +336,17 @@ pub fn player_tracking_start<R: Runtime>(
         .name(format!("seguimiento-{}", request.id))
         .spawn(move || {
             emit(&app, &jobs, &request, TrackingStatus::Running, 0.0, None);
+            pacing::work_in_background();
+            let turn = TURNS.wait(&cancel, || {
+                emit(&app, &jobs, &request, TrackingStatus::Running, 0.0, Some("en espera: se están detectando los jugadores de otra secuencia".into()));
+            });
             // Un panico (p. ej. en el detector) no debe dejar el proceso «en curso» para siempre.
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&app, &jobs, &request, &cancel)))
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if turn.is_none() {
+                    return Ok(Outcome::Canceled);
+                }
+                run(&app, &jobs, &request, &cancel)
+            }))
                 .unwrap_or_else(|panic| {
                     let text = panic
                         .downcast_ref::<String>()
@@ -347,6 +370,7 @@ pub fn player_tracking_start<R: Runtime>(
                     emit(&app, &jobs, &request, TrackingStatus::Error, 0.0, Some(e));
                 }
             }
+            drop(turn);
             if let Ok(mut map) = jobs.jobs.lock() {
                 map.remove(&request.id);
             }

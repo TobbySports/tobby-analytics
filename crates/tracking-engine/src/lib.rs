@@ -6,4 +6,5 @@
 
 pub mod calibration;
 pub mod constants;
+pub mod pacing;
 pub mod player_tracking;

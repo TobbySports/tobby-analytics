@@ -1,3 +1,4 @@
+import { IconComponent } from '../../shared/ui/icon.component';
 import { ExplorerEventPreviewComponent } from './explorer-event-preview.component';
 import { ExplorerPreviewService } from './explorer-preview.service';
 import { Component, ElementRef, computed, inject, output, signal, viewChild, ViewEncapsulation } from '@angular/core';
@@ -20,18 +21,20 @@ const TermTypeLabels: Readonly<Record<string, string>> = {
 };
 const isTime = (type: string) => type === SearchTermType.TimeFrom || type === SearchTermType.TimeUntil;
 
+const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
 /**
- * «Explorador de Eventos» (como la referencia): la consulta como fichas con
+ * «Explorador de eventos» (como la referencia): la consulta como fichas con
  * sugerencias al escribir, qué secuencias entran, el filtro rápido, la tabla
  * de resultados con su selección y páginas, y las acciones de exportar.
  */
 @Component({
   selector: 'app-explorer-search',
-  imports: [ExplorerSessionsSectionComponent, ExplorerEventPreviewComponent],
+  imports: [ExplorerSessionsSectionComponent, ExplorerEventPreviewComponent, IconComponent],
   template: `
     <header class="head with-actions">
       <div>
-        <h2>Explorador de Eventos</h2>
+        <h2>Explorador de eventos</h2>
         <p>Explorar eventos en los proyectos y secuencias de codificación seleccionados.</p>
       </div>
       <div class="popover-anchor">
@@ -48,7 +51,7 @@ const isTime = (type: string) => type === SearchTermType.TimeFrom || type === Se
     <div class="search-row">
       <div class="search-area" (click)="focusInput()">
         <div class="tokens">
-          <span class="lens" aria-hidden="true">⌕</span>
+          <span class="lens"><tb-icon name="search"/></span>
           @for (token of explorer.query.tokens(); track $index; let i = $index) {
             @if (dragBracket() !== null) {
               <span class="gap" [class.valid]="bracketZones().has(i)" (dragover)="allowDrop($event, bracketZones().has(i))" (drop)="dropBracket($event, i)"></span>
@@ -108,7 +111,7 @@ const isTime = (type: string) => type === SearchTermType.TimeFrom || type === Se
           <button type="button" [disabled]="!canAddTime(termTypes.TimeUntil)" title="Encuentra eventos hasta un minuto dado. Ejemplo: Hasta 15 → eventos hasta el minuto 15." (click)="addTime(termTypes.TimeUntil)">HASTA</button>
           <span class="sep">|</span>
           <button type="button" [disabled]="!state().canAddGroup" title="Agrupa condiciones para controlar cómo se evalúan Y y O. Ejemplo: (Córner O Tiro Libre) Y Primera Parte." (click)="explorer.query.createGroup()">( )</button>
-          <button type="button" class="link help-link" [attr.aria-expanded]="helpOpen()" (click)="helpOpen.set(!helpOpen())">Cómo Buscar</button>
+          <button type="button" class="link help-link" [attr.aria-expanded]="helpOpen()" (click)="helpOpen.set(!helpOpen())">Cómo buscar</button>
         </div>
         @if (suggestionsOpen() && suggestions().totalCount > 0) {
           <div class="suggestions" role="listbox" aria-label="Sugerencias" (mousedown)="$event.preventDefault()">
@@ -128,8 +131,8 @@ const isTime = (type: string) => type === SearchTermType.TimeFrom || type === Se
           </div>
         }
         @if (helpOpen()) {
-          <div class="help" role="dialog" aria-label="Cómo usar la Búsqueda" (click)="$event.stopPropagation()">
-            <h4>Cómo usar la Búsqueda</h4>
+          <div class="help" role="dialog" aria-label="Cómo usar la búsqueda" (click)="$event.stopPropagation()">
+            <h4>Cómo usar la búsqueda</h4>
             <ul>
               <li>Escribe para buscar en códigos, etiquetas y notas</li>
               <li>Haz clic en los elementos para añadirlos a tu consulta</li>
@@ -139,7 +142,7 @@ const isTime = (type: string) => type === SearchTermType.TimeFrom || type === Se
               <li>Colores de las fichas: <span class="chip mini" data-type="tag">Etiquetas</span>, <span class="chip mini" data-type="code">Códigos</span> y <span class="chip mini" data-type="note">Notas</span></li>
               <li>Elimina fichas con el botón ×; con la barra vacía, Retroceso quita la última; Ctrl+Z deshace</li>
             </ul>
-            <h4>Consultas de Ejemplo</h4>
+            <h4>Consultas de ejemplo</h4>
             <ul>
               <li>Todos los córners del primer tiempo: <span class="chip mini op">TODOS</span> <span class="chip mini" data-type="code">Córner</span> <span class="chip mini inter">Y</span> <span class="chip mini op">TODOS</span> <span class="chip mini" data-type="time-until">HASTA 45'</span></li>
               <li>Tiros o penaltis con notas de presión: <span class="chip mini op">UNO</span> <span class="chip mini" data-type="code">Tiro</span> <span class="chip mini" data-type="code">Penalti</span> <span class="chip mini inter">Y</span> <span class="chip mini op">TODOS</span> <span class="chip mini" data-type="note">presión</span></li>
@@ -152,8 +155,8 @@ const isTime = (type: string) => type === SearchTermType.TimeFrom || type === Se
       <div class="popover-anchor">
         <button type="button" class="select-button" [attr.aria-expanded]="sequencesOpen()" (click)="sequencesOpen.set(!sequencesOpen())">{{ sequencesLabel() }} ▾</button>
         @if (sequencesOpen()) {
-          <div class="popover wide" role="dialog" aria-label="Secuencias de Codificación">
-            <h4>Secuencias de Codificación</h4>
+          <div class="popover wide" role="dialog" aria-label="Secuencias de codificación">
+            <h4>Secuencias de codificación</h4>
             <p class="popover-sub">Filtrar eventos por secuencia de codificación · {{ explorer.selectedTimelineIds().size }} de {{ totalSequences() }} seleccionados</p>
             @for (ws of explorer.loadedWorkspaces(); track ws.id) {
               @let timelines = explorer.codingTimelines(ws.id);
@@ -180,12 +183,12 @@ const isTime = (type: string) => type === SearchTermType.TimeFrom || type === Se
 
     <p class="summary" role="status">{{ summaryText() }}</p>
     <div class="selection-bar">
-      <span>{{ explorer.results.selection().size }} eventos seleccionados</span>
+      <span>{{ count(explorer.results.selection().size, 'evento seleccionado', 'eventos seleccionados') }}</span>
       <button type="button" class="link" [disabled]="!explorer.results.selection().size" title="Borra todos los eventos seleccionados en todas las consultas y restablece toda la selección." (click)="explorer.results.clearSelection()">Borrar todo</button>
       <span class="sep">|</span>
-      <button type="button" class="link" [disabled]="!explorer.results.filtered().length" title="Selecciona todos los eventos de los resultados de la consulta actual. Los eventos seleccionados previamente en otras consultas permanecen seleccionados." (click)="explorer.results.selectAll()">Seleccionar Todo</button>
+      <button type="button" class="link" [disabled]="!explorer.results.filtered().length" title="Selecciona todos los eventos de los resultados de la consulta actual. Los eventos seleccionados previamente en otras consultas permanecen seleccionados." (click)="explorer.results.selectAll()">Seleccionar todo</button>
       <span class="sep">|</span>
-      <button type="button" class="link" [disabled]="!anyVisibleSelected()" title="Deselecciona todos los eventos de los resultados de la consulta actual. Las selecciones de otras consultas permanecen sin cambios." (click)="explorer.results.deselectMany(explorer.results.orderedEventIds())">Deseleccionar Todo</button>
+      <button type="button" class="link" [disabled]="!anyVisibleSelected()" title="Deselecciona todos los eventos de los resultados de la consulta actual. Las selecciones de otras consultas permanecen sin cambios." (click)="explorer.results.deselectMany(explorer.results.orderedEventIds())">Quitar la selección</button>
     </div>
 
     <div class="table-wrap">
@@ -218,12 +221,12 @@ const isTime = (type: string) => type === SearchTermType.TimeFrom || type === Se
     </div>
 
     <div class="paginator">
-      <span>{{ explorer.results.filtered().length }} eventos</span>
+      <span>{{ count(explorer.results.filtered().length, 'evento', 'eventos') }}</span>
       <span class="muted">Página {{ explorer.results.pageIndex() + 1 }} de {{ explorer.results.pageCount() }}</span>
       <span class="grow"></span>
       <button type="button" class="page" aria-label="Página anterior" [disabled]="explorer.results.pageIndex() === 0" (click)="explorer.results.previousPage()">‹</button>
       @for (p of pageWindow(); track $index) {
-        <button type="button" class="page" [class.current]="p === explorer.results.pageIndex()" [disabled]="p < 0" (click)="p >= 0 && explorer.results.setPage(p)">{{ p < 0 ? '·' : p + 1 }}</button>
+        @if (p >= 0) { <button type="button" class="page" [class.current]="p === explorer.results.pageIndex()" [attr.aria-current]="p === explorer.results.pageIndex() ? 'page' : null" [attr.aria-label]="'Página ' + (p + 1)" (click)="explorer.results.setPage(p)">{{ p + 1 }}</button> }
       }
       <button type="button" class="page" aria-label="Página siguiente" [disabled]="explorer.results.pageIndex() >= explorer.results.pageCount() - 1" (click)="explorer.results.nextPage()">›</button>
       <label>Filas por página
@@ -236,14 +239,14 @@ const isTime = (type: string) => type === SearchTermType.TimeFrom || type === Se
     <app-explorer-event-preview />
 
     <footer class="foot">
-      <button type="button" class="primary" (click)="preview.close(); explorer.setView(view.WorkspaceSelection)">‹ Volver a Selección de Proyectos</button>
+      <button type="button" class="action" (click)="preview.close(); explorer.setView(view.WorkspaceSelection)">Volver a los proyectos</button>
       <span class="grow"></span>
       <span class="split">
-        <button type="button" class="action" [disabled]="!exports.canExport()" title="Crea una nueva carpeta de lista de reproducción dentro de la carpeta abierta en el Organizador." (click)="exports.createPlaylist()">Crear Lista de Reproducción</button>
+        <button type="button" class="action" [disabled]="!exports.canExport()" title="Crea una nueva carpeta de lista de reproducción dentro de la carpeta abierta en el Organizador." (click)="exports.createPlaylist()">Crear lista de reproducción</button>
         <button type="button" class="action caret" [disabled]="!exports.canExport()" aria-label="Más opciones de lista" (click)="playlistMenu($event)">▾</button>
       </span>
-      <button type="button" class="action" [disabled]="!exports.canExport()" title="Exportar un vídeo con los eventos seleccionados." (click)="exports.exportVideo()">Exportar Vídeo</button>
-      <button type="button" class="action" [disabled]="!exports.canExport()" title="Exportar un contenedor con los eventos seleccionados." (click)="exports.exportContainer()">Exportar Contenedor</button>
+      <button type="button" class="action" [disabled]="!exports.canExport()" title="Exportar un vídeo con los eventos seleccionados." (click)="exports.exportVideo()">Exportar vídeo</button>
+      <button type="button" class="action" [disabled]="!exports.canExport()" title="Exportar un contenedor con los eventos seleccionados." (click)="exports.exportContainer()">Exportar contenedor</button>
     </footer>
   `,
   styleUrl: './explorer-search.css',
@@ -267,9 +270,9 @@ export class ExplorerSearchComponent {
   protected readonly isTime = isTime;
   protected readonly clock = formatShortClock;
   protected readonly columns: { id: ExplorerSortColumn; label: string; width: number }[] = [
-    { id: 'codeName', label: 'CÓDIGO', width: 200 }, { id: 'tags', label: 'ETIQUETAS', width: 250 },
-    { id: 'codingSequenceName', label: 'SECUENCIA DE CODIFICACIÓN', width: 170 }, { id: 'workspaceName', label: 'PROYECTO', width: 170 },
-    { id: 'eventTime', label: 'MARCA DE TIEMPO', width: 100 }, { id: 'duration', label: 'DURACIÓN', width: 100 }, { id: 'notes', label: 'NOTAS', width: 250 },
+    { id: 'codeName', label: 'Código', width: 190 }, { id: 'tags', label: 'Etiquetas', width: 200 },
+    { id: 'codingSequenceName', label: 'Secuencia', width: 180 }, { id: 'workspaceName', label: 'Proyecto', width: 160 },
+    { id: 'eventTime', label: 'Momento', width: 95 }, { id: 'duration', label: 'Duración', width: 95 }, { id: 'notes', label: 'Notas', width: 210 },
   ];
 
   protected readonly text = signal('');
@@ -304,13 +307,14 @@ export class ExplorerSearchComponent {
   private readonly _flat = computed(() => this.suggestions().groups.flatMap((g) => g.items.map((item, i) => ({ key: `${g.key}:${i}`, item }))));
 
   protected readonly totalSequences = computed(() => this.explorer.loadedWorkspaces().reduce((sum, ws) => sum + this.explorer.codingTimelines(ws.id).length, 0));
-  protected readonly sequencesLabel = computed(() => (this.explorer.selectedTimelineIds().size === this.totalSequences() ? 'Todas las Secuencias de Codificación…' : `${this.explorer.selectedTimelineIds().size} de ${this.totalSequences()} secuencias`));
+  protected readonly count = count;
+  protected readonly sequencesLabel = computed(() => (this.explorer.selectedTimelineIds().size === this.totalSequences() ? 'Todas las secuencias' : `${this.explorer.selectedTimelineIds().size} de ${this.totalSequences()} secuencias`));
 
   protected readonly summaryText = computed(() => {
     const s = this.explorer.results.summary();
     return s.isFiltered
       ? `${s.filteredEvents} de ${s.events} eventos coinciden con el filtro en ${s.filteredSequences} de ${s.sequences} secuencias de codificación y ${s.filteredWorkspaces} de ${s.workspaces} proyectos`
-      : `${s.events} eventos encontrados en ${s.sequences} secuencias de codificación y ${s.workspaces} proyectos`;
+      : `${count(s.events, 'evento encontrado', 'eventos encontrados')} en ${count(s.sequences, 'secuencia', 'secuencias')} y ${count(s.workspaces, 'proyecto', 'proyectos')}`;
   });
   protected readonly anyVisibleSelected = computed(() => this.explorer.results.orderedEventIds().some((id) => this.explorer.results.selection().has(id)));
   protected readonly pageAllSelected = computed(() => {

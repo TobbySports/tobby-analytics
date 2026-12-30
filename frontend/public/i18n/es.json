@@ -12,6 +12,10 @@
       "title": "Error inesperado",
       "description": "Ocurrió un error. Si se repite, reinicia la aplicación."
     },
+    "saveError": {
+      "title": "No se pudo guardar el último cambio",
+      "description": "No se ha perdido: Tobby vuelve a intentarlo cada pocos segundos mientras siga abierto."
+    },
     "createWorkspaceError": {
       "title": "No se pudo crear el proyecto",
       "description": "Revisa que la carpeta se pueda escribir."
@@ -146,6 +150,7 @@
         "description": "Esta acción no se puede deshacer.",
         "action": "Continuar"
       },
+      "confirmConversionCodingPadElement": {"title": "Convertir", "description": "Se convertirán los elementos elegidos. Los eventos ya marcados con ellos pueden perder ese código o etiqueta. Puedes deshacerlo con Ctrl+Z.", "action": "Convertir"},
       "confirmDelete": {
         "title": "Eliminar",
         "description": "Se eliminarán los elementos seleccionados. Puedes deshacerlo con Ctrl+Z.",
@@ -156,6 +161,19 @@
         "description": "Se guardará una copia de la base actual y se descartarán los documentos dañados.",
         "question": "¿Reparar y abrir el proyecto?",
         "action": "Reparar"
+      },
+      "closeWhileWorking": {
+        "title": "Hay trabajo en marcha",
+        "question": "¿Cerrar Tobby de todos modos?",
+        "back": "Seguir en Tobby",
+        "action": "Detener y cerrar"
+      },
+      "closeWithoutSaving": {
+        "title": "Hay cambios sin guardar",
+        "description": "No se pudieron guardar los últimos cambios. Revisa el espacio y los permisos del disco y vuelve a cerrar.",
+        "question": "¿Cerrar de todos modos? Al reabrir se intentarán recuperar los cambios con copia de recuperación. Los demás pueden perderse.",
+        "back": "Volver al proyecto",
+        "action": "Cerrar sin guardar"
       },
       "restoreWorkspaceBackup": {
         "title": "Restaurar la copia anterior",

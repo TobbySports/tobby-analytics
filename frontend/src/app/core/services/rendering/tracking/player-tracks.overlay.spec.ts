@@ -34,6 +34,22 @@ describe('cajas del tracking', () => {
     expect(asked).toEqual([10.8]);
   });
 
+  it('con croma va encima del recorte: si no, tapa los números que caen sobre la publicidad', () => {
+    const overlay = new PlayerTracksOverlay({ boxesAt: () => [box(4, false)] }, fakeText);
+    const [image, chroma, mesh] = [new THREE.Group(), new THREE.Group(), new THREE.Mesh()];
+    image.position.x = 0.25;
+    image.add(mesh);
+    const at = (over: THREE.Group | null) => {
+      overlay.update({ mesh } as unknown as VideoRenderer, 'm', { currentTime: 0 } as HTMLVideoElement, over);
+      const group = (over ?? image).children.find((child) => child.name === 'player-tracks-overlay')!;
+      return group.children[1].getWorldPosition(new THREE.Vector3()).toArray().map((value) => +value.toFixed(5));
+    };
+    const place = at(null);
+    expect(at(chroma)).toEqual(place);
+    expect(image.children).toEqual([mesh]);
+    expect(at(null)).toEqual(place);
+  });
+
   it('una caja detectada es un rectángulo (4 lados)', () => {
     expect(drawn([box(1, false)]).vertices).toBe(8);
   });

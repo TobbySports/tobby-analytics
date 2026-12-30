@@ -1,0 +1,188 @@
+@if (session.selection().length > 1) {
+  <div class="empty"><tb-icon name="layers"/><strong>{{ session.selection().length }} elementos seleccionados</strong>
+    <span>Elige uno para editar sus propiedades.</span>
+    @for (part of session.selectedItems(); track part._id) {
+      <button (click)="session.select([part._id])">{{ part.name || 'Sin nombre' }}</button>
+    }
+  </div>
+} @else if (!item() && selectedTagId(); as tagId) {
+  <app-tag-settings [tagId]="tagId" />
+} @else if (!item() && selectedCodeId(); as codeId) {
+  <app-code-settings [codeId]="codeId" />
+} @else if (!item()) {
+  <div class="empty"><tb-icon name="select"/><strong>Selecciona un dibujo</strong>
+    <span>Haz clic en el vídeo o elige una capa para editarla.</span>
+    @if (layout.studio.enabled()) {
+      <button tbButton="quiet" (click)="layout.reveal('presets')">Abrir catálogo</button>
+    }
+  </div>
+} @else if (!tabs().length) {
+  <p class="empty">Este elemento no tiene ajustes.</p>
+} @else {
+  @if (layout.studio.enabled()) {
+    <tb-drawing-identity #identity [itemId]="item()!._id" (findProperty)="find()" (failed)="error.set($event)"/>
+    <tb-needle-note [item]="item()!"/>
+    <div class="level" role="tablist" aria-label="Nivel de detalle">
+      <button type="button" role="tab" [attr.aria-selected]="!advanced()" (click)="layout.studio.level.set('quick')">Rápidas</button>
+      <button type="button" role="tab" [attr.aria-selected]="advanced()" (click)="layout.studio.level.set('advanced')">Avanzadas</button>
+    </div>
+    @if (!advanced()) {
+      @for (drawing of [item()!]; track drawing._id) {
+        <tb-quick-settings [itemId]="drawing._id" [tabs]="tabs()" [calibrated]="calibrated()" (more)="openAdvanced($event)" (failed)="error.set($event)"
+          (controlEdit)="onEdit($event.control, $event.event)" (controlPath)="choosePath($event)" (savePreset)="identity.savePreset()"/>
+      }
+    }
+  }
+  @if (advanced()) {
+  @if (layout.studio.enabled()) {
+    <div class="lookup">
+      <input #lookup type="search" placeholder="Buscar propiedad" aria-label="Buscar en todas las propiedades" [value]="query()" (input)="search(lookup.value)"
+        (keydown.escape)="lookup.value = ''; search(''); $event.stopPropagation()">
+      <button aria-label="Visible" [title]="visible() ? 'Ocultar dibujo' : 'Mostrar dibujo'" [attr.aria-pressed]="visible()" (click)="setFlag('visible')"><tb-icon [name]="visible() ? 'eye' : 'hidden'"/></button>
+      <button aria-label="Bloquear posición en el vídeo" [title]="locked() ? 'Desbloquear en el vídeo' : 'Bloquear en el vídeo'" [attr.aria-pressed]="locked()" (click)="setFlag('lock')"><tb-icon [name]="locked() ? 'lock' : 'unlock'"/></button>
+    </div>
+  } @else {
+  <div class="identity">
+    <tb-icon [name]="symbol()" [style.color]="item()?.options?.['color']?.color || 'var(--mint)'"/>
+    <strong [title]="item()?.name ?? ''">{{ item()?.name || 'Sin nombre' }}</strong>
+    <button aria-label="Buscar propiedad" title="Buscar propiedad" [attr.aria-pressed]="filtering()"
+      (click)="filtering.set(!filtering()); search(''); filterBox.hidden = !filtering(); filterBox.focus()"><tb-icon name="search"/></button>
+    <button aria-label="Visible" [title]="visible() ? 'Ocultar dibujo' : 'Mostrar dibujo'" [attr.aria-pressed]="visible()" (click)="setFlag('visible')">
+      <tb-icon [name]="visible() ? 'eye' : 'hidden'"/>
+    </button>
+    <button aria-label="Bloquear posición en el vídeo" [title]="locked() ? 'Desbloquear en el vídeo' : 'Bloquear en el vídeo'" [attr.aria-pressed]="locked()" (click)="setFlag('lock')">
+      <tb-icon [name]="locked() ? 'lock' : 'unlock'"/>
+    </button>
+  </div>
+  <input #filterBox class="filter" [hidden]="!filtering()" type="search" placeholder="Buscar en todas las propiedades" aria-label="Buscar en todas las propiedades"
+    [value]="query()" (input)="search(filterBox.value)" (keydown.escape)="filtering.set(false); search(''); $event.stopPropagation()">
+  }
+  <div class="tabs" role="tablist" aria-label="Pestañas de configuración">
+    @for (tab of tabs(); track tab.type) {
+      <button type="button" role="tab" [class.active]="tab.type === activeTab()?.type" [attr.aria-selected]="tab.type === activeTab()?.type"
+        [attr.aria-label]="tab.label" [title]="tab.label" (click)="selectTab(tab.type)">
+        @if (tab.type !== 'Favorites' && tab.type !== 'All') {
+          <tb-icon [name]="tabIcons[tab.type]"/><span>{{ tab.label }}</span>
+        } @else { {{ tab.type === 'Favorites' ? '★' : tab.label }} }
+      </button>
+    }
+  </div>
+  @if (activeTab()?.type === 'Effects' && effectParts().length > 2) {
+    <app-select-field class="effect-parts" ariaLabel="Pieza para editar efectos" [value]="activePart()"
+      [options]="effectParts()" (edit)="$event.phase === 'end' && filterEffects($event.value)" />
+  }
+  <div #list class="groups" role="tabpanel">
+    @for (group of visibleGroups(); track group.key) {
+      <section class="group" [class.disabled]="group.disabled" [attr.aria-label]="group.label">
+        @if (!group.def.hideHeader) {
+          <header [style.--group-accent]="group.backgroundColor ?? null"
+            (contextmenu)="openGroupMenu($event, group)">
+            <button type="button" class="collapse" [disabled]="!!query().trim()" [attr.aria-expanded]="!isCollapsed(group)" [attr.aria-label]="(isCollapsed(group) ? 'Mostrar ' : 'Ocultar ') + group.label"
+              (click)="toggleCollapsed(group)"><tb-icon name="down"/></button>
+            @if (group.def.id === 'group-type') { <span class="icon" aria-hidden="true">{{ groupIcon(group) }}</span> }
+            @if (group.checked !== undefined) {
+              <input type="checkbox" [attr.aria-label]="group.label" [checked]="group.checked" [disabled]="group.disabled" (change)="toggleGroup(group, $any($event.target).checked)">
+            }
+            <span class="title">{{ group.def.id === 'isVisible' && group.dataId === item()?._id ? 'Apariencia' : group.label }}@if (group.componentName) { <small> ({{ group.componentName }})</small> }</span>
+            @if (group.def.button) {
+              <button type="button" class="action" [disabled]="buttonDisabled(group)" [title]="buttonTitle(group)" [attr.aria-label]="buttonTitle(group)" (click)="onGroupButton(group, $event)"><tb-icon [name]="group.def.button === 'ChromaKeyButtonComponent' ? 'settings' : 'arrow'"/></button>
+            }
+            @if (!group.def.hideMenu) {
+              <button type="button" class="menu" aria-label="Menú de la sección" (click)="openGroupMenu($event, group)"><tb-icon name="dots"/></button>
+            }
+          </header>
+        }
+        @if (!isCollapsed(group) && hint(group); as h) {
+          <p class="hint">
+            @for (part of h; track $index) {
+              @if (part.action) { <button type="button" class="link" (click)="part.action()">{{ part.text }}</button> } @else { <span>{{ part.text }}</span> }
+            }
+          </p>
+        }
+        @if (!isCollapsed(group)) {
+          <div class="controls">
+            @for (control of group.controls; track control.key) {
+              @if (!control.hidden) {
+                @switch (control.def.type) {
+                  @case ('List') {
+                    @if (transitionKind(control); as kind) {
+                      <div class="list" (contextmenu)="openControlMenu($event, control)">
+                        @for (animation of listValues(control); track animation.id; let i = $index) {
+                          <div class="item" [attr.aria-label]="transitionName(animation.id)">
+                            <header class="item-header" (contextmenu)="openItemMenu($event, control, i)">
+                              <span class="title">{{ transitionName(animation.id) }}</span>
+                              <button type="button" class="menu" aria-label="Menú de la transición" (click)="openItemMenu($event, control, i)"><tb-icon name="dots"/></button>
+                            </header>
+                            @for (sub of transitionControls(animation); track sub.id) {
+                              <app-settings-control [def]="sub" [values]="sub.values" [value]="readControlValue(sub, readTransitionRaw(animation, sub.id))"
+                                [disabled]="control.disabled" (edit)="onTransitionEdit(control, i, sub, $event)" (menu)="openItemMenu($event, control, i)" />
+                            }
+                          </div>
+                        }
+                        <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="addOptions(control)" [disabled]="control.disabled"
+                          (edit)="$event.phase === 'end' && addTransition(control, $event.value)" />
+                      </div>
+                    } @else if (control.def.id === 'trackIds') {
+                      <!-- Jugadores a los que sigue el dibujo (del tracking de clip completo o por tramo). -->
+                      <div class="list" (contextmenu)="openControlMenu($event, control)">
+                        @for (trackId of trackValues(control); track $index; let i = $index) {
+                          <div class="item track" (contextmenu)="openItemMenu($event, control, i)">
+                            <app-select-field [ariaLabel]="'Anclar a'" [value]="trackId" [options]="playerOptions(trackId)" [disabled]="control.disabled"
+                              (edit)="$event.phase === 'end' && setTrack(control, i, $any($event.value))" />
+                            <button type="button" class="menu" aria-label="Menú del jugador" (click)="openItemMenu($event, control, i)"><tb-icon name="dots"/></button>
+                          </div>
+                        }
+                        @if (players().length) {
+                          <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="addPlayerOptions(control)" [disabled]="control.disabled"
+                            (edit)="$event.phase === 'end' && addTrack(control, $any($event.value))" />
+                        } @else {
+                          <span class="hint">Procesa el seguimiento del clip para elegir jugadores.</span>
+                        }
+                      </div>
+                    } @else {
+                      <div class="list">
+                        <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="[{ value: '', label: control.def.label }]" [disabled]="true" />
+                      </div>
+                    }
+                  }
+                  @case ('Custom') {
+                    @for (variable of variableGroups(control); track variable.id) {
+                      @if (!onlyFavorites() || hasFavoriteVariable(control, variable)) {
+                        <div class="item">
+                          <header class="item-header" (contextmenu)="openVariableMenu($event, control, variable)">
+                            <span class="title">{{ variable.label }}</span>
+                            <button type="button" class="menu" aria-label="Menú de la variable" (click)="openVariableMenu($event, control, variable)"><tb-icon name="dots"/></button>
+                          </header>
+                          @for (sub of variable.controls; track sub.id) {
+                            @if (!onlyFavorites() || isFavoriteId(control.dataId, sub.id)) {
+                              <app-settings-control [def]="sub" [values]="sub.values" [value]="variable.values[sub.id]" [disabled]="control.disabled"
+                                [favorite]="isFavoriteId(control.dataId, sub.id)" (favoriteChange)="toggleVariableFavorite(control, sub.id)"
+                                (edit)="onVariableEdit(control, variable, sub, $event)" (menu)="openVariableMenu($event, control, variable, sub)" />
+                            }
+                          }
+                        </div>
+                      }
+                    }
+                  }
+                  @default {
+                    <app-settings-control [def]="control.def" [values]="control.values" [value]="valueOf(control)" [disabled]="control.disabled"
+                      [favorite]="control.favorite" (favoriteChange)="toggleFavorite(control)" (edit)="onEdit(control, $event)"
+                      (menu)="openControlMenu($event, control)" (choose)="choosePath(control)" />
+                  }
+                }
+              }
+            }
+          </div>
+        }
+      </section>
+    } @empty {
+      @if (query().trim()) {
+        <p class="empty">No hay propiedades que coincidan.</p>
+      } @else if (activeTab()?.type === 'Favorites') {
+        <p class="empty">Marca con ☆ los ajustes que más uses para tenerlos aquí.</p>
+      }
+    }
+  </div>
+  }
+}
+<tb-message class="failed" [text]="error()" [closable]="true" (closed)="error.set('')"/>

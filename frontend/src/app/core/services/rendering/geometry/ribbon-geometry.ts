@@ -231,8 +231,45 @@ export function mergeRibbons(parts: readonly RibbonData[]): RibbonData {
   return merged;
 }
 
+// Los enlaces y sus sombras se reconstruyen al moverse los jugadores. Mantener
+// el almacenamiento mientras no cambien la topología ni los canales del material.
+function updateRibbon(g: THREE.BufferGeometry, data: RibbonData): boolean {
+  const index = g.index;
+  if (!index || index.array.length !== data.indices.length) return false;
+  const wide = data.indices.some(i => i >= 65535);
+  if (wide ? !(index.array instanceof Uint32Array) : !(index.array instanceof Uint16Array)) return false;
+  const channels: [string, number, number[]][] = [
+    ['position', 3, data.positions], ['normal', 3, data.normals], ['uv', 2, data.uvs],
+  ];
+  if (data.segmentLengths && data.segmentDashEnds) {
+    channels.push(['segmentLength', 1, data.segmentLengths], ['segmentDashEnd', 1, data.segmentDashEnds]);
+  } else if (g.hasAttribute('segmentLength') || g.hasAttribute('segmentDashEnd')) return false;
+  for (const [name, size, values] of channels) {
+    const a = g.getAttribute(name);
+    if (!(a instanceof THREE.BufferAttribute) || !(a.array instanceof Float32Array) ||
+        a.normalized || a.itemSize !== size || a.array.length !== values.length) return false;
+  }
+  for (const [name, , values] of channels) {
+    const a = g.getAttribute(name) as THREE.BufferAttribute;
+    if (values.some((v, i) => !Object.is(a.array[i], Math.fround(v)))) {
+      a.array.set(values);
+      a.needsUpdate = true;
+    }
+  }
+  if (data.indices.some((v, i) => index.array[i] !== v)) {
+    index.array.set(data.indices);
+    index.needsUpdate = true;
+  }
+  return true;
+}
+
 /** Pasa los datos a una geometria de three.js (reutilizandola si se da). */
 export function toBufferGeometry(data: RibbonData, geometry = new THREE.BufferGeometry()): THREE.BufferGeometry {
+  if (updateRibbon(geometry, data)) {
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
   // Al reemplazar atributos, three.js no borra de la GPU los buffers de los anteriores
   // (solo libera los que la geometría tiene al hacer `dispose`): cada reconstrucción
   // (arrastrar un punto, curva animada, cambio de tamaño) dejaba buffers huérfanos.

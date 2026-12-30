@@ -1,0 +1,96 @@
+<div #bar class="dock" role="toolbar" aria-label="Herramientas de dibujo" [class.folded]="folded()"
+  [style.left.%]="pos().x * 100" [style.top.%]="pos().y * 100"
+  [style.transform]="'translate(' + (-100 * pos().x) + '%, ' + (-100 * pos().y) + '%)'">
+  <button type="button" class="handle" title="Arrastra para mover · Doble clic para centrar" aria-label="Mover barra o centrar con Intro"
+    (pointerdown)="start($event, bar)" (pointermove)="move($event, bar)" (lostpointercapture)="stop()"
+    (dblclick)="reset()" (keydown.enter)="reset()" (keydown.space)="reset()"><tb-icon name="grip"/></button>
+  @if (folded()) {
+    <button type="button" class="tool" aria-label="Mostrar herramientas" title="Mostrar herramientas" aria-expanded="false" (click)="folded.set(false)"><tb-icon name="pen"/></button>
+  } @else {
+    <button type="button" class="tool" aria-label="Deshacer" title="Deshacer (Ctrl+Z)" [disabled]="!history().canUndo" (click)="undo()"><tb-icon name="undo"/></button>
+    <button type="button" class="tool" aria-label="Rehacer" title="Rehacer (Ctrl+Y)" [disabled]="!history().canRedo" (click)="redo()"><tb-icon name="redo"/></button>
+    <i class="split"></i>
+    @for (item of utensils; track item.id) {
+      <button type="button" class="tool" [attr.aria-label]="item.name" [title]="item.name + ' · ' + item.use" [attr.aria-pressed]="tray.active() === item.id" (click)="toggle(item.id)"><tb-icon [name]="item.id"/></button>
+    }
+    <i class="split"></i>
+    @for (family of families; track family.id) {
+      @let current = tray.variantOf(family);
+      <span class="family" [class.ring]="family.id === 'ring'" [class.on]="tray.active() === family.id" [style.--ink]="tray.color() ?? '#fff'" (contextmenu)="openVariants(family, $event)">
+        <button type="button" class="tool" [attr.aria-label]="tray.name(current)" [title]="tray.name(current)" [attr.aria-pressed]="tray.active() === family.id" (click)="toggleFamily(family)"><tb-icon [name]="tray.icon(current, family.id)"/></button>
+        <button type="button" class="caret" [attr.aria-label]="family.name + ': elegir otra'" [title]="family.name" aria-haspopup="menu" [attr.aria-expanded]="opened()?.id === family.id" (click)="openVariants(family, $event)"><tb-icon name="down"/></button>
+      </span>
+    }
+    @for (tool of pins(); track tool) {
+      <button type="button" class="tool" [attr.aria-label]="name(tool)" [title]="name(tool)" [attr.aria-pressed]="tool === session.tool() && !tray.active()" (click)="choose.emit(tool)"><tb-icon [name]="tool"/></button>
+    }
+    <i class="split"></i>
+    @for (color of tray.colors(); track $index) {
+      @let on = tray.shownColor() === color;
+      <!-- Tocarlo lo elige; tocar el elegido abre el selector para cambiarle el tono. -->
+      <span class="color" [class.on]="on" [style.--c]="color" (contextmenu)="colorMenu($index, tone, $event)">
+        <button type="button" [attr.aria-label]="'Color ' + color" [title]="'Usar ' + color.toUpperCase()" [attr.aria-pressed]="on" (click)="tray.pickColor(color)"></button>
+        <input #tone type="color" [attr.tabindex]="on ? 0 : -1" [attr.aria-label]="'Cambiar el tono de ' + color" title="Toca otra vez para cambiar el tono" [value]="color"
+          (input)="tray.tuneColor($index, tone.value, false)" (change)="tray.tuneColor($index, tone.value, true)">
+      </span>
+    }
+    @if (tray.colors().length < maxColors) {
+      <label class="add" title="Añadir un color"><tb-icon name="add"/><input #palette type="color" aria-label="Añadir un color" [value]="tray.shownColor() ?? '#ffffff'" (change)="tray.addColor(palette.value)"></label>
+    }
+    <button #more type="button" class="more" title="Más herramientas y ajustes" aria-label="Más herramientas y ajustes" [attr.popovertarget]="menuId"><tb-icon name="dots"/></button>
+  }
+</div>
+
+@if (hint() && !folded()) { <p class="hint" [class.low]="pos().y > 0.5" role="status">{{ hint() }}</p> }
+
+<!-- Variantes de la herramienta: primero las de siempre; el resto del catálogo, si se pide. -->
+<div #variants class="panel variants" popover (toggle)="onVariantsToggle($event)" (window:resize)="variants.hidePopover?.()">
+  @if (opened(); as family) {
+    <header>
+      <strong>{{ family.name }}</strong>
+      @for (color of tray.colors(); track $index) {
+        <button type="button" class="dot" [style.--c]="color" [title]="'Usar ' + color.toUpperCase()" [attr.aria-label]="'Color ' + color" [attr.aria-pressed]="tray.color() === color" (click)="tray.pickColor(color)"></button>
+      }
+    </header>
+    <div class="list" [class.long]="expanded()" [style.color]="tray.color() ?? '#fff'">
+      @for (row of rows(); track row.id) {
+        <div class="variant" [class.on]="row.current" [class.off]="!!row.reason">
+          <button type="button" [disabled]="!!row.reason" [title]="row.reason ?? row.name" [attr.aria-current]="row.current" (click)="variants.hidePopover(); begin(row.id)">
+            <span class="mini">
+              @if (row.art) { <tb-mark-art [name]="row.art"/> }
+              @else if (row.image) { <img [src]="row.image" alt="" (load)="frame($event)"> }
+              @else { <tb-icon [name]="row.icon"/> }
+            </span>
+            <span class="text">{{ row.name }}</span>
+            @if (row.current) { <tb-icon class="check" name="check"/> }
+          </button>
+          @if (row.starred !== null) {
+            <button type="button" class="star" [class.on]="row.starred" [attr.aria-pressed]="row.starred" [attr.aria-label]="(row.starred ? 'Quitar de favoritas: ' : 'Marcar como favorita: ') + row.name" (click)="star(row.id)"><tb-icon name="star"/></button>
+          }
+        </div>
+      }
+    </div>
+    @if (!expanded() && rest()) {
+      <button type="button" class="rest" (click)="expand(variants)">Más del catálogo <span>{{ rest() }}</span><tb-icon name="down"/></button>
+    }
+  }
+</div>
+
+<!-- Lo que no cabe en la barra: todas las herramientas, qué fijar y las acciones. -->
+<div #menu class="panel palette" popover [id]="menuId" (toggle)="placeMenu(menu)" (window:resize)="menu.hidePopover?.()">
+  <div class="actions" (click)="menu.hidePopover()"><ng-content/></div>
+  @for (group of groups; track group.id) {
+    <strong>{{ group.name }}</strong>
+    @for (t of group.tools; track t) {
+      <div class="row">
+        <button type="button" (click)="menu.hidePopover(); choose.emit(t)" [attr.aria-pressed]="session.tool() === t && !tray.active()"><tb-icon [name]="t"/>{{ name(t) }}</button>
+        <button type="button" class="pin" [attr.aria-pressed]="pins().includes(t)" [attr.aria-label]="'Fijar ' + name(t)" title="Fijar o quitar de la barra" (click)="pin(t)"><tb-icon name="pin"/></button>
+      </div>
+    }
+  }
+  <strong>Barra</strong>
+  <button type="button" (click)="reset(); menu.hidePopover()">Centrar arriba</button>
+  <button type="button" (click)="dockBelow(); menu.hidePopover()">Centrar abajo</button>
+  <button type="button" (click)="menu.hidePopover(); folded.set(true)">Plegar</button>
+  <button type="button" (click)="tray.resetColors()">Restablecer los colores</button>
+</div>

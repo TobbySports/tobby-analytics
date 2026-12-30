@@ -1,4 +1,7 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { MessageComponent } from '../../../shared/ui/message.component';
+import { IconComponent } from '../../../shared/ui/icon.component';
+import { drawingIcons, type IconName } from '../../../shared/ui/icons';
+import { Component, ElementRef, viewChild, computed, effect, inject, input, signal, untracked, OnDestroy } from '@angular/core';
 import type { EditEvent, SelectOption } from '../../../core/components/controls';
 import { SelectFieldComponent } from '../../../core/components/controls';
 import { AnnotationType } from '../../../core/models/rendering/annotation-type.model';
@@ -19,6 +22,9 @@ import { textVariableDefaults, textVariableGroups, updateTextVariable, type Text
 import { newTransition, readTransitionRaw, transitionChoices, transitionControls, transitionKindOfList, transitionName, writeTransitionRaw } from '../../../core/services/rendering/element-settings/transition-settings';
 import { loadSystemFonts } from '../../../core/services/rendering/text/system-fonts';
 import { applyChosenImage, defaultItemOptions, imageDimensions, VisualizationService } from '../../../core/services/visualization.service';
+import { DrawingIdentityComponent } from './drawing-identity.component';
+import { NeedleNoteComponent } from './needle-note.component';
+import { QuickSettingsComponent } from './quick-settings.component';
 import { SettingsControlComponent } from './settings-control.component';
 
 /** Un cambio en curso (para previsualizar y guardar una sola vez). */
@@ -38,165 +44,15 @@ interface PendingEdit {
 import { CodeSettingsComponent } from './code-settings.component';
 import { TagSettingsComponent } from './tag-settings.component';
 import { CodingService } from '../../../core/services/coding/coding.service';
+import { BlockingPopupService } from '../../../core/services/blocking-popup.service';
 
 @Component({
   selector: 'app-element-settings',
-  imports: [SettingsControlComponent, SelectFieldComponent, CodeSettingsComponent, TagSettingsComponent],
-  template: `
-    @if (session.selection().length > 1) {
-      <p class="empty">Múltiples elementos seleccionados</p>
-    } @else if (!item() && selectedTagId(); as tagId) {
-      <app-tag-settings [tagId]="tagId" />
-    } @else if (!item() && selectedCodeId(); as codeId) {
-      <app-code-settings [codeId]="codeId" />
-    } @else if (!item()) {
-      <p class="empty">No hay elemento seleccionado</p>
-    } @else if (!tabs().length) {
-      <p class="empty">Este elemento no tiene ajustes.</p>
-    } @else {
-      <div class="tabs" role="tablist" aria-label="Pestañas de configuración">
-        @for (tab of tabs(); track tab.type) {
-          <button type="button" role="tab" [class.active]="tab.type === activeTab()?.type" [attr.aria-selected]="tab.type === activeTab()?.type"
-            [attr.aria-label]="tab.type === 'Favorites' ? 'Favoritos' : null" (click)="selectTab(tab.type)">{{ tab.type === 'Favorites' ? '★' : tab.label }}</button>
-        }
-      </div>
-      <div class="groups" role="tabpanel">
-        @for (group of visibleGroups(); track group.key) {
-          <section class="group" [class.disabled]="group.disabled" [attr.aria-label]="group.label">
-            @if (!group.def.hideHeader) {
-              <header [style.background]="group.backgroundColor ?? null" [class.colored]="!!group.backgroundColor" [style.color]="group.def.textColor ?? null"
-                (contextmenu)="openGroupMenu($event, group)">
-                <button type="button" class="collapse" [attr.aria-expanded]="!isCollapsed(group)" [attr.aria-label]="(isCollapsed(group) ? 'Mostrar ' : 'Ocultar ') + group.label"
-                  (click)="toggleCollapsed(group)">{{ isCollapsed(group) ? '▸' : '▾' }}</button>
-                @if (group.def.id === 'group-type') { <span class="icon" aria-hidden="true">{{ groupIcon(group) }}</span> }
-                @if (group.checked !== undefined) {
-                  <input type="checkbox" [attr.aria-label]="group.label" [checked]="group.checked" [disabled]="group.disabled" (change)="toggleGroup(group, $any($event.target).checked)">
-                }
-                <span class="title">{{ group.label }}@if (group.componentName) { <small> ({{ group.componentName }})</small> }</span>
-                @if (group.def.button) {
-                  <button type="button" class="action" [disabled]="buttonDisabled(group)" [title]="buttonTitle(group)" (click)="onGroupButton(group)">Ajustes...</button>
-                }
-                @if (!group.def.hideMenu) {
-                  <button type="button" class="menu" aria-label="Menú de la sección" (click)="openGroupMenu($event, group)">⋮</button>
-                }
-              </header>
-            }
-            @if (hint(group); as h) {
-              <p class="hint">
-                @for (part of h; track $index) {
-                  @if (part.action) { <button type="button" class="link" (click)="part.action()">{{ part.text }}</button> } @else { <span>{{ part.text }}</span> }
-                }
-              </p>
-            }
-            @if (!isCollapsed(group)) {
-              <div class="controls">
-                @for (control of group.controls; track control.key) {
-                  @if (!control.hidden) {
-                    @switch (control.def.type) {
-                      @case ('List') {
-                        @if (transitionKind(control); as kind) {
-                          <div class="list" (contextmenu)="openControlMenu($event, control)">
-                            @for (animation of listValues(control); track animation.id; let i = $index) {
-                              <div class="item" [attr.aria-label]="transitionName(animation.id)">
-                                <header class="item-header" (contextmenu)="openItemMenu($event, control, i)">
-                                  <span class="title">{{ transitionName(animation.id) }}</span>
-                                  <button type="button" class="menu" aria-label="Menú de la transición" (click)="openItemMenu($event, control, i)">⋮</button>
-                                </header>
-                                @for (sub of transitionControls(animation); track sub.id) {
-                                  <app-settings-control [def]="sub" [values]="sub.values" [value]="readControlValue(sub, readTransitionRaw(animation, sub.id))"
-                                    [disabled]="control.disabled" (edit)="onTransitionEdit(control, i, sub, $event)" (menu)="openItemMenu($event, control, i)" />
-                                }
-                              </div>
-                            }
-                            <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="addOptions(control)" [disabled]="control.disabled"
-                              (edit)="$event.phase === 'end' && addTransition(control, $event.value)" />
-                          </div>
-                        } @else if (control.def.id === 'trackIds') {
-                          <!-- Jugadores a los que sigue el dibujo (del tracking de clip completo o por tramo). -->
-                          <div class="list" (contextmenu)="openControlMenu($event, control)">
-                            @for (trackId of trackValues(control); track $index; let i = $index) {
-                              <div class="item track" (contextmenu)="openItemMenu($event, control, i)">
-                                <app-select-field [ariaLabel]="'Anclar a'" [value]="trackId" [options]="playerOptions(trackId)" [disabled]="control.disabled"
-                                  (edit)="$event.phase === 'end' && setTrack(control, i, $any($event.value))" />
-                                <button type="button" class="menu" aria-label="Menú del jugador" (click)="openItemMenu($event, control, i)">⋮</button>
-                              </div>
-                            }
-                            <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="addPlayerOptions(control)" [disabled]="control.disabled"
-                              (edit)="$event.phase === 'end' && addTrack(control, $any($event.value))" />
-                          </div>
-                        } @else {
-                          <div class="list">
-                            <app-select-field class="add" [ariaLabel]="control.def.label" [value]="''" [options]="[{ value: '', label: control.def.label }]" [disabled]="true" />
-                          </div>
-                        }
-                      }
-                      @case ('Custom') {
-                        @for (variable of variableGroups(control); track variable.id) {
-                          @if (!onlyFavorites() || hasFavoriteVariable(control, variable)) {
-                            <div class="item">
-                              <header class="item-header" (contextmenu)="openVariableMenu($event, control, variable)">
-                                <span class="title">{{ variable.label }}</span>
-                                <button type="button" class="menu" aria-label="Menú de la variable" (click)="openVariableMenu($event, control, variable)">⋮</button>
-                              </header>
-                              @for (sub of variable.controls; track sub.id) {
-                                @if (!onlyFavorites() || isFavoriteId(control.dataId, sub.id)) {
-                                  <app-settings-control [def]="sub" [values]="sub.values" [value]="variable.values[sub.id]" [disabled]="control.disabled"
-                                    [favorite]="isFavoriteId(control.dataId, sub.id)" (favoriteChange)="toggleVariableFavorite(control, sub.id)"
-                                    (edit)="onVariableEdit(control, variable, sub, $event)" (menu)="openVariableMenu($event, control, variable, sub)" />
-                                }
-                              }
-                            </div>
-                          }
-                        }
-                      }
-                      @default {
-                        <app-settings-control [def]="control.def" [values]="control.values" [value]="valueOf(control)" [disabled]="control.disabled"
-                          [favorite]="control.favorite" (favoriteChange)="toggleFavorite(control)" (edit)="onEdit(control, $event)"
-                          (menu)="openControlMenu($event, control)" (choose)="choosePath(control)" />
-                      }
-                    }
-                  }
-                }
-              </div>
-            }
-          </section>
-        } @empty {
-          @if (activeTab()?.type === 'Favorites') {
-            <p class="empty">Marca con ☆ los ajustes que más uses para tenerlos aquí.</p>
-          }
-        }
-      </div>
-    }
-    @if (error()) { <p role="alert" class="error">{{ error() }}</p> }
-  `,
-  styles: `
-    :host { display: block; font-size: .9rem; }
-    .empty { margin: .6rem .4rem; opacity: .75; }
-    .tabs { display: flex; flex-wrap: wrap; gap: .15rem; border-bottom: 1px solid #acc7c0; padding: 0 .2rem; }
-    .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: .35rem .55rem; color: #3b4a52; }
-    .tabs button.active { border-bottom-color: #16806f; color: #0e5c50; font-weight: 600; }
-    .groups { display: flex; flex-direction: column; gap: .45rem; padding: .45rem .2rem; }
-    .group { border: 1px solid #cbd8d4; border-radius: .35rem; overflow: hidden; background: #fff; }
-    .group > header { display: flex; align-items: center; gap: .35rem; padding: .25rem .4rem; background: #e3efec; color: #12302b; font-weight: 600; }
-    .group > header.colored { color: #fff; }
-    .group > header .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .group > header small { font-weight: 400; opacity: .85; }
-    .group.disabled > header { opacity: .6; }
-    .collapse, .menu { border: none; background: none; color: inherit; padding: 0 .25rem; }
-    .icon { font-size: .95rem; }
-    .action { font-size: .8rem; padding: .1rem .45rem; }
-    .hint { margin: 0; padding: .25rem .6rem; font-size: .78rem; font-style: italic; opacity: .85; }
-    .link { border: none; background: none; padding: 0; text-decoration: underline; font-style: italic; font-size: inherit; color: #0e5c50; }
-    .controls { display: flex; flex-direction: column; gap: .2rem; padding: .35rem .5rem .45rem; }
-    .list { display: flex; flex-direction: column; gap: .35rem; }
-    .item { border: 1px solid #d8e2df; border-radius: .3rem; padding: .2rem .4rem .35rem; background: #f6faf9; display: flex; flex-direction: column; gap: .15rem; }
-    .item-header { display: flex; align-items: center; font-weight: 600; font-size: .85rem; }
-    .item-header .title { flex: 1; }
-    .add { align-self: flex-start; }
-    .error { color: #b42318; margin: .4rem; }
-  `,
+  imports: [IconComponent, SettingsControlComponent, SelectFieldComponent, CodeSettingsComponent, TagSettingsComponent, DrawingIdentityComponent, NeedleNoteComponent, QuickSettingsComponent, MessageComponent],
+  templateUrl: './element-settings.component.html',
+  styleUrl: './element-settings.component.css',
 })
-export class ElementSettingsComponent {
+export class ElementSettingsComponent implements OnDestroy {
   protected readonly session = inject(DrawingSessionService);
   private readonly _playerTracking = inject(AutomatedTrackingDataService);
   private readonly _mediaId = computed(() => this.session.target()?.timeline.medias[0]?.id ?? null);
@@ -215,8 +71,9 @@ export class ElementSettingsComponent {
   private readonly _editor = inject(AnnotationEditorService);
   private readonly _visualizations = inject(VisualizationService);
   private readonly _menu = inject(ContextMenuService);
+  private readonly _popups = inject(BlockingPopupService);
   private readonly _dialogs = inject(FileDialogService);
-  private readonly _layout = inject(FlexibleLayoutService);
+  protected readonly layout = inject(FlexibleLayoutService);
   private readonly _canvas = inject(CanvasService);
 
   /** Dibujo fijo (para pruebas); sin él, el seleccionado. */
@@ -227,7 +84,24 @@ export class ElementSettingsComponent {
   protected readonly error = signal('');
   /** Se vuelve a armar cuando llegan las fuentes del sistema. */
   private readonly _fonts = signal(0);
-  private readonly _tab = signal<SettingsTabType>('Favorites');
+  private readonly _tab = signal<SettingsTabType>('All');
+  protected readonly query = signal('');
+  protected readonly filtering = signal(false);
+  protected readonly tabIcons = { Edit: 'settings', Components: 'layers', Tracking: 'linkRing', Effects: 'play' } as const;
+  /** El estudio empieza por lo que más se usa; fuera de él se ve siempre el editor completo. */
+  protected readonly advanced = computed(() => !this.layout.studio.enabled() || this.layout.studio.level() === 'advanced');
+  protected readonly calibrated = computed(() => this._env().hasCalibration);
+  private readonly _lookup = viewChild<ElementRef<HTMLInputElement>>('lookup');
+  protected readonly locked = computed(() => !!this.item()?.options?.['isLocked']?.checked);
+  protected readonly visible = computed(() => this.item()?.options?.['isVisible']?.checked !== false);
+  protected readonly symbol = computed<IconName>(() => {
+    const type = this.item()?.innerType;
+    if (type === VideoComponentType.Shape3d) return 'shape3d';
+    if (type === VideoComponentType.ShapePlanar) return 'rectangle';
+    if (type === VideoComponentType.Sprite) return 'image';
+    return type && Object.hasOwn(drawingIcons, type) ? type as IconName : 'layers';
+  });
+  private readonly _list = viewChild<ElementRef<HTMLElement>>('list');
   private readonly _collapsed = signal<ReadonlySet<string>>(new Set());
   private _pending: PendingEdit | null = null;
 
@@ -236,8 +110,9 @@ export class ElementSettingsComponent {
     return ids.length === 1 ? (this.session.items().find((v) => v._id === ids[0] && !!v.options) ?? null) : null;
   });
 
+  private readonly _scene = this._visualizations.observeScene(this.session);
   private readonly _env = computed(() => ({
-    ...this._visualizations.sceneContext(this.session.target(), this.session.currentTime()),
+    ...this._scene(),
     // Con tracking de jugadores del video, los dibujos se pueden anclar a ellos.
     hasTracking: !!this._playerTracking.result(this._mediaId()),
     hasBall: false,
@@ -251,7 +126,7 @@ export class ElementSettingsComponent {
     this._fonts();
     if (!item) return [];
     try {
-      return buildSettingsTabs(item, this.session.items(), this._env());
+      return buildSettingsTabs(item, this.session.items(), this._env(), this.advanced() && this.layout.studio.enabled());
     } catch (error) {
       console.error(error);
       return [];
@@ -260,23 +135,113 @@ export class ElementSettingsComponent {
 
   protected readonly activeTab = computed(() => {
     const tabs = this.tabs();
-    return tabs.find((tab) => tab.type === this._tab()) ?? tabs[0] ?? null;
+    return tabs.find((tab) => tab.type === this._tab()) ?? tabs.find(tab => tab.type === 'All') ?? tabs[0] ?? null;
   });
+  protected readonly effectPart = signal('');
+  protected readonly effectParts = computed<SelectOption[]>(() => {
+    const owners = new Map<string, string>();
+    for (const group of this.activeTab()?.groups ?? []) {
+      if (!group.hidden) owners.set(group.dataId, group.componentName ?? this.item()?.name ?? 'Sin nombre');
+    }
+    return [{ value: '', label: 'Todas las piezas' }, ...Array.from(owners, ([value, label]) => ({ value, label }))];
+  });
+  protected readonly activePart = computed(() => this.activeTab()?.type === 'Effects'
+    && this.effectParts().some(option => option.value === this.effectPart()) ? this.effectPart() : '');
   protected readonly onlyFavorites = computed(() => this.activeTab()?.type === 'Favorites');
-  protected readonly visibleGroups = computed(() => (this.activeTab()?.groups ?? []).filter((group) => !group.hidden));
+  protected readonly visibleGroups = computed(() => {
+    const active = this.activeTab();
+    if (!active) return [];
+    // El acceso general empieza por el aspecto del dibujo y sus componentes.
+    const groups = active.type === 'All'
+      ? (['Components', 'Tracking', 'Effects', 'Edit'] as const).flatMap(type => this.tabs().find(t => t.type === type)?.groups ?? [])
+      : active.groups;
+    const normalize = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    const query = normalize(this.query());
+    return groups.flatMap(group => {
+      if (group.hidden || (this.activePart() && group.dataId !== this.activePart())) return [];
+      const title = group.def.id === 'isVisible' ? 'Apariencia ' + group.label : group.label;
+      if (!query || normalize(title + ' ' + (group.componentName ?? '')).includes(query)) return [group];
+      const matches = (label: string) => normalize(label).includes(query);
+      const controls = group.controls.filter(control => {
+        if (control.hidden) return false;
+        if (matches(control.def.label)) return true;
+        // Mantener la lista completa para editar el índice real, incluso
+        // cuando la consulta sólo coincide con la segunda transición.
+        if (this.transitionKind(control)) {
+          return this.listValues(control).some(animation => matches(transitionName(animation.id))
+            || transitionControls(animation).some(sub => matches(sub.label)));
+        }
+        if (control.def.type === 'Custom') {
+          return this.variableGroups(control).some(variable => matches(variable.label)
+            || variable.controls.some(sub => matches(sub.label)));
+        }
+        return false;
+      });
+      return controls.length ? [{ ...group, controls }] : [];
+    });
+  });
+
+  protected setFlag(flag: 'lock' | 'visible'): void {
+    const item = this.item();
+    const target = this.session.target();
+    if (!item || !target) return;
+    try {
+      if (flag === 'lock') this._editor.setLocked(target, item._id, !this.locked());
+      else this._editor.setVisible(target, item._id, !this.visible());
+      this.error.set('');
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  protected search(value: string): void {
+    this.query.set(value);
+    if (value.trim()) this._tab.set('All');
+    this.backToTop();
+  }
+
+  protected openAdvanced(tab: SettingsTabType): void {
+    this.layout.studio.level.set('advanced');
+    this.selectTab(tab);
+  }
+
+  /** «Buscar propiedad»: en todos los ajustes, con el cursor listo para escribir. */
+  protected find(): void {
+    this.openAdvanced('All');
+    setTimeout(() => this._lookup()?.nativeElement.focus());
+  }
+
+  protected filterEffects(id: string): void {
+    this.effectPart.set(id);
+    this.backToTop();
+  }
+
+  private backToTop(): void {
+    const list = this._list()?.nativeElement;
+    if (list) list.scrollTop = 0;
+  }
 
   protected readonly transitionName = transitionName;
   protected readonly transitionControls = transitionControls;
   protected readonly readTransitionRaw = readTransitionRaw;
 
   constructor() {
-    // Como la referencia: al seleccionar después de no tener nada, se abre ★.
+    // Una selección nueva no hereda ni la búsqueda ni el desplazamiento anterior.
     let previous: string | null = null;
     effect(() => {
       const id = this.item()?._id ?? null;
       untracked(() => {
-        if (id && !previous) this._tab.set('Favorites');
+        if (id === previous) return;
         previous = id;
+        if (this._pending) {
+          this._pending = null;
+          this.session.previewItem(null);
+        }
+        this._tab.set('All');
+        this.effectPart.set('');
+        this.filtering.set(false);
+        this.search('');
+        this._collapsed.set(new Set());
         this.error.set('');
       });
     });
@@ -286,8 +251,8 @@ export class ElementSettingsComponent {
       if (!panel) return;
       const item = this.item();
       const title = item ? `Configuración de Elemento: ${item.name || 'Sin nombre'}` : 'Configuración de Elementos';
-      untracked(() => this._layout.setTitle(panel, title));
-      onCleanup(() => untracked(() => this._layout.setTitle(panel, null)));
+      untracked(() => this.layout.setTitle(panel, title));
+      onCleanup(() => untracked(() => this.layout.setTitle(panel, null)));
     });
     // Las familias de fuente salen del sistema: se buscan cuando hay un texto.
     effect(() => {
@@ -299,11 +264,18 @@ export class ElementSettingsComponent {
   }
 
   protected selectTab(type: SettingsTabType): void {
+    this.search('');
+    this.filtering.set(false);
+    this.effectPart.set('');
     this._tab.set(type);
   }
 
+  ngOnDestroy(): void {
+    if (this._pending) this.session.previewItem(null);
+  }
+
   protected isCollapsed(group: BuiltGroup): boolean {
-    return this._collapsed().has(group.key);
+    return !this.query().trim() && this._collapsed().has(group.key);
   }
 
   protected toggleCollapsed(group: BuiltGroup): void {
@@ -360,16 +332,17 @@ export class ElementSettingsComponent {
   }
 
   /** Jugadores del tracking; el que ya no existe (se borró o se unió) queda marcado. */
+  protected readonly players = computed(() => this._playerTracking.players(this._mediaId()));
+
   protected playerOptions(current: string): SelectOption[] {
-    const players = this._playerTracking.players(this._mediaId()).map((p) => ({ value: String(p.id), label: p.label }));
+    const players = this.players().map((p) => ({ value: String(p.id), label: p.label }));
     return players.some((p) => p.value === current) ? players : [{ value: current, label: `Jugador ${current} (ya no está)` }, ...players];
   }
 
   protected addPlayerOptions(control: BuiltControl): SelectOption[] {
     const values = this.trackValues(control);
     const used = new Set(values);
-    const players = this._playerTracking.players(this._mediaId());
-    if (!players.length) return [{ value: '', label: 'Sin tracking de jugadores: procesa el clip o un tramo' }];
+    const players = this.players();
     // Un polígono puede volver a su primer jugador para cerrarse (como la referencia).
     return [{ value: '', label: control.def.label }, ...players.map((p) => ({ value: String(p.id), label: p.label, disabled: used.has(String(p.id)) && !(String(p.id) === values[0] && values.length > 2) }))];
   }
@@ -408,8 +381,11 @@ export class ElementSettingsComponent {
     ];
   }
 
+  /** Jugadores a los que puede referirse una variable (de quién es la velocidad, entre quiénes la distancia…). */
+  private readonly _variableTracks = computed(() => this.players().map((p) => ({ id: `track-${p.id}`, label: p.label })));
+
   protected variableGroups(control: BuiltControl): TextVariableGroup[] {
-    return textVariableGroups(String(getAt(this._item(control.dataId)?.options, 'text')?.text ?? ''));
+    return textVariableGroups(String(getAt(this._item(control.dataId)?.options, 'text')?.text ?? ''), this._variableTracks());
   }
 
   protected isFavoriteId(dataId: string, id: string): boolean {
@@ -458,7 +434,20 @@ export class ElementSettingsComponent {
   }
 
   protected toggleGroup(group: BuiltGroup, checked: boolean): void {
+    if (group.def.id === 'is3d') return this._setOnField(group.dataId, checked);
     this._apply(group.dataId, group.key, 'end', () => [{ path: group.def.id, value: { ...(getAt(this._saved(group.dataId)?.options, group.def.id) ?? {}), checked } }]);
+  }
+
+  /** La perspectiva 3D cambia también las unidades de las medidas y del lugar. */
+  private _setOnField(id: string, checked: boolean): void {
+    const target = this.session.target();
+    if (!target) return;
+    try {
+      this._editor.save(target, this._visualizations.buildOnField(target, id, checked, this.session.currentTime(), this.session.aspect()));
+      this.error.set('');
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : String(error));
+    }
   }
 
   private _listChange(control: BuiltControl, values: RendererAnimation[]) {
@@ -485,8 +474,10 @@ export class ElementSettingsComponent {
   protected onVariableEdit(control: BuiltControl, variable: TextVariableGroup, sub: SettingsControl, event: EditEvent<unknown>): void {
     this._apply(control.dataId, `${control.key}|${sub.id}`, event.phase, () => {
       const raw = getAt(this._saved(control.dataId)?.options, 'text') ?? {};
-      const text = updateTextVariable(String(raw.text ?? ''), variable, { ...variable.values, [sub.id]: event.value }, this._units());
-      return [{ path: 'text', value: { ...raw, text } }];
+      const text = String(raw.text ?? '');
+      // Al pasar por una opción se ve de prueba y el texto ya es otro: la variable se busca en el guardado.
+      const saved = textVariableGroups(text).find((v) => v.id === variable.id) ?? variable;
+      return [{ path: 'text', value: { ...raw, text: updateTextVariable(text, saved, { ...saved.values, [sub.id]: event.value }, this._units()) } }];
     });
   }
 
@@ -597,8 +588,8 @@ export class ElementSettingsComponent {
           const target = this.session.target();
           const trackId = Number(values[index]);
           const current = this._playerTracking.playerName(this._mediaId(), trackId) ?? '';
-          const name = target ? window.prompt(`Nombre o dorsal del jugador ${trackId}:`, current) : null;
-          if (target && name !== null) void this._playerTracking.rename(target, trackId, name).catch((error) => this.error.set(String(error)));
+          if (target) void this._popups.askText(`Nombre o dorsal del jugador ${trackId}`, current, { optional: true })
+            .then((name) => name === null ? undefined : this._playerTracking.rename(target, trackId, name)).catch((error) => this.error.set(String(error)));
         }
         return;
       }
@@ -688,16 +679,26 @@ export class ElementSettingsComponent {
   // -- Encabezados -------------------------------------------------------------------------
 
   protected buttonDisabled(group: BuiltGroup): boolean {
-    // El croma se configura en las opciones del lienzo; el tracking todavía no está.
-    return group.def.button !== 'ChromaKeyButtonComponent' || group.disabled;
+    return group.def.button === 'ChromaKeyButtonComponent' ? group.disabled : !this._mediaId();
   }
 
   protected buttonTitle(group: BuiltGroup): string {
-    return group.def.button === 'ChromaKeyButtonComponent' ? 'Colores del césped que se recortan' : 'Disponible cuando esté el tracking';
+    if (group.def.button === 'ChromaKeyButtonComponent') return 'Colores del césped que se recortan';
+    if (group.def.button === 'FieldTrackingButtonComponent') return 'Opciones de calibración de cancha';
+    return this.hasPlayers(group) ? 'Seguimiento de jugadores seleccionados' : 'Seguimiento del clip completo';
   }
 
-  protected onGroupButton(group: BuiltGroup): void {
-    if (group.def.button === 'ChromaKeyButtonComponent') this._layout.reveal('canvas-options');
+  private hasPlayers(group: BuiltGroup): boolean {
+    return group.controls.some(c => c.def.id === 'trackIds' && this.trackValues(c).length > 0);
+  }
+
+  protected onGroupButton(group: BuiltGroup, event: MouseEvent): void {
+    if (group.def.button === 'ChromaKeyButtonComponent') return this.layout.reveal('canvas-options');
+    const id = group.def.button === 'FieldTrackingButtonComponent' ? 'field-tracking'
+      : this.hasPlayers(group) ? 'player-tracking' : 'clip-tracking';
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    this.layout.reveal('timeline');
+    this.layout.trackingMenu.next({ id, x: rect.left, y: rect.bottom });
   }
 
   /** Ayuda bajo el encabezado, como la referencia (con enlaces a la acción). */
@@ -736,7 +737,7 @@ export class ElementSettingsComponent {
       }, { text: '.' });
     }
     if (hint === 'FieldTrackingHintComponent' && !this._env().hasCalibration) {
-      parts.push({ text: 'Si necesitas añadir distancia, velocidad o perspectiva 3D, ve a los Ajustes de Tracking de Campo para procesarlo (próximamente en Tobby).' });
+      parts.push({ text: 'Para usar distancias, velocidad y perspectiva 3D, calibra la cancha en este tramo del vídeo.' });
     }
     return parts.length ? parts : null;
   }

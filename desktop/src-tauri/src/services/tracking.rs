@@ -4,5 +4,7 @@ pub mod automated_tracking;
 pub mod binary_data;
 pub mod field_calibration;
 pub mod field_tracking;
+pub mod pitch_size;
 pub mod player_tracking;
 pub mod surface;
+pub mod turns;

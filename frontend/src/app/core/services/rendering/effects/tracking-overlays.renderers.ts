@@ -89,19 +89,22 @@ function segmentDistance2(p: Vec3, a: Vec3, b: Vec3): number {
 
 /** Posicion interpolada en `time` (null si esta fuera del recorrido). */
 export function sampleAt(samples: readonly TrailSample[], time: number): Vec3 | null {
+  return interpolateSample(samples, time)?.point ?? null;
+}
+
+function interpolateSample(samples: readonly TrailSample[], time: number): { point: Vec3; lo: number; hi: number; t: number } | null {
   if (!samples.length || time < samples[0].time || time > samples[samples.length - 1].time) {
     return null;
   }
-  for (let i = 1; i < samples.length; i++) {
-    const a = samples[i - 1];
-    const b = samples[i];
-    if (time <= b.time) {
-      const t = b.time > a.time ? (time - a.time) / (b.time - a.time) : 1;
-      return [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, (a.z ?? 0) + ((b.z ?? 0) - (a.z ?? 0)) * t];
-    }
+  let lo = 0, hi = samples.length - 1;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (samples[mid].time < time) lo = mid;
+    else hi = mid;
   }
-  const last = samples[samples.length - 1];
-  return [last.x, last.y, last.z ?? 0];
+  const a = samples[lo], b = samples[hi];
+  const t = b.time > a.time ? (time - a.time) / (b.time - a.time) : 1;
+  return { lo, hi, t, point: [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, (a.z ?? 0) + ((b.z ?? 0) - (a.z ?? 0)) * t] };
 }
 
 /**
@@ -191,14 +194,16 @@ export function closestCurvePosition(
   point: Vec3,
   firstSegment = 0,
   lastSegment = points.length - 2,
+  lengths = cumulativeLengths(points),
+  expectedLength?: number,
 ): ClosestCurvePosition | null {
   if (points.length < 2) return null;
-  const lengths = cumulativeLengths(points);
   const total = lengths[lengths.length - 1];
   if (!(total > 0)) return null;
   const first = Math.max(0, Math.min(points.length - 2, Math.floor(firstSegment)));
   const last = Math.max(first, Math.min(points.length - 2, Math.ceil(lastSegment)));
   let best: ClosestCurvePosition | null = null;
+  let bestScore = Infinity;
   for (let i = first; i <= last; i++) {
     const a = points[i];
     const b = points[i + 1];
@@ -212,8 +217,11 @@ export function closestCurvePosition(
     const ey = a[1] + dy * t - point[1];
     const ez = a[2] + dz * t - point[2];
     const distance2 = ex * ex + ey * ey + ez * ez;
-    if (!best || distance2 < best.distance2) {
-      const along = lengths[i] + Math.sqrt(length2) * t;
+    const along = lengths[i] + Math.sqrt(length2) * t;
+    // Al cruzar su propio recorrido, preferir la rama de la distancia ya recorrida.
+    const score = distance2 + (expectedLength === undefined ? 0 : ((along - expectedLength) * .05) ** 2);
+    if (score < bestScore) {
+      bestScore = score;
       best = { progress: along / total, segment: i, distance2 };
     }
   }
@@ -233,8 +241,8 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   private _samplesKey = '';
   private _time: number | null = null;
   private _curvePoints: Vec3[] = [];
-  private _closestSegment: number | null = null;
-  private _closestTime: number | null = null;
+  private _lengths: number[] = [];
+  private _sampleLengths: number[] = [];
 
   constructor(context: RenderingContext, rendererId: string, options: TrailOptions, type = VideoComponentType.Trace, renderingType = RenderingType.Annotation) {
     super(context, rendererId, options, type, renderingType);
@@ -248,8 +256,6 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   /** Vuelve a pedir el recorrido a la fuente (ej. cambio el tracking). */
   reloadSamples(): void {
     this._samplesKey = '';
-    this._closestSegment = null;
-    this._closestTime = null;
     this.markUpdateAsDirty();
   }
 
@@ -269,21 +275,23 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   /** Desde dónde se ve el recorrido (fracción de su largo) en el momento actual. */
   get visibleFrom(): number {
     if (this._time === null) return 0;
-    const current = sampleAt(this._samples, this._time);
-    if (!current || this._curvePoints.length < 2) return 0;
+    if (this._samples.length < 2 || this._curvePoints.length < 2) return 1;
+    if (this._time <= this._samples[0].time) return this.options.showFuture ? 0 : 1;
+    // En el último cuadro todavía queda la punta de la flecha, después ya no.
+    if (this._time > this._samples[this._samples.length - 1].time) return this.options.showFuture ? 1 : 0;
+    const sample = interpolateSample(this._samples, this._time);
+    if (!sample) return 1;
+    const { point: current, lo, hi, t } = sample;
     const origin = this.rootGroupObject.position;
     const local: Vec3 = [current[0] - origin.x, current[1] - origin.y, current[2] - origin.z];
-    const consecutive = this._closestSegment !== null && this._closestTime !== null && Math.abs(this._time - this._closestTime) <= 500;
-    // La curva suavizada puede tener más segmentos que cuadros. Una ventana equivalente
-    // a medio segundo mantiene la rama correcta sin impedir paneos rápidos del jugador.
-    const duration = Math.max(1, (this._samples.at(-1)?.time ?? 0) - (this._samples[0]?.time ?? 0));
-    const radius = Math.max(2, Math.ceil(((this._curvePoints.length - 1) * 500) / duration));
-    const closest = consecutive
-      ? closestCurvePosition(this._curvePoints, local, this._closestSegment! - radius, this._closestSegment! + radius)
-      : closestCurvePosition(this._curvePoints, local);
-    if (!closest) return 0;
-    this._closestSegment = closest.segment;
-    this._closestTime = this._time;
+    // La misma posición al reproducir, retroceder o saltar directamente a un cuadro.
+    const total = this._sampleLengths.at(-1) ?? 0;
+    if (!(total > 0)) return 1;
+    const done = (this._sampleLengths[lo] * (1 - t) + this._sampleLengths[hi] * t) / total;
+    const length = Math.max(0, this._lengths.at(-1)! - (this.hasArrow ? TrailArrowExtension : 0));
+    const expected = (this.options.showFuture ? done : 1 - done) * length;
+    const closest = closestCurvePosition(this._curvePoints, local, 0, this._curvePoints.length - 2, this._lengths, expected);
+    if (!closest) return 1;
     // El rastro ya está invertido en getPoints(); por eso la posición encontrada sobre
     // la curva renderizada sirve directamente tanto para rastro como para futuro.
     return closest.progress;
@@ -350,6 +358,7 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
   protected override buildPath(points: Vec3[]): Vec3[] {
     const path = points.length >= 3 ? smoothThroughPoints(points) : points.map((point): Vec3 => [...point]);
     this._curvePoints = path;
+    this._lengths = cumulativeLengths(path);
     return path;
   }
 
@@ -371,11 +380,10 @@ export class TrailRenderer extends BaseLineRenderer<TrailOptions> {
       return;
     }
     this._samplesKey = key;
-    this._closestSegment = null;
-    this._closestTime = null;
     const source = this.context.trackingSource;
     const samples = source?.getTrail && startTime !== null && endTime !== null ? source.getTrail(this.objectId, this.mediaId, startTime, endTime) : null;
     this._samples = samples ? [...samples].sort((a, b) => a.time - b.time) : [];
+    this._sampleLengths = cumulativeLengths(this._samples.map(s => [s.x, s.y, s.z ?? 0]));
   }
 }
 

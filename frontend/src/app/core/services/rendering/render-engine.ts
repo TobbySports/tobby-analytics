@@ -18,6 +18,8 @@ import {
   zoomAroundPoint,
 } from './camera.utils';
 import { compareRenderObjects, computeRenderOrder, MediaVideoComponents, needsNewScene } from './render-order.utils';
+import type { PitchOptics } from './pitch-optics';
+import { LensPass } from './lens-pass';
 import { Point2, RendererUserData, SceneUserData } from './rendering.model';
 
 /** Lo que el motor usa del `WebGLRenderer` de three.js (en tests se simula). */
@@ -48,6 +50,9 @@ export const createWebGlRenderer: GpuRendererFactory = (canvas) => {
   return new THREE.WebGLRenderer({ canvas, context, antialias: true });
 };
 
+/** Lo que no es un dibujo: no cuenta para saber si una capa tiene algo. */
+const LayerBackground: readonly VideoComponentType[] = [VideoComponentType.Canvas, VideoComponentType.ChromaKey, ...MediaVideoComponents];
+
 /** Lo que el motor necesita de cada cosa que dibuja. */
 export interface EngineRenderer {
   readonly objectId: string;
@@ -56,6 +61,8 @@ export interface EngineRenderer {
   readonly rootGroupObject: THREE.Object3D;
   readonly groupObject: THREE.Object3D;
   update(timeCode: ReadonlyTimeCode | null): void;
+  /** Está fuera de su tiempo: no hace falta actualizarlo hasta que se acerque. */
+  isAsleep?(time: number): boolean;
   updateMedia(): void;
   destroy(): void;
 }
@@ -102,6 +109,8 @@ export class RenderEngine {
   private _updateIsDirty = true;
   private _lastUpdateTime: number | null | undefined;
   private _renderIsDirty = true;
+  private _resting = false;
+  private _layered = false;
   private _sizeIsDirty = true;
   private _orderIsDirty = true;
   private _requestedFrame: number | null = null;
@@ -110,6 +119,10 @@ export class RenderEngine {
   private readonly _camera2d = new THREE.OrthographicCamera(0, 16 / 9, 0, 1, 0, 10);
   private readonly _camera3d = new THREE.PerspectiveCamera(54.0, 16 / 9, 0.01, 100.0);
   private _calibratedCamera3d: THREE.Camera | null = null;
+  /** Curvatura de la lente del video, en unidades del lienzo (null = no hay que curvar). */
+  /** Lo que separa el video de la cancha dibujada, en unidades del lienzo. */
+  private _optics: PitchOptics | null = null;
+  private _lensPass: LensPass | null = null;
   /** El video tiene calibración pero no en este cuadro: lo 3D sobre la cancha no se dibuja. */
   private _calibrationGap = false;
   private readonly _camera: Camera2dState = {
@@ -169,6 +182,8 @@ export class RenderEngine {
     }
     this._renderers = [];
     this._disposeLowRes();
+    this._lensPass?.dispose();
+    this._lensPass = null;
     this._scenes.forEach((scene) => scene.clear());
     this._scenes = [];
     this._backgroundScene?.clear();
@@ -235,7 +250,8 @@ export class RenderEngine {
   groundPointAtCanvas(x: number, y: number): Point2 | null {
     const camera2d = this._camera2d;
     camera2d.updateMatrixWorld();
-    const ndc = new THREE.Vector3(x, y, 0).project(camera2d);
+    const ideal = this._optics?.undistort(x, y) ?? { x, y };
+    const ndc = new THREE.Vector3(ideal.x, ideal.y, 0).project(camera2d);
     const camera = this.getActiveCamera3d();
     camera.updateMatrixWorld();
     const near = new THREE.Vector3(ndc.x, ndc.y, -1).unproject(camera);
@@ -255,6 +271,26 @@ export class RenderEngine {
     const camera2d = this._camera2d;
     camera2d.updateMatrixWorld();
     const point = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(camera2d);
+    return this._optics?.distort(point.x, point.y) ?? { x: point.x, y: point.y };
+  }
+  /** Dónde apuntar (en NDC) con la cámara 3D activa para lo que se ve en ese punto del lienzo. */
+  activeCameraNdc(ndc: Point2): Point2 {
+    if (!this._optics) return ndc;
+    const camera2d = this._camera2d;
+    camera2d.updateMatrixWorld();
+    const seen = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(camera2d);
+    const ideal = this._optics.undistort(seen.x, seen.y);
+    const point = new THREE.Vector3(ideal.x, ideal.y, 0).project(camera2d);
+    return { x: point.x, y: point.y };
+  }
+  /** Lo inverso de `activeCameraNdc`: dónde se ve (en NDC) lo que la cámara 3D proyecta en ese punto. */
+  screenNdc(ndc: Point2): Point2 {
+    if (!this._optics) return ndc;
+    const camera2d = this._camera2d;
+    camera2d.updateMatrixWorld();
+    const ideal = new THREE.Vector3(ndc.x, ndc.y, 0).unproject(camera2d);
+    const seen = this._optics.distort(ideal.x, ideal.y);
+    const point = new THREE.Vector3(seen.x, seen.y, 0).project(camera2d);
     return { x: point.x, y: point.y };
   }
   /**
@@ -270,10 +306,11 @@ export class RenderEngine {
   get calibrationGap(): boolean {
     return this._calibrationGap;
   }
-  setCalibratedCamera3d(camera: THREE.Camera | null): void {
+  setCalibratedCamera3d(camera: THREE.Camera | null, optics: PitchOptics | null = null): void {
     // La misma cámara (o seguir sin cámara) no cambia nada en pantalla.
     if (camera === this._calibratedCamera3d) return;
     this._calibratedCamera3d = camera;
+    this._optics = camera ? optics : null;
     // Los dibujos 3D que siguen jugadores llevan los pies al césped con esta cámara: con
     // otra (ej. al cambiar el zoom en pausa) se recalculan; antes quedaban corridos hasta
     // el siguiente cuadro.
@@ -635,6 +672,7 @@ export class RenderEngine {
 
   /** Actualiza los renderers solo si algo pidio actualizacion. */
   update(timeCode: ReadonlyTimeCode | null): void {
+    if (this._resting) return;
     const time = timeCode?.timeCount ?? null;
     if (time !== this._lastUpdateTime) {
       this._lastUpdateTime = time;
@@ -645,6 +683,8 @@ export class RenderEngine {
     }
     this._updateIsDirty = false;
     for (const renderer of [...this._renderers]) {
+      // Al despertar se pone al día: si el tiempo cambió, se recorren todos otra vez.
+      if (time !== null && renderer.isAsleep?.(time)) continue;
       renderer.update(timeCode);
     }
   }
@@ -673,8 +713,58 @@ export class RenderEngine {
     });
   }
 
+  /**
+   * En reposo no actualiza ni dibuja nada (el video se está viendo en otra ventana). Al
+   * despertar se pone al dia con ese tiempo.
+   */
+  setResting(resting: boolean, timeCode: ReadonlyTimeCode | null): void {
+    if (resting === this._resting) return;
+    this._resting = resting;
+    if (resting) return;
+    this.seek(timeCode);
+    this.render();
+  }
+
+  /** Exportación por capas: actualizar no dibuja nada; lo pide `drawLayer`. */
+  setLayered(layered: boolean): void {
+    this._layered = layered;
+  }
+
+  /**
+   * Dibuja sobre transparente solo lo que va debajo de los jugadores (antes del recorte del
+   * césped) o, con `above`, solo lo que va encima. `false` si en ese cuadro no hay nada: el
+   * lienzo queda como estaba.
+   */
+  drawLayer(above: boolean): boolean {
+    const gpu = this._gpu;
+    if (!gpu) return false;
+    this._checkResize();
+    this._order();
+    const all = this._scenes;
+    const typeOf = (object: THREE.Object3D) => (object.userData as RendererUserData).rendererType as VideoComponentType;
+    const cut = all.findIndex((scene) => scene.children.some((child) => typeOf(child) === VideoComponentType.ChromaKey));
+    const draws = (child: THREE.Object3D) => !LayerBackground.includes(typeOf(child)) && hasVisibleMesh(child);
+    const layer = (above ? all.slice(cut + 1) : all.slice(0, Math.max(0, cut))).filter((scene) => scene.children.some(draws));
+    if (!layer.length) return false;
+    this._setRenderTarget(null);
+    gpu.setClearAlpha(0);
+    gpu.clear();
+    // Sin el color de fondo, que la dejaría opaca.
+    const background = this._backgroundColor;
+    this._backgroundColor = null;
+    this._scenes = layer;
+    try {
+      this._doRender();
+    } finally {
+      this._scenes = all;
+      this._backgroundColor = background;
+    }
+    return true;
+  }
+
   /** Dibuja si hace falta (cambio algo o se redimensiono). */
   render(): void {
+    if (this._resting || this._layered) return;
     const isResized = this._checkResize();
     if (!this._renderIsDirty && !isResized) {
       return;
@@ -843,8 +933,10 @@ export class RenderEngine {
     if (!this._orderIsDirty) {
       return;
     }
-    this._orderIsDirty = false;
     this._emit('orderPreStage');
+    // Lo que se mueva en ese aviso queda ordenado aquí mismo. Si siguiera pendiente, un radar
+    // «solo en el radar» haría reordenar todas las escenas en cada cuadro.
+    this._orderIsDirty = false;
 
     const roots: THREE.Object3D[] = [];
     for (const scene of this._scenes) {
@@ -961,6 +1053,22 @@ export class RenderEngine {
           }
         }
       }
+      if (this._optics && camera === this._calibratedCamera3d && countRenderable(scene) > 0) {
+        const factor = lowRes && !data.isEdition && !renderTarget ? this._resolutionFactor : 1;
+        const destination = gpu.getRenderTarget();
+        this._lensPass ??= new LensPass();
+        this._lensPass.draw(gpu, scene, camera, this._optics, this._camera2d, this.getWidth() * factor, this.getHeight() * factor);
+        gpu.setRenderTarget(destination);
+        if (destination === lowRes?.target && this._viewport) {
+          gpu.setViewport(this._viewport.x * factor, this._viewport.y * factor, this._viewport.z * factor, this._viewport.w * factor);
+        } else if (destination === lowRes?.target) {
+          gpu.setViewport(0, 0, this._width * factor, this._height * factor);
+        } else {
+          this._setRenderTarget(destination);
+        }
+        this._lensPass.blend(gpu);
+        continue;
+      }
       gpu.render(scene, camera);
     }
     if (lowRes) {
@@ -975,6 +1083,12 @@ export class RenderEngine {
   get uniqueId(): string {
     return this._uniqueId;
   }
+}
+
+function hasVisibleMesh(object: THREE.Object3D): boolean {
+  if (!object.visible) return false;
+  const drawn = object as THREE.Object3D & { isMesh?: boolean; isLine?: boolean; isSprite?: boolean; isPoints?: boolean };
+  return !!(drawn.isMesh || drawn.isLine || drawn.isSprite || drawn.isPoints) || object.children.some(hasVisibleMesh);
 }
 
 function countRenderable(scene: THREE.Scene): number {

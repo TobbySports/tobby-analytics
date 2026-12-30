@@ -49,7 +49,7 @@ const ThumbnailMargin = 1.2;
 export class VisualizationThumbnailService {
   private readonly _images = signal<ReadonlyMap<string, string>>(new Map());
   private readonly _queue: VisualizationPreset[] = [];
-  private readonly _queued = new Set<string>();
+  private readonly _queued = new Map<string, VisualizationPreset>();
   private _running = false;
   private _canvas: HTMLCanvasElement | null = null;
   private _engine: RenderEngine | null = null;
@@ -61,9 +61,25 @@ export class VisualizationThumbnailService {
   /** Pide la miniatura (si no está ni está pedida). */
   request(preset: VisualizationPreset): void {
     if (this._failed || this._images().has(preset.id) || this._queued.has(preset.id)) return;
-    this._queued.add(preset.id);
-    this._queue.push(preset);
-    void this._run();
+    this._queued.set(preset.id, preset);
+    const enqueue = () => {
+      if (this._failed || this._queued.get(preset.id) !== preset) return;
+      this._queue.push(preset);
+      void this._run();
+    };
+    // No ocupar el único lienzo de miniaturas mientras se prepara una fuente.
+    const fonts = preset.items.filter(item => item.options['fontFamily']);
+    if (!fonts.length) return enqueue();
+    void Promise.all(fonts.map(({ options }) =>
+      prepareFont(options['fontFamily'].selected, options['fontTypeface']?.selected).catch(() => undefined)
+    )).then(enqueue);
+  }
+
+  /** Al cambiar de categoría, terminar antes las miniaturas de la página nueva. */
+  prioritize(page: readonly VisualizationPreset[]): void {
+    const positions = new Map(page.map((preset, index) => [preset.id, index]));
+    for (const preset of page) this.request(preset);
+    this._queue.sort((a, b) => (positions.get(a.id) ?? page.length) - (positions.get(b.id) ?? page.length));
   }
 
   /** Vuelve a dibujar (ej. un preset propio que cambió). */
@@ -72,6 +88,8 @@ export class VisualizationThumbnailService {
     next.delete(id);
     this._images.set(next);
     this._queued.delete(id);
+    const index = this._queue.findIndex(preset => preset.id === id);
+    if (index >= 0) this._queue.splice(index, 1);
   }
 
   private async _run(): Promise<void> {
@@ -84,7 +102,10 @@ export class VisualizationThumbnailService {
           console.warn(`No se pudo dibujar la miniatura de '${preset.name}'`, error);
           return null;
         });
-        if (image) this._images.set(new Map(this._images()).set(preset.id, image));
+        if (this._queued.get(preset.id) === preset) {
+          this._queued.delete(preset.id);
+          if (image) this._images.set(new Map(this._images()).set(preset.id, image));
+        }
         // Deja respirar a la interfaz entre una y otra.
         await new Promise((r) => setTimeout(r, 16));
       }
@@ -122,7 +143,12 @@ export class VisualizationThumbnailService {
     const engine = this._ensureEngine();
     if (!engine || !this._canvas) return null;
     const animations = new RendererAnimationEngine();
-    const timeCode = new TimeCode({ timeCode: new Date(SnapshotTime), frameRate: 25 });
+    const builtin = 'builtin' in preset;
+    // Un preset propio puede acabar antes de 1,5 s. Muestrear dentro de su primer dibujo visible.
+    const first = builtin ? undefined : preset.items.filter(item => item.innerType !== 'group' && item.duration > 0)
+      .sort((a, b) => a.offset - b.offset)[0];
+    const sample = first ? Math.floor(first.offset + Math.min(SnapshotTime, first.duration / 2)) : SnapshotTime;
+    const timeCode = new TimeCode({ timeCode: new Date(sample), frameRate: 25 });
     const context: RenderingContext = {
       renderEngine: engine,
       animationEngine: animations,
@@ -135,14 +161,12 @@ export class VisualizationThumbnailService {
       loadImageFrames: async (path) => (path.startsWith(AppAssetPrefix) ? loadAnimatedFrames(path.slice(AppAssetPrefix.length), path) : null),
       // Las que necesitan seguimiento (tamaño de equipo, fuera de juego, rastro) se muestran con datos de muestra.
       trackingSource: SampleTracking,
+      // «Distancia» y «Velocidad» se muestran con un número de ejemplo.
+      noMeasureText: '0.0',
     };
     const rendering = createDefaultRenderingController();
     rendering.setup(context);
-    const builtin = 'builtin' in preset;
     const keys = new Map(preset.items.map((item, i) => [item.key, `thumb|${i}`]));
-    // Las fuentes de los textos (ej. Impact del sistema) se leen antes de dibujar.
-    const fonts = preset.items.filter((item) => item.options['fontFamily']).map((item) => [item.options['fontFamily']?.selected, item.options['fontTypeface']?.selected] as const);
-    await Promise.all(fonts.map(([family, face]) => prepareFont(family, face).catch(() => undefined)));
     // La lupa y el arrastrador trabajan sobre el video: se les da la cancha de muestra.
     const pitch = builtin && preset.items.some((item) => OverVideoTypes.has(item.innerType)) ? new SamplePitch(Aspect) : null;
     if (pitch) (engine as { getImageMediaRenderer: unknown }).getImageMediaRenderer = () => pitch;
@@ -184,9 +208,11 @@ export class VisualizationThumbnailService {
         }
       }
       if (pitch) engine.scenes[0]?.add(pitch.mesh);
-      animations.seek(SnapshotTime, 0, { isPlaying: false, isSeeking: false, frameDuration: 40 });
+      animations.seek(sample, 0, { isPlaying: false, isSeeking: false, frameDuration: 40 });
       engine.seek(timeCode);
-      await new Promise((r) => setTimeout(r, SettleMs));
+      if (preset.items.some(({ innerType, options }) => innerType === 'text' || innerType === 'sprite' || options['image']?.path)) {
+        await new Promise(r => setTimeout(r, SettleMs));
+      }
       engine.update(timeCode);
       // Encuadre sobre el contenido (un anillo chico se ve grande, una zona de cancha entera).
       engine.fitCamera2dToScene();

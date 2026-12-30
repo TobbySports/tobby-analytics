@@ -1,6 +1,9 @@
+import { colorToCss } from '../../components/controls/edit-event';
+import { TrackRoleColors } from '../../constants/tracking-data.constants';
 import type { DataStorageType } from '../../models/rendering/component-types.model';
 import type { FieldType } from '../../models/generated/FieldType';
 import { Visibility3dAnnotationsType } from '../../models/rendering/field-radar-options.model';
+import { VideoComponentType } from '../../models/rendering/video-component-type.model';
 import { FieldSizes } from '../../services/rendering/fields/field-sizes';
 import { AnnotationBaseRendererOptions, AnnotationMedia, createAnnotationBaseRendererOptions } from './annotation-base-options.factory';
 import { ColorField, SelectedField, ValueField } from './controlled-value.model';
@@ -101,6 +104,32 @@ export function createFieldRadarOptions(
       far: { value: 100.0 },
       ...payload.camera3d,
     },
+  };
+}
+
+/** Colores de los equipos A y B, y del C, con que la referencia trae sus radares. */
+const ReferenceTeamColors = new Set(['#2354ff|#ff3333', '#ffffff|#ff8000']);
+const ReferenceTeamCColor = 'rgba(0, 235, 0, 0)';
+/** El área de cada equipo en su «Radar de Tamaño de Equipo». */
+const ReferenceTeamAreas: Readonly<Record<string, 'team0' | 'team1'>> = { 'rgba(51, 51, 255, 0.6)': 'team0', 'rgba(255, 0, 0, 0.6)': 'team1' };
+
+/**
+ * Una pieza de un radar (los puntos o el área de un equipo) con los colores de los recuadros del video. La
+ * referencia trae los equipos al revés (o en blanco y naranja), y a porteros y árbitros, transparentes. Si
+ * tiene otros colores, alguien los eligió: se respetan.
+ */
+export function withTrackRoleColors<T extends Record<string, any>>(innerType: string, options: T): T {
+  const color = (id: string) => String(options[id]?.color).toLowerCase();
+  if (innerType === VideoComponentType.ShapePlanar) {
+    const team = ReferenceTeamAreas[color('color')];
+    return team ? { ...options, color: { color: colorToCss({ color: TrackRoleColors[team], opacity: 60 }) } } : options;
+  }
+  if (innerType !== VideoComponentType.FieldRadar || !ReferenceTeamColors.has(`${color('teamAColor')}|${color('teamBColor')}`)) return options;
+  return {
+    ...options,
+    teamAColor: { color: TrackRoleColors.team0 },
+    teamBColor: { color: TrackRoleColors.team1 },
+    ...(color('teamCColor') === ReferenceTeamCColor ? { teamCColor: { color: TrackRoleColors.referee } } : {}),
   };
 }
 

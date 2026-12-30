@@ -35,6 +35,8 @@ export interface TableColumn<T = any> {
   type: ColumnType;
   /** Ancho en px; 0 o sin poner usa el de su tipo. La última columna ocupa el resto. */
   width?: number;
+  /** Ancho en CSS (`100cqw` = el de la tabla); manda hasta que alguien ajuste la columna a mano. */
+  track?: string;
   /** `false` = no se ordena al pulsar el encabezado. */
   sortable?: boolean;
   /** La celda recibe clics (botones, casillas); si no, el clic selecciona la fila. */

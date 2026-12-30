@@ -2,8 +2,8 @@ import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
 import type { Translation } from './language.service';
 
-// NOTE: tiene que coincidir con la altura de la barra de estado en CSS.
-const StatusBarHeight = 20;
+/** Lo más cerca del borde de abajo que puede empezar un menú. */
+const BottomMargin = 20;
 
 /** Id de un elemento que solo dibuja una línea separadora. */
 export const ContextMenuSeparator = 'separator';
@@ -55,9 +55,9 @@ export class ContextMenuService {
     return this._menu$.asObservable();
   }
 
-  /** Abre el menu en (x, y) sin tapar la barra de estado. */
+  /** Abre el menu en (x, y), sin empezar pegado al borde de abajo. */
   open(xPosition: number, yPosition: number, element: ContextMenuElement, handler: ContextMenuHandler): void {
-    const clampedY = Math.min(yPosition, window.innerHeight - StatusBarHeight);
+    const clampedY = Math.min(yPosition, window.innerHeight - BottomMargin);
     this._menu$.next({ xPosition, yPosition: clampedY, element, handle: handler });
     // Se abre en el siguiente ciclo para que el click que lo abrio no lo cierre.
     setTimeout(() => this._isOpen$.next(true));

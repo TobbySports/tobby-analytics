@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { CheckMenuItem, Menu, Submenu } from '@tauri-apps/api/menu';
 import { shortcutMatches } from '../../libs/shortcuts';
 import { LayoutPosition } from '../../models/showcase.model';
@@ -67,6 +67,7 @@ export interface MenuBarActions {
 @Injectable({ providedIn: 'root' })
 export class MenuBarService {
   private _menu: Menu | null = null;
+  private _visible = true;
   private _actions: MenuBarActions | null = null;
   private readonly _keyGuard = (event: KeyboardEvent) => {
     const action = browserConflictAction(event);
@@ -152,12 +153,25 @@ export class MenuBarService {
     try {
       await menu.setAsWindowMenu();
       this._menu = menu;
+      if (!this._visible) this._applyVisibility();
       // Captura en `window`: corre antes que los atajos de la página (que escuchan en `document`).
       window.addEventListener('keydown', this._keyGuard, true);
     } catch (error) {
       await menu.close();
       throw error;
     }
+  }
+
+  /** El estudio lleva los mismos menús en su cabecera: allí se oculta la barra de la ventana (sus teclas siguen). */
+  setVisible(visible: boolean): void {
+    if (visible === this._visible) return;
+    this._visible = visible;
+    this._applyVisibility();
+  }
+
+  private _applyVisibility(): void {
+    // Con una versión de la app que no conoce la orden, la barra simplemente se queda.
+    if (this._menu) void invoke('show_menu_bar', { visible: this._visible }).catch(() => undefined);
   }
 
   async tearDown(): Promise<void> {

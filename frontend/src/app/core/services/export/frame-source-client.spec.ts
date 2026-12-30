@@ -22,6 +22,29 @@ async function openClient() {
 }
 
 describe('FrameSourceClient', () => {
+  it('entrega en orden y limita la cola a dos solicitudes', async () => {
+    const { client, socket } = await openClient();
+    const first = client.frameAt(1);
+    const second = client.frameAt(1.02);
+    await expect(client.frameAt(1.04)).rejects.toThrow('dos cuadros');
+    expect(socket.sent).toEqual(['secreto', '1.0000', '1.0200']);
+    socket.reply(new Uint8Array([11]).buffer);
+    socket.reply(new Uint8Array([22]).buffer);
+    expect((await first)[0]).toBe(11);
+    expect((await second)[0]).toBe(22);
+    client.close();
+  });
+
+  it.each(['cancelar', 'error', 'desconectar'])('libera ambos pedidos al %s', async (modo) => {
+    const { client, socket } = await openClient();
+    const results = Promise.allSettled([client.frameAt(1), client.frameAt(1.02)]);
+    if (modo === 'cancelar') client.close();
+    if (modo === 'error') socket.reply('error: fin inesperado');
+    if (modo === 'desconectar') socket.onclose?.();
+    expect((await results).map(r => r.status)).toEqual(['rejected', 'rejected']);
+    await expect(client.frameAt(2)).rejects.toThrow();
+  });
+
   it('se presenta con el token, pide cada cuadro por su segundo y recibe los bytes', async () => {
     const { client, socket } = await openClient();
     expect(socket.url).toBe('ws://127.0.0.1:5555');

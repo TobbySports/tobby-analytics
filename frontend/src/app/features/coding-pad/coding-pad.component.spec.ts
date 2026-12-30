@@ -21,6 +21,7 @@ let persisted: Map<string, Map<string, any>>;
 beforeEach(async () => {
   localStorage.removeItem('tobby.coding-pad.templates.v1');
   persisted = new Map();
+  const local = new Map<string, unknown>();
   fixture = null;
   vi.mocked(invoke)
     .mockReset()
@@ -29,6 +30,10 @@ beforeEach(async () => {
         if (!persisted.has(type)) persisted.set(type, new Map());
         return persisted.get(type)!;
       };
+      // El registro de recuperación pasa por el almacenamiento local antes de escribir el proyecto.
+      if (command === 'local_storage_get') return structuredClone(local.get(args.id) ?? null);
+      if (command === 'local_storage_put') return void local.set(args.id, structuredClone(args.data));
+      if (command === 'local_storage_remove') return void local.delete(args.id);
       if (command === 'workspace_db_get_all') return [...store(args.dbType).values()];
       if (command === 'workspace_db_put')
         for (const doc of args.documents) store(args.dbType).set(doc._id, structuredClone(doc));
@@ -121,7 +126,7 @@ it('rechaza posiciones no finitas y mantiene los límites al redimensionar', () 
 });
 
 it('un botón registra en el reloj del vídeo y el contador refleja los eventos', async () => {
-  // Por defecto el pad arranca en Editar (como Metrica); estas pruebas son de grabar.
+  // El panel se abre en Registrar.
   pad.editing.set(false);
   const { root } = mount();
   (root.querySelector('button.element') as HTMLButtonElement).click();
@@ -265,12 +270,16 @@ it('redimensionar se guarda y un cambio de secuencia cancela el gesto anterior',
       preventDefault() {},
       stopPropagation() {},
     }) as PointerEvent;
+  const before = { ...pad.items()[0].bounds };
   component.down(event(0, 0), id, true);
   component.move(event(100, 40));
   component.up(event(100, 40));
   await fixture!.whenStable();
-  expect(pad.items()[0].bounds.width).toBeCloseTo(0.32);
-  expect(pad.items()[0].bounds.height).toBeCloseTo(0.24);
+  // 100 px de 1000 de ancho y 40 de 400 de alto; la posición no cambia.
+  const after = pad.items()[0].bounds;
+  expect(after.width - before.width).toBeCloseTo(0.1);
+  expect(after.height - before.height).toBeCloseTo(0.1);
+  expect([after.x, after.y]).toEqual([before.x, before.y]);
   component.down(event(0, 0), id);
   component.move(event(100, 40));
   const save = vi.spyOn(pad, 'saveBounds');
@@ -286,7 +295,7 @@ it('el inspector conserva la posibilidad de quitar textos del panel', async () =
   component.selected.set([coding.captions()[0]._id]);
   fixture!.detectChanges();
   const remove = [...root.querySelectorAll('button')].find(
-    (button) => button.textContent?.trim() === 'Quitar texto',
+    (button) => button.getAttribute('aria-label') === 'Eliminar',
   );
   expect(remove).toBeDefined();
   remove!.click();
@@ -422,13 +431,10 @@ it('crea un vínculo desde la selección del panel y rechaza pares incompatibles
     tag = coding.tags()[0]._id;
   component.setEditing(true);
   component.selected.set([code, tag]);
-  component.includeLink = false;
   fixture!.detectChanges();
-  const button = [...root.querySelectorAll('button')].find(
-    (button) => button.textContent?.trim() === 'Vincular código y etiqueta',
-  )!;
+  const button = root.querySelector<HTMLButtonElement>('button[aria-label="Vincular"]')!;
   expect(button.disabled).toBe(false);
-  button.click();
+  component.linkSelection('deactivation');
   await fixture!.whenStable();
   fixture!.detectChanges();
   expect(pad.links()[0].exclude).toBe(true);
@@ -543,6 +549,27 @@ it('guarda una plantilla del usuario y la reconstruye con vínculos e IDs nuevos
   expect(coding.links()[0].options?.['type']?.selected).toBe('deactivation');
 });
 
+it('con el panel en uso, T e I añaden sólo al editar y Alt+C recorre los vínculos también al grabar', () => {
+  const { component, root } = mount();
+  const addTag = vi.spyOn(component, 'addTag').mockImplementation(() => {});
+  const addImage = vi.spyOn(component, 'addImage').mockImplementation(async () => {});
+  const press = (key: string, altKey = false) =>
+    root.querySelector('.coding-pad')!.dispatchEvent(new KeyboardEvent('keydown', { key, altKey, bubbles: true, cancelable: true }));
+  pad.editing.set(true);
+  press('t');
+  press('i');
+  const seen = [component.linksVisibility()];
+  for (let i = 0; i < 3; i++) { press('c', true); seen.push(component.linksVisibility()); }
+  expect(seen).toEqual(['back', 'hidden', 'front', 'back']);
+  pad.editing.set(false);
+  press('t');
+  press('i');
+  press('c', true);
+  expect(component.linksVisibility()).toBe('hidden');
+  expect(addTag).toHaveBeenCalledTimes(1);
+  expect(addImage).toHaveBeenCalledTimes(1);
+});
+
 it('convierte un elemento y elimina referencias incompatibles en un solo cambio', async () => {
   const tag = coding.tags()[0]._id;
   coding.linkTag(coding.codes()[0]._id, tag, true);
@@ -552,4 +579,35 @@ it('convierte un elemento y elimina referencias incompatibles en un solo cambio'
   expect(coding.links()).toHaveLength(0);
   await TestBed.inject(UndoRedoService).undo();
   expect(coding.tags().some((item) => item._id === tag)).toBe(true);
+});
+
+it('un botón nuevo va al primer hueco y no pisa a los que ya están colocados', () => {
+  mount();
+  const [first] = pad.items();
+  pad.saveBounds(new Map([[first.item._id, { ...first.bounds }]]));
+  coding.addCode('Nuevo');
+  const boxes = pad.items().map((view) => view.bounds);
+  for (const [at, a] of boxes.entries())
+    for (const b of boxes.slice(at + 1))
+      expect(a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height).toBe(false);
+});
+
+it('registrando, un clic en una etiqueta la prepara y el siguiente la suelta', () => {
+  const { component } = mount();
+  const tag = coding.tags()[0]._id;
+  expect(component.editing()).toBe(false);
+  component.activate(new MouseEvent('click'), tag);
+  expect(coding.pendingTagIds().has(tag)).toBe(true);
+  component.activate(new MouseEvent('click'), tag);
+  expect(coding.pendingTagIds().has(tag)).toBe(false);
+});
+
+it('descartar un intervalo abierto no deja ningún evento', () => {
+  mount();
+  const before = coding.events().length;
+  pad.activate(coding.codes()[0]._id, 1200, true);
+  expect(coding.recordingEvent()).not.toBeNull();
+  coding.cancelRecording();
+  expect(coding.recordingEvent()).toBeNull();
+  expect(coding.events()).toHaveLength(before);
 });

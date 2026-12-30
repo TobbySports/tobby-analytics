@@ -1,0 +1,68 @@
+:host { display:flex; flex-direction:column; flex:1 1 auto; min-height:0; --number-field-width:3.2em }
+button { cursor:pointer; border:0; margin:0; padding:0; background:none; color:inherit; font:inherit; border-radius:var(--radius,6px) }
+button:disabled { cursor:default; opacity:.45 }
+.scroll { flex:1 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+section { display:flex; flex-direction:column; gap:5px; margin-inline:12px; padding:5px 0 8px; border-bottom:1px solid var(--edge) }
+section > header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:26px }
+.head { display:flex; align-items:center; gap:6px; font-size:var(--body); font-weight:600; min-height:26px; min-width:0; flex:1; text-align:left }
+.head tb-icon { --icon:16px; transition:transform var(--motion) }
+.head[aria-expanded=false] tb-icon:first-child { transform:rotate(-90deg) }
+section:has(> header:only-child) { padding-block:6px }
+.row { display:grid; grid-template-columns:minmax(66px,32%) minmax(0,1fr); align-items:center; gap:8px; min-height:27px }
+.row:has(> input) { grid-template-columns:minmax(0,1fr) auto }
+.head .mark { --icon:17px }
+.label { display:flex; align-items:center; gap:6px }
+.label tb-icon { flex:none; --icon:15px }
+.shapes { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; padding:2px 0 4px 6px }
+.shapes button { height:44px; border:1px solid var(--edge); border-radius:8px; background:var(--base); padding:3px }
+.shapes button:hover { border-color:var(--muted) }
+.shapes button[aria-pressed=true] { border-color:var(--mint); box-shadow:inset 0 0 0 1px var(--mint) }
+.label, .extra ::ng-deep .label { color:var(--ink); overflow-wrap:anywhere }
+.value { min-width:0; display:flex; gap:5px; justify-content:flex-end }
+.player { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:7px; align-items:center }
+.player.off { opacity:.55 }
+.linked { width:34px; height:27px; border:1px solid var(--mint); background:var(--selected); color:var(--mint); display:grid; place-items:center }
+.linked:hover { background:var(--hover); color:var(--danger) }
+.feet { display:flex; align-items:center; justify-content:center; gap:7px; min-height:28px; margin-left:6px; border:1px solid var(--mint); color:var(--mint); --icon:16px }
+.feet:hover { background:var(--selected) }
+.link { color:var(--mint); font-size:var(--caption); align-self:flex-start; padding:1px 0 }
+.link:hover { text-decoration:underline }
+.hint { margin:0; color:var(--muted); font-size:var(--caption) }
+input[type=checkbox] { justify-self:end }
+.pair button { flex:1; min-height:27px; border:1px solid var(--edge); background:var(--base) }
+.pair button:enabled:hover { background:var(--hover) }
+section .link { flex:none; align-self:auto; padding:3px 7px }
+.hint .link { padding:0 }
+.save { width:calc(100% - 24px); margin:11px 12px; min-height:33px; display:flex; align-items:center; justify-content:center; gap:9px; border:1px solid var(--mint); font-weight:600 }
+.save:hover { background:var(--selected) }
+.save tb-icon { --icon:16px }
+section > .row, .player { padding-left:6px }
+.player > app-select-field { min-width:0 }
+.player > .add { grid-column:2/-1 }
+.hint { padding-inline:6px }
+button:focus-visible { outline:2px solid var(--mint); outline-offset:-2px }
+@container inspector (max-width: 300px) {
+  section { margin-inline:9px }
+  section > .row, .player { padding-left:1px }
+  .row { gap:5px }
+  .player { gap:5px }
+  .player .label span { display:none }
+  .value:has(.tiny) { --number-field-width:2.35em }
+  .head { gap:4px }
+  .label { gap:4px }
+  .label tb-icon { --icon:13px }
+  .shapes { gap:6px; padding-left:1px }
+}
+@container inspector (max-height: 440px) {
+  section { padding:3px 0 5px; gap:3px }
+  section > header, .head { min-height:22px }
+  .row, .linked { min-height:24px }
+  .shapes button { height:34px }
+  .linked { height:24px }
+  .save { margin-block:7px }
+}
+@media (pointer:coarse) {
+  .head, .linked, .pair button, .save, .feet, .row:has(> input) { min-height:40px }
+  .link { min-height:40px; padding-inline:10px }
+  .linked { width:40px }
+}

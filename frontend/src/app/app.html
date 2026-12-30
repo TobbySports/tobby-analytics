@@ -1,13 +1,36 @@
-<main>
-  <header><h1>Tobby Analytics</h1><nav>
-    <button [disabled]="busy()" (click)="run(() => open(true))">Crear proyecto</button>
-    <button [disabled]="busy()" (click)="run(() => open(false))">Abrir proyecto</button>
-    <button (click)="news.show()">Novedades</button>
-    <button title="Abrir el Explorador (Ctrl+Alt+E)" (click)="openExplorer()">Explorador</button>
-    <button [disabled]="busy()" (click)="run(() => backupPreferences())">Respaldar preferencias</button>
-    <button [disabled]="busy()" (click)="run(() => restorePreferences())">Restaurar preferencias</button>
-  </nav></header>
-  @if (projectTabs().length) {
+<main [class.studio-shell]="layout.studio.enabled()" [class.workspace-open]="working()">
+  <header [class.integrated]="integrated()" (mousedown)="dragHeader($event)">
+    <h1 aria-label="Tobby Analytics">
+      <svg class="brand" viewBox="0 0 74 98" aria-hidden="true"><path id="tobby-mark" fill-rule="evenodd" d="M6 2C3 0 1 3 1 7l2 42 11 21 11 18c4 7 9 8 11 5l1-3 1 3c2 3 7 2 11-5l11-18 11-21L73 7c0-4-2-7-5-5L50 22H24zM16 47l5-1 10 7-2 5-9-3zm42 0l-5-1-10 7 2 5 9-3zM29 74h16l-2 9-4 3-1 8h-2l-1-8-4-3z"/></svg>
+      <span>Tobby</span> <span class="light">Analytics</span>
+    </h1>
+    <nav aria-label="Menús"><tb-header-menus [tabs]="projectTabs().length" [actions]="menuActions" [hasTimeline]="!!coding.timeline()" /></nav>
+    @if (coding.timeline() && layout.studio.enabled()) {
+      <button tbButton="quiet" class="workspace-title" aria-haspopup="menu" [title]="'Proyecto «' + (workspace()?.name ?? '') + '». Los cambios se guardan solos en este equipo.'" (click)="openProjectMenu($event)">
+        <tb-icon name="saved" /><strong>{{ workspace()?.name }}</strong><tb-icon name="down" /></button>
+    }
+    <nav aria-label="Acciones de la secuencia">
+      <tb-header-notices />
+      @if (coding.timeline()) {
+        @if (!layout.studio.enabled() || !layout.studio.drawingBar()) {
+        <button tbButton="icon" [disabled]="busy() || !history.hasUndo()" title="Deshacer" aria-label="Deshacer" (click)="run(() => history.undo())"><tb-icon name="undo" /></button>
+        <button tbButton="icon" [disabled]="busy() || !history.hasRedo()" title="Rehacer" aria-label="Rehacer" (click)="run(() => history.redo())"><tb-icon name="redo" /></button>
+        }
+        @if (layout.studio.enabled()) {
+          <button tbButton="quiet" class="present" title="Presentar" (click)="showcase.requestStart()"><tb-icon name="present" />Presentar</button>
+          <button tbButton="primary" class="export" title="Exportar" (click)="layout.reveal('export')"><tb-icon name="up" />Exportar</button>
+        }
+      }
+      @if (integrated()) {
+        <div class="window-actions">
+          <button type="button" title="Minimizar" aria-label="Minimizar" (click)="windowAction('minimize')">─</button>
+          <button type="button" title="Maximizar o restaurar" aria-label="Maximizar o restaurar" (click)="windowAction('toggleMaximize')">□</button>
+          <button type="button" title="Cerrar" aria-label="Cerrar" (click)="windowAction('close')">×</button>
+        </div>
+      }
+    </nav>
+  </header>
+  @if (projectTabs().length > 1 || (projectTabs().length && (!coding.timeline() || !layout.studio.enabled()))) {
     <nav class="project-tabs" role="tablist" aria-label="Proyectos abiertos">
       @for (tab of projectTabs(); track tab.key) {
         <span class="project-tab" [class.active]="activeTabKey() === tab.key">
@@ -41,7 +64,7 @@
         (openRecent)="run(() => open(false, $event))"
         (forgetRecent)="run(() => forgetRecent($event))" />
     } @else {
-      <section class="startup-loading" role="status">Preparando tus proyectos…</section>
+      <section class="startup-loading"><tb-message kind="busy" text="Preparando tus proyectos…"/></section>
     }
   }
   @if (workspace(); as db) {
@@ -52,7 +75,12 @@
           <app-organizer-panel [workspace]="db" [activeTimelineId]="coding.timeline()?._id ?? null"
               (openTimeline)="run(() => select($event))" (closeTimeline)="run(() => select(''))"
               (newWorkspace)="run(() => open(true, null, $event))" (openWorkspace)="run(() => open(false, null, $event))" (closeWorkspace)="run(() => closeActiveProject())" (closeTab)="run(() => closeActiveTab())" [tabCount]="projectTabs().length" (importVideo)="run(() => importVideoInto($event))" />
-        } @placeholder { <p role="status">Cargando el organizador…</p> }
+        } @placeholder { <tb-message kind="busy" text="Cargando el organizador…"/> }
+        <div class="start">
+        @if (layout.studio.enabled()) {
+          <h2>Elige un clip para empezar</h2>
+          <p>Ábrelo con doble clic en la lista. Con «+» añades un vídeo, una carpeta o un tablero táctico.</p>
+        }
         <details class="empty-live">
           <summary>Grabar en vivo</summary>
           <p>Usa una cámara, una URL/RTMP o graba sólo la codificación. Tobby creará y abrirá la secuencia automáticamente.</p>
@@ -60,89 +88,33 @@
             <app-capture-panel [workspaceId]="db.id" [parentId]="focusedFolderId()" />
           } @placeholder { <p>Abre esta sección para preparar la captura.</p> }
         </details>
+        </div>
       </section>
     }
     @if (coding.timeline()) {
-      <nav><button [disabled]="busy() || !history.hasUndo()" (click)="run(() => history.undo())">Deshacer</button>
-        <button [disabled]="busy() || !history.hasRedo()" (click)="run(() => history.redo())">Rehacer</button></nav>
       <app-flexible-layout>
         <ng-template appLayoutPanel="organizer" panelTitle="Organizador">
           @defer (on immediate) {
             <app-organizer-panel [workspace]="db" [activeTimelineId]="coding.timeline()?._id ?? null"
               (openTimeline)="run(() => select($event))" (closeTimeline)="run(() => select(''))"
               (newWorkspace)="run(() => open(true, null, $event))" (openWorkspace)="run(() => open(false, null, $event))" (closeWorkspace)="run(() => closeActiveProject())" (closeTab)="run(() => closeActiveTab())" [tabCount]="projectTabs().length" (importVideo)="run(() => importVideoInto($event))" />
-          } @placeholder { <p role="status">Cargando el organizador…</p> }
+          } @placeholder { <tb-message kind="busy" text="Cargando el organizador…"/> }
         </ng-template>
         <ng-template appLayoutPanel="player" panelTitle="Reproductor">
           @defer (on immediate) {
             <app-playback-panel [playbackId]="playback.id" />
           } @placeholder {
-            <p role="status">Preparando el lienzo…</p>
+            <tb-message kind="busy" text="Preparando el lienzo…"/>
           }
         </ng-template>
         <ng-template appLayoutPanel="coding" panelTitle="Panel de codificación">
-      <fieldset class="plain" [disabled]="busy()">
-        <label>Nombre <input [(ngModel)]="name"></label>
-        <button [disabled]="!name.trim()" (click)="run(() => add(false))">Añadir código</button>
-        <button [disabled]="!name.trim()" (click)="run(() => add(true))">Añadir etiqueta</button>
-        <button [disabled]="!name.trim()" (click)="run(() => coding.addCaption(name))">Añadir texto al panel</button>
-        <app-coding-pad [playback]="playback" [disabled]="busy()" />
-        @if (coding.codes().length && coding.tags().length) {
-          <details><summary>Etiquetas automáticas</summary>
-            <label>Código <select [(ngModel)]="linkCode"><option value="">Elegir</option>@for (code of coding.codes(); track code._id) { <option [value]="code._id">{{ code.name }}</option> }</select></label>
-            <label>Acción <select [(ngModel)]="includeTag"><option [ngValue]="true">Incluir</option><option [ngValue]="false">Excluir</option></select></label>
-            <label>Etiqueta <select [(ngModel)]="linkTag"><option value="">Elegir</option>@for (tag of coding.tags(); track tag._id) { <option [value]="tag._id">{{ tag.name }}</option> }</select></label>
-            <button [disabled]="!linkCode || !linkTag" (click)="run(() => coding.linkTag(linkCode, linkTag, includeTag))">Guardar vínculo</button>
-            @for (link of coding.links(); track link._id) {
-              <p>{{ link.name }} ({{ link.options?.['type']?.selected === 'deactivation' ? 'excluir' : 'incluir' }}) <button (click)="run(() => coding.removePadItem(link._id))">Quitar vínculo</button></p>
-            }
-          </details>
-        }
-      </fieldset>
+          <app-coding-pad [playback]="playback" [disabled]="busy()" (importEvents)="run(() => importEvents())" />
         </ng-template>
         <ng-template appLayoutPanel="events" panelTitle="Eventos">
-      <fieldset class="plain" [disabled]="busy()">
-        <button (click)="run(() => importEvents())">Importar XML / CSV</button>
-        <details>
-          <summary>Unir secuencias…</summary>
-          <div class="merge-form">
-            <label><input type="checkbox" [(ngModel)]="mergeOrdered"> Ordenado (sigue el orden de los códigos)</label>
-            <label><input type="checkbox" [(ngModel)]="mergeStrict"> Estricto (sin eventos de otros códigos en medio)</label>
-            <label>Brecha máxima (s)
-              <input type="number" min="0" step="1" [(ngModel)]="mergeMaxGapSeconds" placeholder="Sin límite">
-            </label>
-            <label><input type="checkbox" [(ngModel)]="mergeInterrupt"> Interrumpir si aparece otro código</label>
-            <button [disabled]="coding.codes().length < 2" (click)="run(() => merge())">Unir</button>
-          </div>
-        </details>
-        <button [disabled]="!coding.events().length" (click)="run(() => clips())">Crear recortes del filtro</button>
-        <label>Filtrar por código <select [(ngModel)]="selectedCode"><option value="">Todos</option>
-          @for (code of coding.codes(); track code._id) { <option [value]="code._id">{{ code.name }}</option> }
-        </select></label>
-        @defer (on immediate) {
-          <app-coding-events-table [codeId]="selectedCode" (seek)="seekToEvent($event)" />
-        }
-        @if (selectedEvent(); as ev) {
-          <div class="event-settings">
-            <h4>Ajustes del evento</h4>
-            <label>Color
-              <input type="color" [value]="$any(ev).options.color?.color ?? '#2e4580'" (change)="run(() => coding.setEventColor($any(ev)._id, $any($event.target).value))">
-            </label>
-            @if (coding.tags().length) {
-              <fieldset class="event-tags">
-                <legend>Etiquetas</legend>
-                @for (tag of coding.tags(); track tag._id) {
-                  <label class="tag-check">
-                    <input type="checkbox" [checked]="$any(ev).tagIds.includes(tag._id)"
-                      (change)="run(() => toggleEventTag($any(ev)._id, $any(ev).tagIds, tag._id, $any($event.target).checked))">
-                    {{ tag.name }}
-                  </label>
-                }
-              </fieldset>
-            }
-          </div>
-        }
-      </fieldset>
+          @defer (on immediate) {
+            <app-coding-events-table [disabled]="busy()" (seek)="seekToEvent($event)" (importEvents)="run(() => importEvents())"
+              (merge)="run(() => merge($event))" (clips)="run(() => clips($event))" />
+          }
         </ng-template>
         <ng-template appLayoutPanel="timeline" panelTitle="Línea de tiempo">
           @defer (on immediate) { <app-timeline-panel [playback]="playback" /> }
@@ -159,7 +131,7 @@
         </ng-template>
         <ng-template appLayoutPanel="presets" panelTitle="Visualizaciones">
           @defer (on immediate) {
-            <app-visualization-panel />
+            <app-visualization-panel (inserted)="layout.studio.inspectInserted()" />
           }
         </ng-template>
         <ng-template appLayoutPanel="canvas-options" panelTitle="Opciones del lienzo">
@@ -181,7 +153,7 @@
       </app-flexible-layout>
     }
   }
-  <p role="status">{{ status() }}</p>
+  @if (!working()) { <p role="status">{{ status() }}</p> }
   @if (repairCandidate()) {
     <p>La base del proyecto no se pudo leer. Reparar crea una copia de seguridad y descarta los documentos dañados.</p>
     <button [disabled]="busy()" (click)="run(() => repairFailedWorkspace())">Reparar y abrir proyecto</button>
@@ -199,10 +171,10 @@
   @defer (on immediate) { <app-explorer /> }
 }
 <app-export-container-dialog />
-<!-- Capas de toda la app: notificaciones, menú del clic derecho, ventanas bloqueantes y barra de estado. -->
+<!-- Capas de toda la app: notificaciones, menú del clic derecho, ventanas bloqueantes y avisos pasajeros. -->
 @defer (on idle) {
   <app-notifications-center />
   <app-context-menu />
   <app-blocking-popup />
-  <app-status-bar />
+  <app-status-note />
 }

@@ -16,13 +16,13 @@ describe('estados visuales de dibujos en la línea de tiempo', () => {
     expect(visual.transitionOut).toBe(4000);
   });
 
-  it('ignora transiciones apagadas y expone sólo estados no dependientes de tracking', () => {
+  it('ignora transiciones apagadas y cuenta en la ayuda los estados que no dependen del tracking', () => {
     const visual = drawingTimelineVisual(drawing({
       isLocked: { checked: true }, isChromaKey: { checked: true }, is3d: { checked: true }, isTracking: { checked: true },
       hasTransitionIn: { checked: false }, transitionsIn: { values: [{ duration: 500 }] },
     }), true);
     expect(visual.transitionIn).toBe(0);
-    expect(visual.states.map((value) => value.id)).toEqual(['locked', 'group', 'chroma', '3d']);
+    expect(visual.hint).toContain('bloqueado, grupo, detrás de los jugadores (croma), fijado a la cancha');
     expect(visual.hint).toContain('Anillo · 0:01,00–0:05,00 · duración 0:04,00');
     expect(visual.hint).not.toContain('Tracking');
   });

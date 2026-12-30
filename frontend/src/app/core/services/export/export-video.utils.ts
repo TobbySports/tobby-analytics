@@ -114,6 +114,22 @@ export function outputFps(settings: Pick<ExportVideoSettings, 'videoFrameRateTyp
   return Math.round((mostRepeated(rates, (fps) => fps.toFixed(2)) ?? 25) * 1000) / 1000;
 }
 
+/** Cuadros por segundo de la vista previa rápida. */
+export const PreviewFps = 25;
+
+const previewTag = (now: Date) => `vista previa ${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')}.${String(now.getSeconds()).padStart(2, '0')}`;
+
+/** Los mismos ajustes a 25 cuadros por segundo, con «vista previa» y la hora en el nombre para no chocar con el video final. */
+export function previewSettings(settings: ExportVideoSettings, now: Date): ExportVideoSettings {
+  const parts = [...settings.fileNameParts.parts, { type: ExportFileNamePartType.FreeText, text: previewTag(now) }];
+  return { ...settings, videoFrameRateType: { ...settings.videoFrameRateType, selected: String(PreviewFps) }, fileNameParts: { ...settings.fileNameParts, parts: parts as typeof settings.fileNameParts.parts } };
+}
+
+/** Nombre de la vista previa cuando todo va en un solo archivo. */
+export function previewName(name: string, now: Date): string {
+  return `${name} ${previewTag(now)}`.trim();
+}
+
 const Separators: Record<ExportFileNameSeparatorType, string> = {
   [ExportFileNameSeparatorType.None]: '',
   [ExportFileNameSeparatorType.Hyphen]: '-',
