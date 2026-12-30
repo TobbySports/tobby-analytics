@@ -29,7 +29,11 @@ Fuentes: `auditoria-estatica-b1-2026-12-28.md` (A), `cierre-bloques-estabilidad-
 | Lectura de videos con el equipo muy cargado | Corregida: 3 de cada 700 veces un video bueno se daba por incompleto | Sí | No | Importar con el equipo cargado |
 | Cambiar de proyecto con un análisis en marcha | Corregido: con dos copias del mismo proyecto, el resultado aparecía en la que no era | Sí: detección, calibración y exportación | Detección empezada en una copia, con la otra abierta a mitad: se guarda y se ve solo en la suya (M) | Calibrar y exportar así, en Tobby |
 | Convertir o recortar un video y cerrar el proyecto antes | Corregido: decía que estaba listo y el proyecto seguía con el viejo. Ahora avisa | Sí | No | Verlo en Tobby |
-| Límites de los dibujos | Sí. Al cortar uno, las dos mitades se veían a la vez en ese cuadro; a 30 y 60 cuadros por segundo podía entrar un cuadro tarde | Sí, a 25, 29,97, 30, 50, 59,94 y 60 | *Recording 9*: aparece y desaparece en el mismo cuadro en el reproductor, la exportación normal y la rápida, y el corte no se nota (M) | Un video real de 30 o 60 |
+| Tiempos: el cuadro que se ve en pausa | Corregido: a 30, 60 y FPS variable el reproductor enseñaba el cuadro anterior en muchos casos (entre el 15 y el 96 %). A 25 y 50, nunca | Sí, siete velocidades | Medido en el mismo motor de navegador, cuadro a cuadro contra el filtro de la exportación: cero diferencias. En Tobby, con el número de cuadro escrito en el video (30, 29,97, 60, variable y 50): pantalla y las dos exportaciones, iguales. Con un partido real de 29,97: el video presenta el cuadro pedido (M) | Un partido real de 60 |
+| Coordenadas: zoom, ventana, pantalla completa y escala de Windows | Sin fallos | Parcial | Simulador, cinco proporciones de video y nueve pantallas: el dibujo y el clic se desvían como mucho un píxel o poco más, de redondeo (M) | Dos monitores con escalas distintas |
+| Unidades | Sin fallos | Parcial | Repasadas a mano las conversiones de segundos, milisegundos, metros, yardas, km/h y mph | Nada conocido |
+| Dibujos cuando se borra su grupo, secuencia, calibración o jugadores | Sin fallos: se borran con él o se ocultan. Los avisos nombran ahora los que dejarán de verse | Sí, los avisos | Simulador, y 146 dibujos de un proyecto real sin ninguna referencia rota (M) | Un video que desaparece del disco |
+| Límites de los dibujos | Sí. Al cortar uno, las dos mitades se veían a la vez en ese cuadro; a 30 y 60 cuadros por segundo podía entrar un cuadro tarde | Sí, a 25, 29,97, 30, 50, 59,94 y 60 | *Recording 9*: aparece y desaparece en el mismo cuadro en el reproductor, la exportación normal y la rápida, y el corte no se nota (M) | Un partido real de 30 o 60 |
 | Jugadores: pies en los cruces | Sí | Sí | Medido en 5 clips (M) | Confirmarlo en Tobby volviendo a detectar |
 | Jugadores: número que pasa a un rival | Sí | Sí | Medido en 5 clips: 3 de 5 corregidos (M) | Nacional por televisión, portero, árbitro y compañeros |
 | Volver a detectar conserva los números | Sí. Antes los números cambiaban y los dibujos pasaban a seguir a otro | Sí | *Recording 6*: de 24 jugadores, 23 siguen siendo el mismo (antes, 9). *VideoCut 10*: 24 de 24 (antes, 12). *Recording 9*: 25 de 25. El botón, en Tobby con el detector real y una copia de *Recording 6*: 23 de 24, y los dos anillos siguen a los mismos (M) | Borrar los jugadores y detectar de cero sí numera de nuevo |
@@ -45,7 +49,7 @@ Fuentes: `auditoria-estatica-b1-2026-12-28.md` (A), `cierre-bloques-estabilidad-
 
 ## Pruebas automáticas del 29 de diciembre
 
-- **Interfaz, todas:** 1.292 de 1.292 correctas, en 130 archivos, con todos los cambios del día. Las 15 que fallaban el 28 de diciembre estaban desactualizadas; ninguna escondía un fallo.
+- **Interfaz, todas:** 1.301 de 1.301 correctas, en 130 archivos, con todos los cambios del día. Las 15 que fallaban el 28 de diciembre estaban desactualizadas; ninguna escondía un fallo.
 - **Rust, todas:** 284 correctas: 20 de la base del proyecto, 135 del motor y 129 de la aplicación. Se omiten 9, que necesitan un video, un modelo o una cámara.
 
 ## Antes de entregar un instalador

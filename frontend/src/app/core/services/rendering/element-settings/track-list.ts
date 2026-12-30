@@ -9,6 +9,25 @@ const FollowsFeet: ReadonlySet<string> = new Set([
   VideoComponentType.Sprite, VideoComponentType.Group,
 ]);
 
+/** «Zona 14», «Tercios» y 2 más. Las piezas de un grupo que también está no se nombran. */
+export function namesOf(items: readonly AnnotationDocument[]): string {
+  const own = new Set(items.map((item) => item._id));
+  const shown = items.filter((item) => !item.parentId || !own.has(item.parentId));
+  const names = shown.slice(0, 3).map((item) => `«${item.name}»`);
+  if (shown.length > names.length) return `${names.join(', ')} y ${shown.length - names.length} más`;
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names.at(-1)}` : names.join('');
+}
+
+/** Qué dibujos dejan de verse al borrar la calibración (los de la cancha) o los jugadores (los que los siguen); `null`: ninguno. */
+export function describeHidden(items: readonly AnnotationDocument[], without: 'field' | 'players'): string | null {
+  const affected = items.filter((item) => (without === 'field' ? item.options?.['is3d']?.checked === true : trackIdsOf(item).length > 0));
+  if (!affected.length) return null;
+  const names = namesOf(affected);
+  return without === 'field'
+    ? `Hasta entonces no se verán: ${names}.`
+    : `No se verán: ${names}. Al detectar otra vez los números serán otros: habrá que elegir de nuevo a sus jugadores.`;
+}
+
 /** Jugadores a los que sigue un dibujo («Tracking de Jugadores»). */
 export function trackIdsOf(item: AnnotationDocument | null | undefined): string[] {
   return [...(((item?.options as Record<string, any> | undefined)?.['trackIds']?.values as string[] | undefined) ?? [])];
