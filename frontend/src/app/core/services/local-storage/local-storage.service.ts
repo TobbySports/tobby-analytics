@@ -25,6 +25,8 @@ import {
 } from './settings-local-storages';
 import { WorkspacesLocalStorage } from './workspaces-local-storage';
 
+export type DamagedSettings = { kind: 'rebuilt'; kept: number; damagedCopy: string } | { kind: 'temporary'; reason: string };
+
 /** Donde persisten los stores (en tests se reemplaza por uno en memoria). */
 export const LOCAL_STORAGE_BACKEND = new InjectionToken<LocalStorageBackend>('LOCAL_STORAGE_BACKEND', {
   providedIn: 'root',
@@ -148,6 +150,11 @@ export class LocalStorageService {
   /** Espera a que se escriban todos los cambios pendientes. */
   async flush(): Promise<void> {
     await Promise.all([...this._localStorages.values()].map((v) => v.flush()));
+  }
+
+  /** Lo que pasó si los ajustes estaban dañados al arrancar. Se dice una sola vez. */
+  startupNotice(): Promise<DamagedSettings | null> {
+    return invoke('local_storage_notice');
   }
 
   /** Copia de seguridad de todo el local-storage (opcionalmente a un archivo JSON). */

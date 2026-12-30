@@ -20,6 +20,7 @@ import { createTextAnnotationOptions } from '../factories/rendering/text-options
 import { createDraggerOptions, createMagnifierOptions, createOffsideOptions, createTeamSizeOptions } from '../factories/rendering/tracking-options.factory';
 import { createFieldRadarOptions, withTrackRoleColors } from '../factories/rendering/field-options.factory';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { writeInOrder } from '../utils/ordered-writes';
 import { FileDialogService } from './file-dialog.service';
 import { buildPresetFile, packPresetAssets, PresetFileExtension, readPresetFile, unpackPresetAssets } from './visualization-preset-file';
 import { placeFieldZone } from './visualization-field-zones';
@@ -469,7 +470,7 @@ export class VisualizationService {
     // Rust limita la lectura a 64 MB; no crear un archivo que Tobby no podría volver a importar.
     if (new TextEncoder().encode(content).byteLength > 64 * 1024 * 1024)
       throw new Error('El preset supera 64 MB. Reduce el tamaño o la cantidad de imágenes.');
-    await invoke('write_text_file', { path, content });
+    await writeInOrder('write_text_file', { path, content });
     return file.presets.length;
   }
 

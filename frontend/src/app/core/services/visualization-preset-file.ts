@@ -117,7 +117,7 @@ export function readPresetFile<P extends PresetLike>(text: string, newId: () => 
   }
   if (!data || typeof data !== 'object' || !Array.isArray(data.presets)) throw new Error('El archivo no contiene presets.');
   if (data.app !== PresetFileApp) {
-    throw new Error('Este archivo de presets no es de Tobby (los de Metrica usan otra forma y todavía no se pueden importar).');
+    throw new Error('Este archivo de presets no es de Tobby.');
   }
   if (Number(data.version) > PresetFileVersion) throw new Error('El archivo de presets es de una versión más nueva de Tobby.');
   const groupIds = new Map<string, string>();

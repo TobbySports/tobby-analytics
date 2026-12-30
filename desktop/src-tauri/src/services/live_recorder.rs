@@ -13,9 +13,9 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, ChildStdin, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -1239,6 +1239,59 @@ fn duration_ms(path: &Path) -> u64 {
     }
 }
 
+/// Lo que se espera al codificador sin que escriba nada antes de darlo por colgado.
+const CLOSE_STALL: Duration = Duration::from_secs(15);
+
+/// Espera a que FFmpeg cierre el archivo mientras lo siga escribiendo. Colgado (un controlador de
+/// video que no responde, un disco que se fue) dejaba la app sin poder cerrarse: se termina, y lo
+/// grabado hasta ahi se puede leer.
+fn wait_while_writing(
+    encoder: &mut Child,
+    output: &Path,
+    stall: Duration,
+) -> std::io::Result<ExitStatus> {
+    let size = || std::fs::metadata(output).map_or(0, |file| file.len());
+    let (mut written, mut since) = (size(), Instant::now());
+    loop {
+        if let Some(status) = encoder.try_wait()? {
+            return Ok(status);
+        }
+        let now = size();
+        if now != written {
+            (written, since) = (now, Instant::now());
+        } else if since.elapsed() >= stall {
+            log::error!("el codificador no termina de cerrar {}", output.display());
+            encoder.kill()?;
+            return encoder.wait();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Suelta una entrada del codificador. Colgado, deja atascado al hilo que le escribe y la entrada
+/// queda ocupada para siempre: al terminarlo, ese hilo falla y la suelta.
+fn drop_sink<T>(sink: &Mutex<Option<T>>, encoder: &mut Child) {
+    let since = Instant::now();
+    let mut killed = false;
+    loop {
+        match sink.try_lock() {
+            Ok(mut open) => {
+                *open = None;
+                return;
+            }
+            Err(TryLockError::Poisoned(_)) => return,
+            Err(TryLockError::WouldBlock) => {
+                if !killed && since.elapsed() >= CLOSE_STALL {
+                    log::error!("el codificador no lee: se termina para cerrar la captura");
+                    let _ = encoder.kill();
+                    killed = true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
 fn finish_recording(source: &mut Source) -> Result<LiveStopResult, String> {
     let Some(mut recording) = source.recording.take() else {
         return Err("no hay una captura activa".into());
@@ -1251,13 +1304,9 @@ fn finish_recording(source: &mut Source) -> Result<LiveStopResult, String> {
         let _ = control.shutdown(std::net::Shutdown::Both);
     }
     // Soltar las entradas del codificador: recibe fin de archivo y cierra el MP4.
-    if let Ok(mut sink) = source.shared.video_sink.lock() {
-        *sink = None;
-    }
-    if let Ok(mut sink) = source.shared.audio_sink.lock() {
-        *sink = None;
-    }
-    let encoded = recording.encoder.wait();
+    drop_sink(&source.shared.video_sink, &mut recording.encoder);
+    drop_sink(&source.shared.audio_sink, &mut recording.encoder);
+    let encoded = wait_while_writing(&mut recording.encoder, &recording.output, CLOSE_STALL);
     // La lista HLS solo existe mientras dura la captura (como la referencia, que deja de
     // transmitir al terminar): el archivo que queda es el MP4.
     if let Some(dir) = recording.hls_dir.take() {
@@ -1351,7 +1400,7 @@ pub struct UrlProbe {
     pub audio_stream: Option<u32>,
 }
 
-/// `30000/1001` → 29.97 (redondeado a 2 decimales, como Metrica).
+/// `30000/1001` → 29.97 (redondeado a 2 decimales).
 pub fn parse_rate(text: &str) -> f64 {
     let value = match text.split_once('/') {
         Some((n, d)) => {
@@ -1622,6 +1671,34 @@ mod tests {
         assert!(joined.contains("-map 0:v:0 -pix_fmt yuv420p -f rawvideo pipe:1"));
         assert!(joined.contains("-vf fps=10,scale=480:-2 -q:v 7 -f mjpeg tcp://127.0.0.1:7001"));
         assert!(!joined.contains("s16le"));
+    }
+
+    #[test]
+    fn un_codificador_colgado_no_deja_la_captura_sin_cerrar() {
+        // FFmpeg esperando una entrada que nunca se cierra: no escribe ni termina.
+        let hang = || {
+            crate::services::ffmpeg::command("ffmpeg")
+                .args(["-v", "error", "-f", "rawvideo", "-s", "2x2", "-i", "-", "-f", "null", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut encoder = hang();
+        let started = Instant::now();
+        let status = wait_while_writing(
+            &mut encoder,
+            Path::new("no-existe.mp4"),
+            Duration::from_millis(400),
+        );
+        assert!(!status.unwrap().success());
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // Con la entrada cerrada termina solo, sin esperar el tope.
+        let mut encoder = hang();
+        drop(encoder.stdin.take());
+        wait_while_writing(&mut encoder, Path::new("no-existe.mp4"), CLOSE_STALL).unwrap();
     }
 
     #[test]

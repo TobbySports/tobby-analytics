@@ -2,6 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DatabaseType } from '../../models/database/database-type.model';
+import { DatabaseService } from '../database/database-service/database.service';
 import { LocalStorageService } from '../local-storage/local-storage.service';
 import { OrganizerService } from '../organizer/organizer.service';
 import { NotificationsCenterService } from '../notifications-center.service';
@@ -292,7 +294,7 @@ describe('sesión de Live (como la captura de Metrica)', () => {
       expect(organizer['removeElements']).toHaveBeenCalled();
     });
 
-    it('con la fuente abierta se prepara la secuencia «01» y grabar la reutiliza con el nombre del archivo (como Metrica)', async () => {
+    it('con la fuente abierta se prepara la secuencia «01» y grabar la reutiliza con el nombre del archivo', async () => {
       await live.openSource(camera());
       const prepared = live.prepare('ws', null);
       expect(live.preparedTimelineId()).toBe(prepared);
@@ -498,6 +500,21 @@ describe('sesión de Live (como la captura de Metrica)', () => {
       metadata.set('video|vacia', { filePath: '/proyecto/vacia.mp4', duration: 0 });
       await live.recoverInterrupted('ws');
       expect(elements.has('video|vacia')).toBe(false);
+    });
+
+    it('si el vídeo no aparece, la secuencia y sus eventos se conservan y se avisa', async () => {
+      const clip = (id: string) => ({ _id: id, workspaceId: 'ws', medias: [{ video: { filePath: `/externo/${id}.mp4`, isCapturing: true, fps: 25 } }], length: 1000 });
+      elements.set('con-duracion', clip('con-duracion'));
+      metadata.set('con-duracion', { filePath: '/externo/con-duracion.mp4', duration: 4000 });
+      // Sin duración guardada, vale hasta el último evento.
+      elements.set('con-eventos', clip('con-eventos'));
+      const events = [{ timelineId: 'con-eventos', endTime: 7000 }, { timelineId: 'otra', endTime: 90_000 }];
+      vi.spyOn(TestBed.inject(DatabaseService), 'get').mockReturnValue({ getAll: (type: DatabaseType) => (type === DatabaseType.CodingEvent ? events : []) } as never);
+      const notify = vi.spyOn(TestBed.inject(NotificationsCenterService), 'addNotification');
+      vi.mocked(invoke).mockImplementation(async () => false);
+      expect(await live.recoverInterrupted('ws')).toBe(2);
+      expect(['con-duracion', 'con-eventos'].map((id) => [elements.get(id)?.length, elements.get(id)?.medias[0].video.isCapturing])).toEqual([[4000, false], [7000, false]]);
+      expect(notify).toHaveBeenCalledTimes(2);
     });
 
     it('no recupera mientras hay una captura en curso', async () => {

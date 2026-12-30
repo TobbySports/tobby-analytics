@@ -18,8 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use core_db::workspace::replace_file;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime, State};
+use tracking_engine::calibration::cached_sha256;
 use tracking_engine::pacing;
 use tracking_engine::player_tracking::appearance::RgbImage;
 use tracking_engine::player_tracking::detector::{init_runtime, remembered_detector, Device};
@@ -32,9 +34,12 @@ use crate::services::ffmpeg;
 
 pub const EVENT: &str = "player-tracking";
 const MODEL_FILE: &str = "yolox_nano_futbol_v6.onnx";
+const MODEL_SHA256: &str = "74c253359725f11470649349f4190441122c536062377a5756fe4cdf1d87022f";
 const DETECTION_THRESHOLD: f32 = 0.2;
 const DEFAULT_FPS: f64 = 12.5;
 const DEFAULT_MARGIN_MS: f64 = 10_000.0;
+/// Lo que puede faltar al final sin que sea un video cortado (la duracion que declara el archivo se redondea).
+const CUT_TOLERANCE_S: f64 = 1.5;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +49,7 @@ pub struct PlayerTrackingRequest {
     /// Tramo pedido (el clip), en ms del video.
     pub start_ms: f64,
     pub end_ms: f64,
-    /// Margen antes y despues (por defecto 10 s, como Metrica).
+    /// Margen antes y despues (por defecto 10 s).
     pub margin_ms: Option<f64>,
     /// Cuadros por segundo analizados (por defecto 12,5).
     pub fps: Option<f64>,
@@ -142,6 +147,22 @@ pub(super) fn find_file(env: &str, name: &str) -> Option<PathBuf> {
     .filter(|p| p.is_file())
 }
 
+/// El detector de jugadores, comprobado: uno danado o de otra version daba detecciones malas sin
+/// decir por que. El que se indica con la variable de entorno (para ensayos) no se comprueba.
+pub(super) fn player_model() -> Result<PathBuf, String> {
+    let model = find_file("TOBBY_PLAYER_MODEL", MODEL_FILE)
+        .ok_or_else(|| format!("no se encontro el modelo {MODEL_FILE}"))?;
+    if std::env::var_os("TOBBY_PLAYER_MODEL").is_none() {
+        let found = cached_sha256(&model).map_err(|e| e.to_string())?;
+        if found != MODEL_SHA256 {
+            return Err(format!(
+                "el modelo {MODEL_FILE} esta danado o es de otra version: vuelve a instalar Tobby"
+            ));
+        }
+    }
+    Ok(model)
+}
+
 pub(super) fn runtime_ready() -> Result<(), String> {
     static READY: OnceLock<Result<(), String>> = OnceLock::new();
     READY
@@ -187,8 +208,7 @@ fn run<R: Runtime>(
 ) -> Result<Outcome, String> {
     let started = Instant::now();
     runtime_ready()?;
-    let model = find_file("TOBBY_PLAYER_MODEL", MODEL_FILE)
-        .ok_or_else(|| format!("no se encontro el modelo {MODEL_FILE}"))?;
+    let model = player_model()?;
     let video = PathBuf::from(&req.video_path);
     let fps = req
         .fps
@@ -269,6 +289,7 @@ fn run<R: Runtime>(
             );
         }
     }
+    let seen_s = start_s + seg.frames_processed() as f64 / fps;
     let mosaic_frames = seg.mosaic_frames();
     // El seguimiento se fue alimentando cuadro a cuadro: aca solo queda la etapa offline.
     let tracks = seg.finish();
@@ -288,21 +309,25 @@ fn run<R: Runtime>(
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     // Directo al disco, sin armar antes una copia entera del resultado en memoria.
-    {
-        use std::io::Write;
-        let saved = std::fs::File::create(&req.output_path)
-            .map(std::io::BufWriter::new)
-            .map_err(|e| format!("no se pudo guardar {}: {e}", req.output_path))?;
-        let mut out = saved;
-        serde_json::to_writer(&mut out, &file).map_err(|e| format!("no se pudo armar el resultado: {e}"))?;
-        out.flush().map_err(|e| format!("no se pudo guardar {}: {e}", req.output_path))?;
-    }
+    replace_file(Path::new(&req.output_path), |out| {
+        serde_json::to_writer(out, &file).map_err(std::io::Error::from)
+    })
+    .map_err(|e| format!("no se pudo guardar {}: {e}", req.output_path))?;
     let _ = std::fs::remove_file(error_path(&req.output_path));
     Ok(Outcome::Finished(format!(
-        "{} jugadores en {:.0} s ({device})",
+        "{}{} jugadores en {:.0} s ({device})",
+        cut_short(seen_s, req.end_ms / 1000.0).unwrap_or_default(),
         file.tracks.tracks.len(),
         file.seconds
     )))
+}
+
+/// Si el video se acabo antes de lo pedido: sin decirlo, lo hecho parecia el clip completo.
+fn cut_short(seen_s: f64, end_s: f64) -> Option<String> {
+    (end_s - seen_s > CUT_TOLERANCE_S).then(|| {
+        let at = seen_s.max(0.0) as u64;
+        format!("solo hasta {}:{:02}, donde se corta el video: ", at / 60, at % 60)
+    })
 }
 
 /// La ventana avisa que se reproduce o se edita: los analisis en curso le dejan sitio.
@@ -405,6 +430,16 @@ pub fn player_tracking_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_video_que_se_acaba_antes_se_dice_y_el_ultimo_cuadro_no_cuenta() {
+        assert_eq!(cut_short(39.9, 40.0), None);
+        assert_eq!(cut_short(50.0, 40.0), None);
+        assert_eq!(
+            cut_short(65.2, 90.0).unwrap(),
+            "solo hasta 1:05, donde se corta el video: "
+        );
+    }
 
     #[test]
     fn el_tramo_lleva_el_margen_y_no_empieza_antes_de_cero() {

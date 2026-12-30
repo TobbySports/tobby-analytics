@@ -176,12 +176,17 @@ impl FrameReader {
         Ok(Self { child, stdout, width, height, buffer: vec![0; width * height * 3], changes: None })
     }
 
-    /// El siguiente cuadro, o `None` al terminar el tramo.
+    /// El siguiente cuadro, o `None` al terminar el tramo. Si FFmpeg se corto a mitad es un error:
+    /// tomado por el final, un analisis a medias parecia completo.
     pub fn next_frame(&mut self) -> std::io::Result<Option<&[u8]>> {
         let mut filled = 0;
         while filled < self.buffer.len() {
             let n = self.stdout.read(&mut self.buffer[filled..])?;
             if n == 0 {
+                let status = self.child.wait()?;
+                if filled > 0 || !status.success() {
+                    return Err(std::io::Error::other(format!("la lectura del video se corto ({status})")));
+                }
                 return Ok(None);
             }
             filled += n;

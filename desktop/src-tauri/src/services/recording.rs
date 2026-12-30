@@ -31,33 +31,55 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Reempaqueta `temp` en `output` sin recodificar. Nunca reemplaza archivos (`-n`).
-pub fn remux(temp: &Path, output: &Path) -> Result<(), String> {
-    let mp4 = output
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+/// `clip.mp4` o, si ese nombre se ocupó mientras se grababa, `clip (2).mp4`.
+fn free_path(path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    std::iter::once(path.to_path_buf())
+        .chain((2..).map(|n| path.with_file_name(format!("{stem} ({n}).{extension}"))))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Reempaqueta `temp` sin recodificar y devuelve dónde quedó: `output` o, si ya hay un archivo
+/// con ese nombre, uno libre. Nunca reemplaza archivos. FFmpeg escribe en un archivo propio que
+/// se comprueba antes de darlo por bueno: con `-n` sobre uno existente no escribía nada y
+/// terminaba sin error, y la grabación se borraba.
+pub fn remux(temp: &Path, output: &Path) -> Result<PathBuf, String> {
+    let extension = output.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let mut name = output.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".terminando.{extension}"));
+    let own = output.with_file_name(name);
     let mut command = ffmpeg::command("ffmpeg");
     command
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
         .arg(temp)
         .args(["-map", "0", "-c", "copy"]);
-    if mp4 {
+    if extension.eq_ignore_ascii_case("mp4") {
         command.args(["-movflags", "+faststart"]);
     }
     let result = command
-        .arg("-n")
-        .arg(output)
+        .arg("-y")
+        .arg(&own)
         .output()
         .map_err(|e| format!("no se pudo ejecutar FFmpeg: {e}"))?;
-    if result.status.success() && output.is_file() {
-        return Ok(());
+    let checked = if result.status.success() {
+        super::media::probe(&own).and_then(|media| {
+            let recorded = media.has_video && media.duration_ms > 0.0;
+            recorded.then_some(()).ok_or_else(|| "el archivo terminado no tiene video".to_string())
+        })
+    } else {
+        Err(String::from_utf8_lossy(&result.stderr).trim().to_string())
+    };
+    let moved = checked.and_then(|()| {
+        let target = free_path(output);
+        std::fs::rename(&own, &target).map_err(|e| e.to_string()).map(|()| target)
+    });
+    if moved.is_err() {
+        // Lo que FFmpeg haya dejado a medias no sirve.
+        let _ = std::fs::remove_file(&own);
     }
-    // Lo que FFmpeg haya dejado a medias no sirve.
-    if !result.status.success() {
-        let _ = std::fs::remove_file(output);
-    }
-    Err(String::from_utf8_lossy(&result.stderr).trim().to_string())
+    moved
 }
 
 impl Recordings {
@@ -119,9 +141,9 @@ impl Recordings {
         file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
         match remux(&temp, &path) {
-            Ok(()) => {
+            Ok(saved) => {
                 let _ = std::fs::remove_file(&temp);
-                Ok(path.to_string_lossy().into_owned())
+                Ok(saved.to_string_lossy().into_owned())
             }
             // Nunca se pierde lo grabado: queda el archivo sin procesar.
             Err(error) => Err(format!(
@@ -201,8 +223,12 @@ pub async fn recording_cancel(
 /// Tras un cierre a mitad de una captura: si quedó el temporal, lo reempaqueta en
 /// `path`. Devuelve `false` si no había nada que recuperar.
 #[tauri::command]
-pub async fn recording_recover(path: String) -> Result<bool, String> {
+pub async fn recording_recover<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        super::network_paths::check(&app, &path)?;
         let output = PathBuf::from(path);
         let temp = temp_path(&output);
         if !temp.exists() {
@@ -229,6 +255,7 @@ mod tests {
         let dir = temp_dir();
         let output = dir.join("nada.mp4");
         assert!(!tauri::async_runtime::block_on(recording_recover(
+            crate::state::test_support::app().handle().clone(),
             output.to_string_lossy().into_owned()
         ))
         .unwrap());
@@ -270,6 +297,32 @@ mod tests {
         recordings.cancel("a").unwrap();
         assert!(!temp_path(&path).exists());
         assert!(!path.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Con FFmpeg: otro archivo ocupó el nombre mientras se grababa.
+    #[test]
+    fn si_el_nombre_se_ocupa_mientras_graba_no_se_pierde_ninguno_de_los_dos() {
+        let dir = temp_dir();
+        let live = dir.join("vivo.webm");
+        let made = ffmpeg::command("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=1", "-c:v", "libx264", "-f", "matroska", "-y"])
+            .arg(&live)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("sin FFmpeg: se omite");
+            return;
+        }
+        let path = dir.join("clip.mp4");
+        let recordings = Recordings::default();
+        recordings.start("a".into(), path.clone()).unwrap();
+        recordings.write("a", &std::fs::read(&live).unwrap()).unwrap();
+        std::fs::write(&path, b"otro archivo").unwrap();
+        let saved = PathBuf::from(recordings.finish("a").unwrap());
+        assert_eq!(saved, dir.join("clip (2).mp4"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"otro archivo");
+        assert!(crate::services::media::probe(&saved).unwrap().duration_ms > 800.0);
+        assert!(!temp_path(&path).exists());
         std::fs::remove_dir_all(dir).ok();
     }
 

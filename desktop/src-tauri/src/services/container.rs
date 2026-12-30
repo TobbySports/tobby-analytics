@@ -340,6 +340,22 @@ fn manifest_names(manifest: &serde_json::Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// El JSON se carga entero en memoria: uno mayor no es de un contenedor de Tobby.
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
+/// Lo que se deja libre: con el disco lleno tampoco se puede guardar el proyecto.
+const SPARE_BYTES: u64 = 500 * 1024 * 1024;
+
+fn enough_space(size: u64, free: Option<u64>) -> Result<(), String> {
+    match free {
+        Some(free) if free < size.saturating_add(SPARE_BYTES) => Err(format!(
+            "no hay espacio en el disco del proyecto: el contenedor ocupa {} MB y quedan {} MB libres",
+            size >> 20,
+            free >> 20
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Importa un `.tobbycontainer` al proyecto, con las reglas de la referencia: vídeos, imágenes
 /// y XML se mueven a su carpeta y no reemplazan uno que ya exista con ese nombre; los archivos
 /// de datos no se comparten, así que uno repetido entra con nombre nuevo.
@@ -351,6 +367,9 @@ pub fn import_container(
     if !workspace.is_dir() {
         return Err("la carpeta del proyecto no existe".into());
     }
+    // Un TAR no comprime: lo que ocupe extraido es, como mucho, lo que pesa.
+    let size = std::fs::metadata(input).map_err(|e| e.to_string())?.len();
+    enough_space(size, super::live_recorder::disk_free_bytes(workspace))?;
     let mut random = [0_u8; 6];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut random);
     let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -361,8 +380,12 @@ pub fn import_container(
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let result = (|| -> Result<ImportedContainer, String> {
         extract_tar(input, &tmp).map_err(|e| format!("no se pudo leer el contenedor: {e}"))?;
-        let json = std::fs::read_to_string(tmp.join(CONTAINER_FILE_NAME))
-            .map_err(|_| format!("el archivo no es un contenedor: falta {CONTAINER_FILE_NAME}"))?;
+        let manifest = tmp.join(CONTAINER_FILE_NAME);
+        let missing = |_| format!("el archivo no es un contenedor: falta {CONTAINER_FILE_NAME}");
+        if std::fs::metadata(&manifest).map_err(missing)?.len() > MAX_MANIFEST_BYTES {
+            return Err(format!("{CONTAINER_FILE_NAME} es demasiado grande"));
+        }
+        let json = std::fs::read_to_string(&manifest).map_err(missing)?;
         let manifest: serde_json::Value = serde_json::from_str(&json)
             .map_err(|e| format!("{CONTAINER_FILE_NAME} no es válido: {e}"))?;
         let mut renamed_datas = std::collections::HashMap::new();
@@ -548,6 +571,15 @@ mod import_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_importa_si_no_cabe_en_el_disco() {
+        let gb = 1024 * 1024 * 1024;
+        assert!(enough_space(gb, Some(2 * gb)).is_ok());
+        assert!(enough_space(gb, None).is_ok());
+        assert!(enough_space(gb, Some(gb + 1)).unwrap_err().contains("espacio"));
+        assert!(enough_space(u64::MAX, Some(gb)).is_err());
+    }
 
     /// Lee un TAR ustar: nombre y contenido de cada archivo.
     fn read_tar(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {

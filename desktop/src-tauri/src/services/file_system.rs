@@ -1,14 +1,18 @@
 // Operaciones de archivos que Metrica hace con `fs-extra` desde los services
 // (Electron tiene Node en el renderer; Tauri no, asi que pasan por Rust).
+use super::network_paths;
 use crate::state::err;
 use base64::Engine;
+use core_db::workspace::replace_file;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use tauri::Manager;
 
 /// Metrica: `Fs.pathExists(path)`.
-#[tauri::command]
-pub fn path_exists(path: String) -> bool {
-    PathBuf::from(path).exists()
+#[tauri::command(async)]
+pub fn path_exists<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: String) -> bool {
+    network_paths::check(&app, &path).is_ok() && PathBuf::from(path).exists()
 }
 
 /// Metrica: `Fs.remove(path)` -- borra archivo o carpeta (recursivo); si no
@@ -27,7 +31,7 @@ pub fn remove_path(path: String) -> Result<(), String> {
 }
 
 /// Metrica: `Fs.ensureDir(path)`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ensure_dir(path: String) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(err)
 }
@@ -40,20 +44,16 @@ const MAX_PRESET_ASSET: u64 = 24 * 1024 * 1024;
 
 /// Metrica: `Fs.writeFile(path, data, 'utf8')`. Escribe en un temporal y lo renombra:
 /// si algo falla, no queda un archivo a medias donde ya habia uno.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     let path = PathBuf::from(path);
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(err)?;
     }
-    let mut temp = path.clone().into_os_string();
-    temp.push(".tmp-write");
-    let temp = PathBuf::from(temp);
-    std::fs::write(&temp, content).map_err(err)?;
-    std::fs::rename(&temp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        err(e)
-    })
+    // Dos a la vez sobre el mismo archivo compartirian el temporal.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    replace_file(&path, |out| out.write_all(content.as_bytes())).map_err(err)
 }
 
 /// Metrica: `Fs.readFile(path, 'utf8')`. Quita la marca BOM si la hay.
@@ -77,7 +77,11 @@ pub fn read_text_file(path: String) -> Result<String, String> {
 /// elegido por error termine convertido en un JSON gigantesco.
 // Fuera del hilo de la ventana: puede tardar (disco lento, archivos grandes).
 #[tauri::command(async)]
-pub fn read_binary_file_base64(path: String) -> Result<String, String> {
+pub fn read_binary_file_base64<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+) -> Result<String, String> {
+    network_paths::check(&app, &path)?;
     let path = PathBuf::from(path);
     let size = std::fs::metadata(&path).map_err(err)?.len();
     if size > MAX_PRESET_ASSET {
@@ -140,7 +144,7 @@ fn write_preset_asset_in(
 
 /// Extrae una imagen importada a una carpeta administrada por Tobby y devuelve
 /// la ruta que deben guardar las opciones del preset.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_preset_asset(
     app: tauri::AppHandle,
     name: String,
@@ -317,7 +321,10 @@ mod tests {
         let dir = test_support::temp_dir();
         let original = dir.join("escudo.PNG");
         std::fs::write(&original, [0_u8, 1, 2, 250, 255]).unwrap();
-        let encoded = read_binary_file_base64(original.to_string_lossy().into_owned()).unwrap();
+        let encoded = read_binary_file_base64(
+            test_support::app().handle().clone(),
+            original.to_string_lossy().into_owned(),
+        ).unwrap();
         let first = write_preset_asset_in(&dir.join("assets"), "escudo.PNG", &encoded).unwrap();
         let second = write_preset_asset_in(&dir.join("assets"), "otro.PNG", &encoded).unwrap();
         assert_eq!(first, second);
@@ -343,14 +350,18 @@ mod tests {
 
     #[test]
     fn path_exists_y_remove_path() {
+        let app = test_support::app();
         let dir = test_support::temp_dir();
         let file = dir.join("hls").join("seg.ts");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "x").unwrap();
 
-        assert!(path_exists(file.to_string_lossy().into()));
+        let exists = |path: PathBuf| {
+            path_exists(app.handle().clone(), path.to_string_lossy().into_owned())
+        };
+        assert!(exists(file.clone()));
         remove_path(dir.join("hls").to_string_lossy().into()).unwrap();
-        assert!(!path_exists(dir.join("hls").to_string_lossy().into()));
+        assert!(!exists(dir.join("hls")));
         remove_path(dir.join("no-existe").to_string_lossy().into()).unwrap();
 
         std::fs::write(dir.join("a.txt"), "").unwrap();

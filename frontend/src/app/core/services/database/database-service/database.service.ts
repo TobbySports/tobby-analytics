@@ -39,6 +39,9 @@ export class DatabaseService {
   private readonly _databaseWorkspacesState$ = new ReplaySubject<Map<string, WorkspaceUtils.WorkspaceInfo>>(1);
   private readonly _taskProgress$ = new Subject<WorkspaceTaskProgress>();
   private readonly _errors$ = new Subject<unknown>();
+  private readonly _repaired$ = new Subject<{ workspaceName: string } & WorkspaceUtils.RepairReport>();
+  /** Una reparación perdió documentos: también avisa de las que arrancan solas al abrir. */
+  readonly repaired$ = this._repaired$.asObservable();
   private _workspacesState = new Map<string, WorkspaceUtils.WorkspaceInfo>();
   private _tokenManager = new ResourceConsumerTracker();
 
@@ -221,9 +224,11 @@ export class DatabaseService {
   }
 
   /** Rearma la base del workspace descartando documentos corruptos o invalidos. */
-  async repair(path: string): Promise<string | null> {
+  async repair(path: string): Promise<WorkspaceUtils.RepairReport | null> {
     const parsedPath = parsePath(path);
-    return this._runTask('repair', parsedPath.name, (onProgress) => WorkspaceUtils.repairWorkspace(parsedPath.dir, onProgress));
+    const report = await this._runTask('repair', parsedPath.name, (onProgress) => WorkspaceUtils.repairWorkspace(parsedPath.dir, onProgress));
+    if (report?.discarded) this._repaired$.next({ workspaceName: parsedPath.name, ...report });
+    return report;
   }
 
   /** Vuelve al backup que dejo una reparacion. */

@@ -110,7 +110,9 @@ const fragmentShader = (threeColors: boolean) => /* glsl */ `
       ${threeColors ? 'vec4(startColor, startOpacity), vec4(middleColor, middleOpacity), vec4(endColor, endOpacity)' : 'vec4(startColor, startOpacity), vec4(endColor, endOpacity)'}
     );
     float g = max(0.0001, gradient);
-    float v = inverseLerp(limitLow, limitHigh, textureBicubic(map, vUv).r);
+    float value = textureBicubic(map, vUv).r;
+    // Con los dos límites iguales se dividía entre cero: ahí es un corte, por debajo y por encima.
+    float v = limitLow == limitHigh ? step(limitLow, value) : inverseLerp(limitLow, limitHigh, value);
     vec4 color = mixColors(colors, linearGradient(center - g, center + g, v), ${threeColors ? '0.5 - width' : '0.0'});
     gl_FragColor = vec4(color.rgb, color.a * opacity);
     #include <colorspace_fragment>

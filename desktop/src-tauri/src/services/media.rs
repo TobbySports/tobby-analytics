@@ -283,8 +283,12 @@ fn last_packet_time(path: &Path, start: f64) -> Result<Option<f64>, String> {
 
 /// Metadatos de un video o imagen.
 #[tauri::command]
-pub async fn probe_media(path: String) -> Result<MediaProbe, String> {
+pub async fn probe_media<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+) -> Result<MediaProbe, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        super::network_paths::check(&app, &path)?;
         let media = probe(Path::new(&path))?;
         verify_video_tail(Path::new(&path), &media)?;
         Ok(media)
@@ -311,12 +315,14 @@ pub fn is_playable_media(path: &Path) -> bool {
 /// `<video>`). Se habilita archivo por archivo, solo medias que existen:
 /// la vista nunca tiene acceso libre al disco. Devuelve cuándo se modificó
 /// (ms): con eso la vista nota que reemplazaron una imagen.
-#[tauri::command]
+// Fuera del hilo de la ventana: el archivo puede estar en un disco lento o en otro equipo.
+#[tauri::command(async)]
 pub fn allow_media_file<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     path: String,
 ) -> Result<Option<u64>, String> {
     use tauri::Manager;
+    super::network_paths::check(&app, &path)?;
     let path = PathBuf::from(path);
     if !is_playable_media(&path) {
         return Err(format!(

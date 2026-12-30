@@ -1,12 +1,15 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
+import { writeInOrder } from '../utils/ordered-writes';
 import { joinPath } from '../libs/path';
+import { NotificationType } from '../components/notifications-center/notification-center.model';
 import type { TimelineMedia } from '../models/database/media.model';
 import { messageOf } from '../utils/describe-error';
 import { LatestRead } from '../utils/latest-read';
 import { OpenCopies, mediaIdOf } from '../utils/open-copies';
 import { ResultHolds } from '../utils/result-holds';
 import { getAbsolutePath } from '../utils/workspace.utils';
+import { NotificationsCenterService } from './notifications-center.service';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
 import { UsualPitch, parsePitchSize, pitchSizeFileName, type PitchDimensions, type PitchSize } from './pitch-size';
 import { FieldCalibrationPlayer } from './rendering/binary-data/field-calibration-player';
@@ -44,6 +47,7 @@ function readLinesVisible(): boolean {
 @Injectable({ providedIn: 'root' })
 export class FieldTrackingService {
   private readonly queue = inject(LocalFieldCalibrationQueue);
+  private readonly notifications = inject(NotificationsCenterService);
   private readonly _results = signal<ReadonlyMap<string, LoadedFieldCalibration>>(new Map());
   /** Medidas de la cancha de cada video, por el archivo donde se guardan. */
   private readonly _pitchSizes = signal<ReadonlyMap<string, PitchSize>>(new Map());
@@ -128,7 +132,7 @@ export class FieldTrackingService {
     if (!media) throw new Error('La secuencia no tiene video');
     const size: PitchSize = { version: 1, lengthM, widthM, source: 'manual' };
     const path = this.pitchSizePath(target, media);
-    await invoke('write_text_file', { path, content: JSON.stringify(size) });
+    await writeInOrder('write_text_file', { path, content: JSON.stringify(size) });
     this._setPitchSize(path, size);
     const file = this.result(this._key(target, media));
     if (!file) return false;
@@ -257,7 +261,7 @@ export class FieldTrackingService {
     // Una ancla confirmada debe afectar el clip, no quedarse aislada en un
     // solo cuadro: se vuelve a propagar entre sus anclas vecinas.
     if (saved.state === 'confirmed') {
-      void this._propagateCorrection(target, media, sample.index).catch((error) => console.warn('No se pudo propagar la corrección manual', error));
+      void this._propagateCorrection(target, media, sample.index).catch((error) => this._reportNotExtended(error));
     }
     return saved;
   }
@@ -277,7 +281,7 @@ export class FieldTrackingService {
     });
     await this._load(target);
     if (frame.state === 'confirmed') {
-      void this._propagateCorrection(target, media, sample.index).catch((error) => console.warn('No se pudo propagar la mejora W18', error));
+      void this._propagateCorrection(target, media, sample.index).catch((error) => this._reportNotExtended(error));
     }
     return frame;
   }
@@ -294,9 +298,19 @@ export class FieldTrackingService {
     } catch (error) {
       console.info('Sin propagación local; se recalibra el clip entero', error);
       await this.start(target);
+      const job = this.queue.job(this.jobId(this._key(target, media)));
+      if (job?.status === 'error') throw new Error(job.message ?? 'no se pudo recalibrar el clip');
       return;
     }
     await this._load(target);
+  }
+
+  /** La corrección está guardada, pero solo en su cuadro: sin decirlo, parecía aplicada a todo el clip. */
+  private _reportNotExtended(error: unknown): void {
+    this.notifications.addNotification({
+      type: NotificationType.Warning, title: 'La corrección quedó solo en ese cuadro',
+      description: [`Está guardada, pero no se pudo extender al resto del clip: ${messageOf(error)}`],
+    });
   }
 
   private jobId(mediaId: string): string {

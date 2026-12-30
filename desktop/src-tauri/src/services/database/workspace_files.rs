@@ -2,39 +2,41 @@
 // Metrica): leer/escribir el archivo de workspace, ver si una carpeta sirve,
 // reparar la base y restaurar el backup que deja la reparacion.
 use crate::state::err;
+use core_db::documents::RepairReport;
 use core_db::workspace::{self, WorkspaceFolderAvailability};
 use serde_json::Value;
 use std::path::PathBuf;
 use tauri::ipc::Channel;
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_workspace_file(path: String) -> Result<Value, String> {
     workspace::read_workspace_file(&PathBuf::from(path))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_workspace_file(path: String, workspace: Value) -> Result<(), String> {
     workspace::write_workspace_file(&PathBuf::from(path), &workspace)
 }
 
 /// Metrica: `DatabaseService.getId`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_workspace_id(path: String) -> Option<String> {
     workspace::workspace_id(&PathBuf::from(path))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_workspace_folder_availability(path: String) -> WorkspaceFolderAvailability {
     workspace::folder_availability(&PathBuf::from(path))
 }
 
 /// Metrica: `WorkspaceUtils.repairWorkspace(folderPath, onProgress, onComplete)`.
 /// El progreso (0..1) llega por el canal; el comando termina al completar.
-#[tauri::command]
+// Fuera del hilo de la ventana: puede tardar.
+#[tauri::command(async)]
 pub fn repair_workspace(
     folder_path: String,
     on_progress: Channel<f64>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<RepairReport>, String> {
     core_db::documents::repair_workspace(&PathBuf::from(folder_path), &mut |p| {
         let _ = on_progress.send(p);
     })
@@ -42,7 +44,7 @@ pub fn repair_workspace(
 }
 
 /// Metrica: `WorkspaceUtils.restoreWorkspaceBackup(folderPath, backupSuffix, ...)`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_workspace_repair_backup(
     folder_path: String,
     backup_suffix: String,
@@ -60,7 +62,7 @@ pub fn restore_workspace_repair_backup(
 
 /// Metrica: `Fs.rmdir(workspace.folderPath)` en `removeWorkspace` (no recursivo:
 /// solo borra la carpeta si quedo vacia).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_workspace_folder(folder_path: String) -> Result<(), String> {
     std::fs::remove_dir(PathBuf::from(folder_path)).map_err(err)
 }
@@ -113,7 +115,7 @@ mod tests {
         }
         let (channel, values) = progress_channel();
         let suffix = repair_workspace(folder.to_string_lossy().into(), channel).unwrap();
-        assert_eq!(suffix.as_deref(), Some(""));
+        assert_eq!(suffix.map(|report| report.backup_suffix).as_deref(), Some(""));
         assert_eq!(values.lock().unwrap().last().copied(), Some(1.0));
 
         let (channel, _) = progress_channel();

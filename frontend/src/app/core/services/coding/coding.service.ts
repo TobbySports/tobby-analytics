@@ -1,6 +1,7 @@
 import type { TimelineDocument } from '../database/timeline-database';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
+import { writeInOrder } from '../../utils/ordered-writes';
 import { filterEvents, type SearchExpression } from '../../../features/coding-search/utils/event-matcher.utils';
 import { createCodingCode } from '../../factories/coding/coding-code.factory';
 import { createCodingEvent } from '../../factories/coding/coding-event.factory';
@@ -438,14 +439,14 @@ export class CodingService {
   /** Eventos y códigos de la secuencia como XML de la referencia. Devuelve cuántos eventos escribió. */
   async exportXml(path: string): Promise<number> {
     const data = this.exportData();
-    await this.reportFailure('exportXmlError', path, () => invoke('write_text_file', { path, content: buildCodingXml(data) }));
+    await this.reportFailure('exportXmlError', path, () => writeInOrder('write_text_file', { path, content: buildCodingXml(data) }));
     return data.events.length;
   }
 
   /** Resumen en CSV: eventos por código, etiqueta y grupo. Devuelve cuántos eventos cuenta. */
   async exportCsv(path: string): Promise<number> {
     const data = this.exportData();
-    await this.reportFailure('exportCsvError', path, () => invoke('write_text_file', { path, content: buildCodingCsv(data) }));
+    await this.reportFailure('exportCsvError', path, () => writeInOrder('write_text_file', { path, content: buildCodingCsv(data) }));
     return data.events.length;
   }
 
@@ -454,7 +455,7 @@ export class CodingService {
     this.active();
     const codes = this.codes();
     const content = buildCodingTemplate({ codes, tagGroups: this.list(DatabaseType.CodingTagGroup), tags: this.tags(), statics: this.captions(), links: this.links() });
-    await this.reportFailure('exportCodingTemplateError', path, () => invoke('write_text_file', { path, content }));
+    await this.reportFailure('exportCodingTemplateError', path, () => writeInOrder('write_text_file', { path, content }));
     return codes.length;
   }
 

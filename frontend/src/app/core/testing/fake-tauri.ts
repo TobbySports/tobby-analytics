@@ -17,6 +17,8 @@ export interface FakeTauri {
   storage: Map<string, unknown>;
   files: Map<string, any>;
   existingPaths: Set<string>;
+  /** Lo que responde `repair_workspace`. */
+  repairReport: { backupSuffix: string; discarded: number };
   removedPaths: string[];
   calls: { command: string; args: any }[];
   /** Si se define, el comando falla con ese error. */
@@ -37,6 +39,7 @@ export function createFakeTauri(): FakeTauri {
     storage: new Map(),
     files: new Map(),
     existingPaths: new Set(),
+    repairReport: { backupSuffix: '', discarded: 0 },
     removedPaths: [],
     calls: [],
     failures: new Map(),
@@ -95,9 +98,6 @@ export function createFakeTauri(): FakeTauri {
         case 'workspace_db_remove_all':
           store().clear();
           return null;
-        case 'workspace_db_purge':
-          fake.workspaces.delete(args.workspaceId);
-          return null;
         case 'read_workspace_file': {
           const file = fake.files.get(args.path);
           if (!file) {
@@ -113,12 +113,14 @@ export function createFakeTauri(): FakeTauri {
         case 'repair_workspace':
           args.onProgress.onmessage(0.5);
           args.onProgress.onmessage(1);
-          return '';
+          return structuredClone(fake.repairReport);
         case 'restore_workspace_repair_backup':
           args.onProgress.onmessage(1);
           return true;
         case 'remove_workspace_folder':
           fake.removedPaths.push(args.folderPath);
+          return null;
+        case 'local_storage_notice':
           return null;
         case 'local_storage_get':
           return fake.storage.has(args.id) ? structuredClone(fake.storage.get(args.id)) : null;

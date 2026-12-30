@@ -17,6 +17,7 @@ pub mod live_recorder;
 pub mod local_storage;
 pub mod media;
 pub mod media_process;
+pub mod network_paths;
 pub mod recording;
 #[allow(dead_code)]
 pub mod tracking;

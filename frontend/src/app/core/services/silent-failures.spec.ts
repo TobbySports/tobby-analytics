@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomatedTrackingDataService } from './automated-tracking-data.service';
 import { FieldTrackingService } from './field-tracking.service';
 import { LocalFieldCalibrationQueue } from './rendering/binary-data/local-field-calibration-queue.class';
+import { NotificationsCenterService } from './notifications-center.service';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
 import { SlideRenderer } from './rendering/media/image.renderers';
 import { RenderEngine, type GpuRenderer } from './rendering/render-engine';
@@ -11,6 +12,7 @@ import { RendererAnimationEngine } from './rendering/animations/renderer-animati
 import { RenderingCanvasType } from './rendering/rendering.model';
 import { ImageLoads } from './rendering/media/image-loading';
 import { imagePathsOf, requireImages } from './export/export-frame-renderer';
+import { requireAnalysis } from './export/required-analysis';
 import { worthRetrying } from './export/export-video.service';
 import type { AnnotationDocument } from './database/annotation-database';
 import { createSlideOptions } from '../factories/rendering/slide-options.factory';
@@ -114,6 +116,54 @@ describe('Borrar la calibración o los jugadores', () => {
   });
 });
 
+describe('Lo que se guarda a medias se dice', () => {
+  it('una detección que no se pudo guardar', async () => {
+    const service = TestBed.inject(AutomatedTrackingDataService);
+    const detected = service.detectedPath(target, target.timeline.medias[0]);
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'path_exists') return (args as { path: string }).path === detected;
+      if (command === 'read_text_file') return tracking;
+      if (command === 'write_text_file') throw 'No hay espacio en el disco';
+      return null;
+    });
+    await service.load(target);
+    expect(service.job('m')).toMatchObject({ status: 'error', message: expect.stringContaining('No hay espacio en el disco') });
+  });
+
+  it('una corrección de la cancha que no se pudo extender al clip', async () => {
+    const file = { version: 1, videoPath: 'video.mp4', videoWidth: 1280, videoHeight: 720, fps: 25, startMs: 0, endMs: 1000, fieldLengthM: 105, fieldWidthM: 68, frames: [], scenes: [] };
+    let job: unknown = null;
+    const clip = { ...target, timeline: { start: 0, end: 1000, medias: [{ ...target.timeline.medias[0], field: {} }] } } as unknown as WorkspaceTimeline;
+    TestBed.configureTestingModule({ providers: [{ provide: LocalFieldCalibrationQueue, useValue: {
+      resume: async () => null, job: () => job, read: async () => file,
+      saveManual: async () => ({ state: 'confirmed' }),
+      start: async () => { job = { status: 'error', message: 'el modelo está dañado' }; return job; },
+    } }] });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'field_calibration_repropagate') throw 'sin movimientos guardados';
+      return command === 'path_exists' && String((args as { path: string }).path).endsWith('.cancha.json');
+    });
+    const notify = vi.spyOn(TestBed.inject(NotificationsCenterService), 'addNotification');
+    const service = TestBed.inject(FieldTrackingService);
+    await service.load(clip);
+    await service.saveManualAt(clip, { index: 0, timeMs: 0 }, []);
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0][0].description).toEqual([expect.stringContaining('el modelo está dañado')]);
+  });
+
+  it('una imagen que no carga, una vez por imagen', async () => {
+    const failed = vi.fn();
+    const loads = new ImageLoads(failed);
+    const fail = () => loads.track('logo.png', async () => { throw new Error('404'); }).catch(() => undefined);
+    await fail();
+    await fail();
+    expect(failed.mock.calls).toEqual([['logo.png']]);
+    await loads.track('logo.png', async () => 1);
+    await fail();
+    expect(failed).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('Una imagen que no carga', () => {
   it('una diapositiva con imagen fallida no debe declarar los recursos listos para exportar', async () => {
     const gpu = { setPixelRatio() {}, setSize() {}, setViewport() {}, getRenderTarget: () => null, setRenderTarget() {}, setClearAlpha() {}, clear() {}, clearDepth() {}, render() {}, dispose() {} } as unknown as GpuRenderer;
@@ -152,6 +202,25 @@ describe('Exportar con una imagen que falta', () => {
     await expect(requireImages(loads, new Set(['x.png']), () => false, 20)).rejects.toThrow('«x.png»');
   });
   it('no se repite con otro motor', () => {
-    expect(worthRetrying('Error: No se pudo cargar la imagen «x.png» de un dibujo.', { fast: true, hardware: true }, { fast: false, hardware: true })).toBe(false);
+    expect(worthRetrying('Error: No se pudo cargar la imagen «x.png» de un dibujo. Quita ese dibujo, y exporta otra vez.', { fast: true, hardware: true }, { fast: false, hardware: true })).toBe(false);
+  });
+});
+
+describe('Exportar con el archivo de jugadores o de cancha dañado', () => {
+  const broken = () => Promise.reject(new SyntaxError('Unexpected end of JSON input'));
+  const ring = (options: object = {}) => ({ _id: 'a', parentId: null, name: 'Anillo', options: { isVisible: { checked: true }, trackIds: { values: ['7'] }, ...options } }) as unknown as AnnotationDocument;
+  const zone = { _id: 'z', parentId: null, name: 'Zona 14', options: { is3d: { checked: true } } } as unknown as AnnotationDocument;
+
+  it('falla y nombra los dibujos que faltarían, sin repetir con otro motor', async () => {
+    const error = await requireAnalysis(broken, [ring(), zone], 'players', 'Gol').catch((e: Error) => e.message);
+    expect(error).toContain('los jugadores de «Gol» y no se verían: «Anillo».');
+    expect(worthRetrying(`Error: ${error}`, { fast: true, hardware: true }, { fast: false, hardware: true })).toBe(false);
+    await expect(requireAnalysis(broken, [ring(), zone], 'field', 'Gol')).rejects.toThrow('«Zona 14»');
+  });
+  it('si ningún dibujo visible lo necesita, exporta', async () => {
+    await expect(requireAnalysis(broken, [zone, ring({ isVisible: { checked: false } })], 'players', 'Gol')).resolves.toBeUndefined();
+  });
+  it('un clip que nunca se analizó no es un error', async () => {
+    await expect(requireAnalysis(async () => null, [ring()], 'players', 'Gol')).resolves.toBeUndefined();
   });
 });

@@ -5,8 +5,7 @@ mod services;
 mod state;
 
 use core_db::local_storage::LocalStore;
-use core_db::Db;
-use services::database::{tracking_event, workspace_databases, workspace_files};
+use services::database::{workspace_databases, workspace_files};
 use services::{
     capture_devices, communication, container, export, file_system, fonts, live_recorder,
     local_storage::storage, media, media_process, recording, video_conversion,
@@ -110,12 +109,13 @@ pub fn run() {
                 .expect("no se pudo resolver el directorio de datos de la app");
             std::fs::create_dir_all(&data_dir).ok();
 
-            let db = Db::open(data_dir.join("tobby-analytics.sqlite3").to_str().unwrap())
-                .expect("no se pudo abrir la base local");
-            let storage = LocalStore::open_file(&data_dir.join("storage.sqlite3"))
+            let (storage, notice) = LocalStore::open_or_recover(&data_dir.join("storage.sqlite3"))
                 .expect("no se pudo abrir el local-storage");
+            if let Some(notice) = &notice {
+                log::error!("ajustes: {notice:?}");
+            }
 
-            app.manage(AppState::new(db, storage));
+            app.manage(AppState::new(storage, notice));
             app.manage(Arc::new(media_process::MediaProcesses::default()));
             app.manage(Arc::new(recording::Recordings::default()));
             app.manage(Arc::new(communication::LocalRoom::default()));
@@ -137,7 +137,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             show_menu_bar,
-            tracking_event::add_event,
             // database/
             workspace_databases::open_workspace_databases,
             workspace_databases::close_workspace_databases,
@@ -146,7 +145,6 @@ pub fn run() {
             workspace_databases::workspace_db_apply,
             workspace_databases::workspace_db_remove,
             workspace_databases::workspace_db_remove_all,
-            workspace_databases::workspace_db_purge,
             workspace_files::read_workspace_file,
             workspace_files::write_workspace_file,
             workspace_files::get_workspace_id,
@@ -156,6 +154,7 @@ pub fn run() {
             workspace_files::remove_workspace_folder,
             // local-storage/
             storage::local_storage_get,
+            storage::local_storage_notice,
             storage::local_storage_put,
             storage::local_storage_remove,
             storage::local_storage_backup,

@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 shared-types = { path = "../crates/shared-types" }
-core-db = { path = "../crates/core-db" }
 axum = { version = "0.7", features = ["ws"] }
 tokio.workspace = true
 tower-http = { version = "0.5", features = ["cors"] }

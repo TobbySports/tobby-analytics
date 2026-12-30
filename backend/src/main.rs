@@ -1,21 +1,19 @@
 use axum::{routing::get, Router};
-use tower_http::cors::CorsLayer;
 
-/// Modo servidor opcional: corre en una PC de la red local (o un VPS)
-/// para que varios clientes desktop/web compartan los mismos datos.
-/// Bindea a 0.0.0.0 para ser alcanzable desde otras maquinas de la LAN.
+/// Modo servidor opcional: algun dia, para que varios clientes compartan los mismos datos. Hoy solo
+/// responde `/health`. Escucha unicamente en este equipo: abrirlo a la red pide antes un control de
+/// acceso.
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
 
     let app = Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .layer(CorsLayer::permissive());
+        .route("/health", get(|| async { "ok" }));
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000")
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
         .await
         .expect("no se pudo bindear el puerto 3000");
 
-    tracing::info!("backend escuchando en http://0.0.0.0:3000");
+    tracing::info!("backend escuchando en http://127.0.0.1:3000");
     axum::serve(listener, app).await.expect("servidor caido");
 }

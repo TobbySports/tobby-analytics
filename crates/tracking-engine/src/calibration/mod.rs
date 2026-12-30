@@ -38,7 +38,7 @@ pub use homography::{
     Correspondence, Homography, HomographyError, HomographyEstimate, RansacConfig,
     estimate_homography_ransac, estimate_homography_ransac_where,
 };
-pub use inference::{CalibrationDevice, FieldDetector, FieldDetectorError};
+pub use inference::{cached_sha256, CalibrationDevice, FieldDetector, FieldDetectorError};
 pub use lens::{Lens, LensFrame, LensRefinement, refine_with_lens};
 pub use lens::refine_painted_lines;
 pub use line_alignment::{LineAlignment, LineSample, find_line_samples, measure_alignment, undistort_samples};

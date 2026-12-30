@@ -15,6 +15,7 @@ import type { ClipDescriptionSettings } from '../local-storage/settings-local-st
 import { getAbsolutePath } from '../../utils/workspace.utils';
 import { timelineRange } from './export-video.utils';
 import { annotationsInRange, plainFrameRuns } from './plain-frames';
+import { FixAndExportAgain } from './required-analysis';
 import type { ImageLoads } from '../rendering/media/image-loading';
 import { PendingTexts } from '../rendering/text/text-mesh';
 import { BaseObjectRenderer } from '../rendering/base-object.renderer';
@@ -132,9 +133,6 @@ function once(element: HTMLElement, event: string, ms: number): Promise<void> {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Con esto empieza el error de una imagen que falta: repetir con otro motor no la encuentra. */
-export const MissingImage = 'No se pudo cargar la imagen';
-
 /** Lo que tardan como mucho los textos e imágenes en estar listos antes del primer cuadro. */
 const FirstFrameTimeoutMs = 5000;
 
@@ -169,7 +167,7 @@ export async function requireImages(loads: ImageLoads, paths: ReadonlySet<string
   await waitUntil(() => isCanceled() || !!loads.failed(paths) || !loads.loading(paths), timeoutMs);
   if (isCanceled()) return;
   const path = loads.failed(paths) ?? loads.loading(paths);
-  if (path) throw new Error(`${MissingImage} «${path.split(/[\\/]/).pop()}» de un dibujo. Vuelve a elegirla o quita ese dibujo, y exporta otra vez.`);
+  if (path) throw new Error(`No se pudo cargar la imagen «${path.split(/[\\/]/).pop()}» de un dibujo. Vuelve a elegirla o quita ese dibujo, ${FixAndExportAgain}.`);
 }
 
 /** Espera hasta que `ready` se cumpla; `false` si se rinde pasado `ms`. */

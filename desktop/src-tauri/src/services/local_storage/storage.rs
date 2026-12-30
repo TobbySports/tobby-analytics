@@ -2,28 +2,34 @@
 // stores (`app`, `workspaces`, `coding`, ...) con sus defaults y setters viven
 // en TS (`core/services/local-storage/`); aca se guarda un documento JSON por store.
 use crate::state::{err, AppState};
-use core_db::local_storage::StorageBackup;
+use core_db::local_storage::{StorageBackup, StorageNotice};
 use serde_json::Value;
 use std::path::PathBuf;
 use tauri::State;
 
 /// Datos guardados de un store, o nada si nunca se guardo.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_storage_get(state: State<AppState>, id: String) -> Result<Option<Value>, String> {
     state.storage()?.get(&id).map_err(err)
 }
 
-#[tauri::command]
+/// Lo que paso con los ajustes al arrancar, una sola vez.
+#[tauri::command(async)]
+pub fn local_storage_notice(state: State<AppState>) -> Result<Option<StorageNotice>, String> {
+    Ok(state.storage_notice.lock().map_err(err)?.take())
+}
+
+#[tauri::command(async)]
 pub fn local_storage_put(state: State<AppState>, id: String, data: Value) -> Result<(), String> {
     state.storage()?.put(&id, &data).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_storage_remove(state: State<AppState>, id: String) -> Result<(), String> {
     state.storage()?.remove(&id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_storage_backup(
     state: State<AppState>,
     backup_path: Option<String>,
@@ -33,7 +39,7 @@ pub fn local_storage_backup(
         .backup(backup_path.map(PathBuf::from).as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_storage_restore(state: State<AppState>, backup_path: String) -> Result<(), String> {
     state.storage()?.restore(&PathBuf::from(backup_path))
 }
