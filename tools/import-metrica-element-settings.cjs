@@ -106,7 +106,9 @@ function load(file) {
 }
 
 const lookup = (key, dict) => key.split('.').reduce((o, k) => (o ? o[k] : undefined), dict);
-const translate = (key) => (typeof key === 'string' ? lookup(key, es) ?? lookup(key, en) ?? key : key);
+// Nombres que no caben en el panel a su ancho mínimo.
+const shorter = (label) => label.replace('Desplazamiento de Contorno', 'Desplazar Contorno');
+const translate = (key) => (typeof key === 'string' ? shorter(lookup(key, es) ?? lookup(key, en) ?? key) : key);
 
 /** Reglas con el mismo control pero distinto código según el tipo (DUMP_RULES=1 las lista). */
 const RuleVariants = {

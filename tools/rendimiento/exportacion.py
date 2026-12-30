@@ -1,5 +1,5 @@
 """Mide la exportación de Tobby y comprueba que el video quede bien."""
-import json
+import filecmp
 import shutil
 import time
 from pathlib import Path
@@ -21,7 +21,7 @@ EXPORTAR = """
   const t0 = performance.now(); let j;
   do { await b.espera(100); j = x.jobs().find((v) => v.id === trabajo.id); } while (['pending', 'running'].includes(j.status) && performance.now() - t0 < d.limite * 1000);
   const segundos = (performance.now() - t0) / 1000; x.remove(trabajo.id);
-  return { segundos, estado: j.status, mensaje: j.message ?? '' };
+  return { segundos, estado: j.status, mensaje: j.message ?? '', etapas: j.stages ?? '', transporte: j.transport ?? '', gpu: j.gpuProfile ?? null };
 """
 
 
@@ -32,7 +32,7 @@ def preparar(t: Tobby) -> None:
         t.hasta("__banco.exportador()", 10, "la cola de exportación")
 
 
-def exportar(t: Tobby, nombre: str, desde: float, dura: float) -> tuple[float, Path]:
+def exportar(t: Tobby, nombre: str, desde: float, dura: float, perfil=None) -> tuple[float, Path, str]:
     carpeta = carpeta_temporal() / "exportado"
     carpeta.mkdir(exist_ok=True)
     archivo = carpeta / f"{nombre}.mp4"
@@ -40,17 +40,21 @@ def exportar(t: Tobby, nombre: str, desde: float, dura: float) -> tuple[float, P
     r = t.funcion(EXPORTAR, nombre=nombre, desde=desde, dura=dura, carpeta=str(carpeta), limite=LIMITE)
     if r["estado"] != "finished" or not archivo.exists():
         raise RuntimeError(f"No se exportó {nombre}: {r['estado']} {r['mensaje']}")
-    return r["segundos"], archivo
+    if perfil is not None:
+        perfil.update(r)
+    return r["segundos"], archivo, r["etapas"]
 
 
 def medir(t: Tobby, nombre: str, desde: float, dura: float, fps: float, repeticiones: int) -> tuple[dict, Path]:
-    tiempos = []
+    tiempos, etapas = [], []
     for _ in range(repeticiones):
-        segundos, archivo = exportar(t, nombre, desde, dura)
+        segundos, archivo, detalle = exportar(t, nombre, desde, dura)
+        etapas.append(detalle)
         tiempos.append(segundos)
         time.sleep(0.5)
     total = round(dura / 1000 * fps)
-    return {**resumen([total / s for s in tiempos]), "segundos": resumen(tiempos)["mediana"], "cuadros": total}, archivo
+    return {**resumen([total / s for s in tiempos]), "segundos": resumen(tiempos)["mediana"],
+            "cuadros": total, "etapas": etapas, "tiempos_s": tiempos}, archivo
 
 
 def controles(archivo: Path, sec: dict, desde: float, dura: float, con_dibujos: bool, referencia: Path | None) -> dict[str, bool]:
@@ -64,11 +68,26 @@ def controles(archivo: Path, sec: dict, desde: float, dura: float, con_dibujos: 
     if not con_dibujos:
         hechos["igual que el original"] = float(cuadros.diferencia(salida, original).max()) < PARECIDO
         return hechos
-    marcados = (abs(salida - original[:len(salida)]) > 40).mean(axis=(1, 2))
-    hechos["los dibujos están"] = float((marcados > 0.0005).mean()) > 0.5
-    if referencia and referencia.exists():
+    # Distribuir las muestras sobre los cuadros con anotaciones, incluso si
+    # el primer dibujo empieza muy lejos del inicio. Evitar fundidos de borde.
+    activos = [n for n in range(total) if any(i <= desde + n * 1000 / fps < f for i, f in sec["dibujos"])]
+    indices = sorted({activos[int(len(activos) * p / 10)] for p in (1, 3, 5, 7, 9)}) if activos else []
+    identico = bool(referencia and referencia.exists() and filecmp.cmp(archivo, referencia, shallow=False))
+    for n in indices:
+        actual = cuadros.color(archivo, n / fps, fps)
+        fuente = cuadros.color(sec["video"], (desde + sec["desfase"]) / 1000 + n / fps, fps)
+        hechos[f"trazo en cuadro {n}"] = cuadros.hay_trazo(actual, fuente)
+        if referencia and referencia.exists() and not identico:
+            anterior = cuadros.color(referencia, n / fps, fps)
+            hechos[f"color de referencia en cuadro {n}"] = not cuadros.hay_trazo(actual, anterior) and float(abs(actual.astype("int16") - anterior).mean()) < PARECIDO
+    hechos["hay muestras con dibujos"] = bool(indices)
+    if identico:
+        hechos["idéntico byte a byte a la referencia"] = True
+    elif referencia and referencia.exists():
         previa = cuadros.leer(referencia, 0, muestra, fps)
         hechos["igual que la referencia"] = float(cuadros.diferencia(salida, previa).max()) < PARECIDO
+    elif referencia:
+        hechos["referencia disponible"] = False
     return hechos
 
 

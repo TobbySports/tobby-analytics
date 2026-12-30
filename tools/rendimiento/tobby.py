@@ -28,6 +28,9 @@ AYUDAS = """(() => {
 })()"""
 
 
+ANCHO, ALTO = 1700, 1000
+
+
 class Tobby:
     def __init__(self, puerto: int = PUERTO):
         paginas = json.load(urllib.request.urlopen(f"http://127.0.0.1:{puerto}/json", timeout=5))
@@ -37,7 +40,11 @@ class Tobby:
         self._canal = websocket.create_connection(pagina["webSocketDebuggerUrl"], origin=f"http://127.0.0.1:{puerto}", timeout=180, max_size=None)
         self._numero = 0
         # Siempre el mismo tamaño: así las medidas no dependen de la ventana.
-        self.llamar("Emulation.setDeviceMetricsOverride", width=1700, height=1000, deviceScaleFactor=1, mobile=False)
+        # Se achica al mostrarlo para que quepa en la ventana: en una pantalla menor se veía cortado.
+        self.llamar("Emulation.clearDeviceMetricsOverride")
+        time.sleep(0.3)
+        ancho, alto = json.loads(self.js("JSON.stringify([innerWidth, innerHeight])"))
+        self.llamar("Emulation.setDeviceMetricsOverride", width=ANCHO, height=ALTO, deviceScaleFactor=1, mobile=False, scale=min(1, ancho / ANCHO, alto / ALTO))
         self._preparar()
 
     def llamar(self, metodo: str, **parametros):

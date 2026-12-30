@@ -76,17 +76,26 @@ def version() -> str:
 
 def lugares(sec: dict) -> dict:
     """Dónde medir: el tramo con más dibujos y el hueco más largo sin ninguno."""
-    pasos = range(int(sec["inicio"]), int(sec["fin"]) - 4000, 250)
-    carga = lambda a: sum(max(0, min(f, a + 4000) - max(i, a)) for i, f in sec["dibujos"])
+    inicio, fin_clip = sec["inicio"], sec["fin"]
+    dibujos = sorted((max(i, inicio), min(f, fin_clip)) for i, f in sec["dibujos"]
+                      if max(i, inicio) < min(f, fin_clip))
+    ultimo = max(inicio, fin_clip - 4000)
+    pasos = [inicio + n for n in range(0, int(ultimo - inicio), 250)] + [ultimo]
+    carga = lambda a: sum(max(0, min(f, a + 4000) - max(i, a)) for i, f in dibujos)
     con = max(pasos, key=carga)
     huecos, fin = [], sec["inicio"]
-    for i, f in sec["dibujos"]:
+    for i, f in dibujos:
         huecos.append((i - fin, fin))
         fin = max(fin, f)
     huecos.append((sec["fin"] - fin, fin))
     largo, hueco = max(huecos)
-    if largo < 14_000 or not carga(con):
-        raise SystemExit("La secuencia necesita dibujos y, además, 14 segundos seguidos sin ninguno")
+    if not carga(con):
+        raise SystemExit("La secuencia necesita al menos un dibujo")
+    # Un clip puede estar cubierto por dibujos de principio a fin. Sigue siendo
+    # válido para medir la ruta con dibujos; en ese caso no inventamos un tramo
+    # «sin dibujos» y el banco lo omite explícitamente.
+    if largo < 14_000:
+        return {"con": con, "hueco": None, "libre": 0}
     return {"con": con, "hueco": hueco + 500, "libre": largo - 1000, "agregar": hueco + 2000, "lejos": hueco + 9000}
 
 
@@ -101,12 +110,17 @@ def medir_exportacion(t: Tobby, sec: dict, sitio: dict, args) -> dict:
     referencias = RESULTADOS / "referencias"
     # En un partido hay sitio para medir un minuto entero sin dibujos: ahí se nota copiar sin convertir.
     seguido = 60_000 if sitio["libre"] > 60_000 else 12_000
-    casos = [("con dibujos", sitio["con"], 4000, True, args.repeticiones), ("sin dibujos", sitio["hueco"], seguido, False, args.repeticiones),
-             ("clip completo", sec["inicio"], min(sec["fin"] - sec["inicio"], 120_000), True, 1)]
+    casos = [("con dibujos", sitio["con"], min(4000, sec["fin"] - sitio["con"]), True, args.repeticiones)]
+    if sitio["hueco"] is not None:
+        casos.append(("sin dibujos", sitio["hueco"], seguido, False, args.repeticiones))
+    else:
+        print("  sin dibujos: omitido (no hay 14 s libres)", flush=True)
+    casos.append(("clip completo", sec["inicio"], min(sec["fin"] - sec["inicio"], 120_000), True, args.repeticiones))
     escenarios, controles = {}, {}
     for nombre, desde, dura, con, veces in casos:
         medida, archivo = exportacion.medir(t, nombre.replace(" ", "-"), desde, dura, sec["fps"], veces)
         escenarios[nombre] = medida
+        print("  Etapas:", medida["etapas"], flush=True)
         print(f"  {nombre}: {medida['mediana']:.0f} cuadros/s ({medida['segundos']:.1f} s, varía {medida['dispersion']} %)", flush=True)
         guardado = lambda quien: referencias / quien / f"{nombre.replace(' ', '-')}.mp4"
         previo = guardado(args.referencia) if args.referencia else None
@@ -154,6 +168,8 @@ def abrir_copia(t: Tobby, args) -> tuple[Path, dict, dict]:
     archivo = crear_copia(Path(args.proyecto).resolve())
     sec = secuencia(archivo, args.secuencia)
     sitio = lugares(sec)
+    if sitio["hueco"] is None and getattr(args, "solo", None) != "exportacion":
+        raise SystemExit("Reproducción necesita 14 s libres. Usa medir con --solo exportacion para este clip.")
     t.abrir(str(archivo), sec["id"])
     return archivo, sec, sitio
 

@@ -38,6 +38,23 @@ def leer(video: Path | str, desde: float, cuantos: int, fps: float) -> np.ndarra
     return np.frombuffer(datos, np.uint8).reshape(-1, ALTO, ANCHO).astype(np.int16)
 
 
+def color(video: Path | str, segundo: float, fps: float) -> np.ndarray:
+    """Un cuadro RGB con el mismo redondeo temporal que leer, sin reducir a gris."""
+    entrada = max(0.0, segundo - 0.5)
+    filtro = f"fps={fps}:start_time={segundo - entrada:.6f},scale=1280:720:flags=area,format=rgb24"
+    datos = ffmpeg("-ss", f"{entrada:.6f}", "-i", video, "-an", "-sn", "-vf", filtro,
+                   "-frames:v", 1, "-f", "rawvideo", "-")
+    return np.frombuffer(datos, np.uint8).reshape(720, 1280, 3)
+
+
+def hay_trazo(salida: np.ndarray, original: np.ndarray) -> bool:
+    """Busca cambios locales intensos y conectados. El ruido aislado no cuenta."""
+    delta = np.abs(salida.astype(np.int16) - original).max(axis=2)
+    fuertes = delta > 50
+    vecinos = (fuertes[:, 1:] & fuertes[:, :-1]).sum() + (fuertes[1:] & fuertes[:-1]).sum()
+    return bool(vecinos >= 80 and fuertes.mean() < 0.2)
+
+
 def diferencia(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Diferencia media de cada cuadro, en niveles de 0 a 255."""
     n = min(len(a), len(b))

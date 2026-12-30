@@ -5,7 +5,7 @@ import numpy as np
 
 from banco import lugares
 from copia import plan
-from cuadros import desfase
+from cuadros import desfase, hay_trazo
 from reparto import parte
 from veredicto import ACEPTAR, DESCARTAR, NO_COMPARABLE, REPETIR, cumple_meta, decidir, mejora, resumen
 
@@ -90,12 +90,31 @@ class Lugares(unittest.TestCase):
         self.assertTrue(15_500 < sitio["hueco"] < sitio["agregar"] < sitio["lejos"] < 35_000)
         self.assertLess(sitio["hueco"] + sitio["libre"], 35_000)
 
-    def test_avisa_si_no_hay_donde_medir(self):
+    def test_sin_hueco_permite_exportar(self):
+        sitio = lugares({"inicio": 0, "fin": 20_000, "dibujos": [(9000, 11_000)]})
+        self.assertIsNone(sitio["hueco"])
+        self.assertNotIn("agregar", sitio)
+
+    def test_clip_cubierto_y_anotaciones_exteriores(self):
+        sitio = lugares({"inicio": 1000, "fin": 5000, "dibujos": [(0, 8000), (50000, 60000)]})
+        self.assertEqual(sitio["con"], 1000)
+        self.assertIsNone(sitio["hueco"])
+
+    def test_sin_dibujos_dentro_del_clip(self):
         with self.assertRaises(SystemExit):
-            lugares({"inicio": 0, "fin": 20_000, "dibujos": [(9000, 11_000)]})
+            lugares({"inicio": 0, "fin": 20_000, "dibujos": [(23000, 24000)]})
 
 
 class Cuadros(unittest.TestCase):
+    def test_trazo_fino_de_color_y_ruido(self):
+        original = np.zeros((100, 200, 3), dtype=np.uint8)
+        salida = original.copy()
+        salida[::5, ::5] = 120
+        self.assertFalse(hay_trazo(salida, original))
+        salida[42, 10:180] = (255, 255, 0)
+        self.assertTrue(hay_trazo(salida, original))
+        self.assertFalse(hay_trazo(salida, salida))
+
     def test_detecta_un_video_atrasado(self):
         video = np.random.default_rng(1).integers(0, 255, (40, 18, 32)).astype(np.int16)
         self.assertEqual(desfase(video, video), 0)
