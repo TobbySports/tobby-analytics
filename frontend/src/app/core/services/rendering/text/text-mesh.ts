@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { preloadFont, Text } from 'troika-three-text';
 import { DEFAULT_FONT_ID } from '../../../constants/font.constants';
+import { rememberGlyphSheet } from './shared-glyphs';
 import { getSystemFontUrl, loadSystemFonts, needsSystemFonts } from './system-fonts';
 
 /**
@@ -85,7 +86,10 @@ export const createTroikaText: TextMeshFactory = () => {
   text.sdfGlyphSize = TextGlyphSize;
   const events = text as unknown as { addEventListener(type: string, listener: () => void): void };
   events.addEventListener('syncstart', () => PendingTexts.count++);
-  events.addEventListener('synccomplete', () => PendingTexts.count--);
+  events.addEventListener('synccomplete', () => {
+    PendingTexts.count--;
+    rememberGlyphSheet(text);
+  });
   return text;
 };
 

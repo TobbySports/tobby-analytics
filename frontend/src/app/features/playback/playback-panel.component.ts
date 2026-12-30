@@ -1534,6 +1534,12 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     this._resizeObserver?.disconnect();
     this._canvasController?.tearDown();
     this._canvasController = null;
+    // Suelta el archivo ya: quitado de la pantalla, el navegador lo guardaba hasta su siguiente limpieza.
+    const video = this._video()?.nativeElement;
+    if (video) {
+      video.removeAttribute('src');
+      video.load();
+    }
     if (!this.preview()) this.session.attach(null, null);
   }
 

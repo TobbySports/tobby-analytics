@@ -19,6 +19,7 @@ import {
 } from './camera.utils';
 import { compareRenderObjects, computeRenderOrder, MediaVideoComponents, needsNewScene } from './render-order.utils';
 import type { PitchOptics } from './pitch-optics';
+import { releaseGlyphSheets } from './text/shared-glyphs';
 import { LensPass } from './lens-pass';
 import { Point2, RendererUserData, SceneUserData } from './rendering.model';
 
@@ -189,6 +190,8 @@ export class RenderEngine {
     this._backgroundScene?.clear();
     this._backgroundScene = null;
     this._backgroundColor = null;
+    // Antes de apagar la gráfica: si no, las letras compartidas la mantienen viva.
+    if (this._gpu) releaseGlyphSheets();
     this._gpu?.dispose();
     if (forceContextLoss) this._gpu?.forceContextLoss?.();
     this._gpu = null;
