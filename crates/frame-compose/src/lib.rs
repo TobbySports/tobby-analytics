@@ -109,12 +109,15 @@ impl Picture<'_> {
     /// sRGB de un píxel; el color, a media resolución, se suaviza como en la GPU.
     fn rgb(&self, x: usize, y: usize) -> [f32; 3] {
         let (cw, ch) = (self.width / 2, self.height / 2);
-        let (px, py) = ((x as f32 - 0.5) / 2.0, (y as f32 - 0.5) / 2.0);
-        let (fx, fy) = (px.floor(), py.floor());
-        let (tx, ty) = (px - fx, py - fy);
-        let clamp = |v: f32, max: usize| (v.max(0.0) as usize).min(max - 1);
-        let (x0, x1) = (clamp(fx, cw), clamp(fx + 1.0, cw));
-        let (y0, y1) = (clamp(fy, ch), clamp(fy + 1.0, ch));
+        // El punto de color cae entre dos píxeles: a 1/4 del más cercano y 3/4 del otro. Con
+        // enteros da lo mismo que `(x - 0.5) / 2` y su parte entera, que son lentos.
+        let near = |v: usize, max: usize| {
+            let (first, t) = if v % 2 == 0 { ((v / 2).saturating_sub(1), 0.75) } else { (v / 2, 0.25) };
+            // En el primer píxel los dos vecinos son el mismo punto.
+            let second = if v == 0 { 0 } else { first + 1 };
+            (first.min(max - 1), second.min(max - 1), t)
+        };
+        let ((x0, x1, tx), (y0, y1, ty)) = (near(x, cw), near(y, ch));
         let sample = |plane: &[u8]| {
             let at = |x: usize, y: usize| f32::from(plane[y * cw + x]);
             (lerp(
@@ -147,7 +150,8 @@ struct Mask<'a> {
 }
 
 impl<'a> Mask<'a> {
-    fn new(picture: Picture<'a>, grass: &'a Grass, layer: &Layer<'_>, top: usize) -> Self {
+    /// `zone`: lo que se va a preguntar (x, y, ancho y alto, en píxeles del cuadro).
+    fn new(picture: Picture<'a>, grass: &'a Grass, zone: (usize, usize, usize, usize)) -> Self {
         let resolution = if grass.resolution.is_finite() {
             grass.resolution.clamp(0.05, 1.0)
         } else {
@@ -165,8 +169,8 @@ impl<'a> Mask<'a> {
             let last = (((from + size) as f32 * scale).ceil() as usize + reach).min(mask);
             (first, last.max(first + 1) - first)
         };
-        let (x, w) = span(layer.x, layer.width, picture.width, width);
-        let (y, h) = span(top, layer.height, picture.height, height);
+        let (x, w) = span(zone.0, zone.2, picture.width, width);
+        let (y, h) = span(zone.1, zone.3, picture.height, height);
         Self {
             picture,
             grass,
@@ -203,12 +207,14 @@ impl<'a> Mask<'a> {
             ));
         }
         // La máscara de la GPU guarda 8 bits.
-        (alpha * 255.0).round() / 255.0
+        f32::from((alpha * 255.0 + 0.5) as u8) / 255.0
     }
 
-    fn texel(&mut self, x: isize, y: isize) -> f32 {
-        let x = x.clamp(0, self.width as isize - 1) as usize;
-        let y = y.clamp(0, self.height as isize - 1) as usize;
+    fn taps_down(&self, y: usize) -> Taps {
+        Taps::new(y, self.picture.height, self.height, self.grass.blur.max(0.0))
+    }
+
+    fn texel(&mut self, x: usize, y: usize) -> f32 {
         let (ax, ay, aw, ah) = self.area;
         if x < ax || y < ay || x >= ax + aw || y >= ay + ah {
             return self.solid(x, y);
@@ -219,50 +225,81 @@ impl<'a> Mask<'a> {
         }
         self.values[at]
     }
+}
 
-    /// Entre los cuatro puntos más cercanos, como la textura de la máscara.
-    fn sample(&mut self, x: f32, y: f32) -> f32 {
-        let (fx, fy) = (x.floor(), y.floor());
-        let (tx, ty) = (x - fx, y - fy);
-        let (ix, iy) = (fx as isize, fy as isize);
-        let a = self.texel(ix, iy);
-        if tx < 1e-4 && ty < 1e-4 {
-            return a;
-        }
-        let (b, c, d) = (
-            self.texel(ix + 1, iy),
-            self.texel(ix, iy + 1),
-            self.texel(ix + 1, iy + 1),
-        );
-        lerp(lerp(a, b, tx), lerp(c, d, tx), ty)
-    }
+/// Puntos de la máscara, en un sentido, que pesan en un píxel: el desenfoque 1-2-1 leído entre
+/// puntos, con los repetidos ya sumados. En los dos sentidos multiplicados dan `Mask::covered`.
+#[derive(Clone, Copy, Default)]
+struct Taps {
+    points: [(usize, f32); 6],
+    count: usize,
+}
 
-    /// Cuánto tapa el video al dibujo en ese píxel.
-    fn covered(&mut self, x: usize, y: usize) -> f32 {
-        let same = self.width == self.picture.width && self.height == self.picture.height;
-        let (mx, my) = if same {
-            (x as f32, y as f32)
+impl Taps {
+    fn new(pixel: usize, full: usize, mask: usize, blur: f32) -> Self {
+        let center = if full == mask {
+            pixel as f32
         } else {
-            (
-                (x as f32 + 0.5) * self.width as f32 / self.picture.width as f32 - 0.5,
-                (y as f32 + 0.5) * self.height as f32 / self.picture.height as f32 - 0.5,
-            )
+            (pixel as f32 + 0.5) * mask as f32 / full as f32 - 0.5
         };
-        let r = self.grass.blur.max(0.0);
-        if same && r.fract() == 0.0 {
-            // Lo normal: cada muestra cae justo en un punto de la máscara.
-            let (x, y, r) = (x as isize, y as isize, r as isize);
-            let mut row =
-                |y: isize| self.texel(x - r, y) + 2.0 * self.texel(x, y) + self.texel(x + r, y);
-            return (row(y - r) + 2.0 * row(y) + row(y + r)) / 16.0;
-        }
-        let mut sum = 0.0;
-        for (dy, wy) in [(-r, 1.0), (0.0, 2.0), (r, 1.0)] {
-            for (dx, wx) in [(-r, 1.0), (0.0, 2.0), (r, 1.0)] {
-                sum += wx * wy * self.sample(mx + dx, my + dy);
+        let mut taps = Self::default();
+        for (offset, weight) in [(-blur, 0.25), (0.0, 0.5), (blur, 0.25)] {
+            let at = center + offset;
+            let t = at - at.floor();
+            for (point, share) in [(at.floor(), 1.0 - t), (at.floor() + 1.0, t)] {
+                if share > 0.0 {
+                    taps.add((point.max(0.0) as usize).min(mask - 1), weight * share);
+                }
             }
         }
-        sum / 16.0
+        taps
+    }
+
+    fn add(&mut self, point: usize, weight: f32) {
+        if let Some(known) = self.points[..self.count].iter_mut().find(|p| p.0 == point) {
+            known.1 += weight;
+        } else {
+            self.points[self.count] = (point, weight);
+            self.count += 1;
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
+        self.points[..self.count].iter().copied()
+    }
+}
+
+/// Sumas a lo ancho de cada fila de la máscara, guardadas al calcularlas: las filas vecinas de la
+/// imagen usan casi las mismas, y sin guardarlas cada píxel leía 36 puntos.
+struct RowSums {
+    columns: Vec<Taps>,
+    first_row: usize,
+    values: Vec<f32>,
+}
+
+impl RowSums {
+    fn new(mask: &Mask<'_>, left: usize, width: usize) -> Self {
+        let blur = mask.grass.blur.max(0.0);
+        let (_, first_row, _, rows) = mask.area;
+        Self {
+            columns: (left..left + width).map(|x| Taps::new(x, mask.picture.width, mask.width, blur)).collect(),
+            first_row,
+            values: vec![f32::NAN; rows * width],
+        }
+    }
+
+    /// Cuánto tapa el video al dibujo en la columna `x` de la capa.
+    fn covered(&mut self, mask: &mut Mask<'_>, x: usize, down: &Taps) -> f32 {
+        let width = self.columns.len();
+        down.iter()
+            .map(|(row, weight)| {
+                let known = &mut self.values[(row - self.first_row) * width + x];
+                if known.is_nan() {
+                    *known = self.columns[x].iter().map(|(column, share)| share * mask.texel(column, row)).sum();
+                }
+                weight * *known
+            })
+            .sum()
     }
 }
 
@@ -345,13 +382,27 @@ pub fn compose(
             return Err("la capa de dibujos no cabe en el cuadro".into());
         }
     }
-    for layer in layers {
-        blend(frame, width, height, layer, grass);
+    for layer in layers.iter().filter(|layer| !layer.rgba.is_empty()) {
+        blend(frame, width, height, layer, grass, mask_workers(layer));
     }
     Ok(())
 }
 
-fn blend(frame: &mut [u8], width: usize, height: usize, layer: &Layer<'_>, grass: &Grass) {
+/// Hilos para medir qué tapa cada jugador: uno en dibujos chicos, hasta cuatro en los grandes
+/// (una zona de media cancha a 1080p). La mitad del equipo queda para FFmpeg.
+fn mask_workers(layer: &Layer<'_>) -> usize {
+    let available = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
+    available.min(1 + layer.width * layer.height / 100_000)
+}
+
+fn blend(
+    frame: &mut [u8],
+    width: usize,
+    height: usize,
+    layer: &Layer<'_>,
+    grass: &Grass,
+    workers: usize,
+) {
     let top = height - layer.bottom - layer.height;
     let stride = layer.width * 4;
     // Filas del trozo contadas desde arriba.
@@ -367,70 +418,103 @@ fn blend(frame: &mut [u8], width: usize, height: usize, layer: &Layer<'_>, grass
     let covered = (layer.under && !grass.colors.is_empty()).then(|| {
         let (luma, chroma) = frame.split_at(width * height);
         let (u, v) = chroma.split_at(width * height / 4);
-        let mut mask = Mask::new(
-            Picture {
-                luma,
-                u,
-                v,
-                width,
-                height,
-            },
-            grass,
-            layer,
-            top,
-        );
         let mut out = vec![0.0f32; layer.width * layer.height];
-        for y in 0..layer.height {
-            let (from, to) = spans[y / 2];
-            let row = row_of(y);
-            for x in from * 2..to * 2 {
-                if row[x * 4 + 3] != 0 {
-                    out[y * layer.width + x] = mask.covered(layer.x + x, top + y);
+        // Pares de filas por franja: cada hilo mide la suya con su propia máscara.
+        let pairs = (layer.height / 2).div_ceil(workers.max(1)).max(1);
+        let measure = |band: usize, out: &mut [f32]| {
+            let first = band * pairs * 2;
+            let picture = Picture { luma, u, v, width, height };
+            let mut mask = Mask::new(picture, grass, (layer.x, top + first, layer.width, out.len() / layer.width));
+            let mut sums = RowSums::new(&mask, layer.x, layer.width);
+            for (dy, line) in out.chunks_exact_mut(layer.width).enumerate() {
+                let y = first + dy;
+                let (from, to) = spans[y / 2];
+                let row = row_of(y);
+                let across = mask.taps_down(top + y);
+                for x in from * 2..to * 2 {
+                    if row[x * 4 + 3] != 0 {
+                        line[x] = sums.covered(&mut mask, x, &across);
+                    }
                 }
             }
-        }
+        };
+        let measure = &measure;
+        std::thread::scope(|scope| {
+            let mut bands = out.chunks_mut(pairs * 2 * layer.width).enumerate();
+            let own = bands.next();
+            for (band, out) in bands {
+                scope.spawn(move || measure(band, out));
+            }
+            if let Some((band, out)) = own {
+                measure(band, out);
+            }
+        });
         out
     });
     let (luma, chroma) = frame.split_at_mut(width * height);
     let (u, v) = chroma.split_at_mut(width * height / 4);
     let byte = |value: f32| (value + 0.5).clamp(0.0, 255.0) as u8;
-    for (by, &(from, to)) in spans.iter().enumerate() {
-        let rows = [row_of(by * 2), row_of(by * 2 + 1)];
-        for bx in from..to {
-            // Bloque de 2×2: comparte un punto de color.
-            let mut sum = [0.0f32; 4];
-            for (dy, row) in rows.iter().enumerate() {
-                for dx in 0..2 {
-                    let (x, y) = (bx * 2 + dx, by * 2 + dy);
-                    let pixel = &row[x * 4..x * 4 + 4];
-                    if pixel[3] == 0 {
-                        continue;
-                    }
-                    let seen = covered
-                        .as_ref()
-                        .map_or(1.0, |c| 1.0 - c[y * layer.width + x])
-                        / 255.0;
-                    let c = [0, 1, 2, 3].map(|k| f32::from(pixel[k]) * seen);
-                    let l = &mut luma[(top + y) * width + layer.x + x];
-                    *l = byte(f32::from(*l) * (1.0 - c[3]) + 16.0 * c[3] + 219.0 * brightness(&c));
-                    for k in 0..4 {
-                        sum[k] += c[k] * 0.25;
+    // Cada hilo pinta una franja de pares de filas: no comparten ni luz ni color.
+    let pairs = (layer.height / 2).div_ceil(workers.max(1)).max(1);
+    let paint = |band: usize, luma: &mut [u8], u: &mut [u8], v: &mut [u8]| {
+        let first = band * pairs;
+        for (row, &(from, to)) in spans[first..].iter().take(luma.len() / (width * 2)).enumerate() {
+            let by = first + row;
+            let rows = [row_of(by * 2), row_of(by * 2 + 1)];
+            for bx in from..to {
+                // Bloque de 2×2: comparte un punto de color.
+                let mut sum = [0.0f32; 4];
+                for (dy, line) in rows.iter().enumerate() {
+                    for dx in 0..2 {
+                        let (x, y) = (bx * 2 + dx, by * 2 + dy);
+                        let pixel = &line[x * 4..x * 4 + 4];
+                        if pixel[3] == 0 {
+                            continue;
+                        }
+                        let seen = covered
+                            .as_ref()
+                            .map_or(1.0, |c| 1.0 - c[y * layer.width + x])
+                            / 255.0;
+                        let c = [0, 1, 2, 3].map(|k| f32::from(pixel[k]) * seen);
+                        let l = &mut luma[(row * 2 + dy) * width + layer.x + x];
+                        *l = byte(f32::from(*l) * (1.0 - c[3]) + 16.0 * c[3] + 219.0 * brightness(&c));
+                        for k in 0..4 {
+                            sum[k] += c[k] * 0.25;
+                        }
                     }
                 }
+                if sum[3] <= 0.0 {
+                    continue;
+                }
+                let y = brightness(&sum);
+                let i = row * (width / 2) + layer.x / 2 + bx;
+                u[i] = byte(
+                    f32::from(u[i]) * (1.0 - sum[3]) + 128.0 * sum[3] + 224.0 * (sum[2] - y) / 1.8556,
+                );
+                v[i] = byte(
+                    f32::from(v[i]) * (1.0 - sum[3]) + 128.0 * sum[3] + 224.0 * (sum[0] - y) / 1.5748,
+                );
             }
-            if sum[3] <= 0.0 {
-                continue;
-            }
-            let y = brightness(&sum);
-            let i = (top / 2 + by) * (width / 2) + layer.x / 2 + bx;
-            u[i] = byte(
-                f32::from(u[i]) * (1.0 - sum[3]) + 128.0 * sum[3] + 224.0 * (sum[2] - y) / 1.8556,
-            );
-            v[i] = byte(
-                f32::from(v[i]) * (1.0 - sum[3]) + 128.0 * sum[3] + 224.0 * (sum[0] - y) / 1.5748,
-            );
         }
-    }
+    };
+    let paint = &paint;
+    let luma = &mut luma[top * width..][..layer.height * width];
+    let from = top / 2 * (width / 2);
+    let rows = from..from + layer.height / 2 * (width / 2);
+    let step = pairs * (width / 2);
+    std::thread::scope(|scope| {
+        let mut bands = luma
+            .chunks_mut(step * 4)
+            .zip(u[rows.clone()].chunks_mut(step).zip(v[rows].chunks_mut(step)))
+            .enumerate();
+        let own = bands.next();
+        for (band, (luma, (u, v))) in bands {
+            scope.spawn(move || paint(band, luma, u, v));
+        }
+        if let Some((band, (luma, (u, v)))) = own {
+            paint(band, luma, u, v);
+        }
+    });
 }
 
 /// Primer píxel con opacidad de la fila y el siguiente al último (vacía: `(ancho, 0)`).
@@ -609,6 +693,140 @@ mod tests {
         .unwrap();
         assert_eq!(frame[8 * w + 100], 235);
         assert_eq!(frame[8 * w + 1800], before[8 * w + 1800]);
+    }
+
+    #[test]
+    fn repartir_la_mascara_entre_hilos_no_cambia_la_imagen() {
+        let (width, height) = (320, 180);
+        // Césped con manchas de otro color (los jugadores), en todo el cuadro.
+        let mut video = plain(width, height, [0.2, 0.5, 0.15]);
+        for (i, value) in video.iter_mut().enumerate() {
+            if (i / 7 + i / (width * 5)) % 4 == 0 {
+                *value = value.wrapping_add((i % 90) as u8);
+            }
+        }
+        let rgba: Vec<u8> = (0..300 * 150).flat_map(|i| if i % 11 == 0 { [0; 4] } else { [90, 40, 10, 160] }).collect();
+        let layer = Layer { under: true, x: 10, bottom: 12, width: 300, height: 150, rgba: &rgba };
+        for resolution in [1.0, 0.33] {
+            for blur in [1.0, 1.5] {
+                let grass = Grass { blur, resolution, ..grass() };
+                let painted = |workers: usize| {
+                    let mut frame = video.clone();
+                    blend(&mut frame, width, height, &layer, &grass, workers);
+                    frame
+                };
+                let single = painted(1);
+                assert_ne!(single, video);
+                for workers in [2, 3, 4, 200] {
+                    assert!(painted(workers) == single, "con {workers} hilos cambia la imagen");
+                }
+            }
+        }
+    }
+
+    /// La cuenta directa, punto por punto: la referencia de `RowSums`.
+    impl Mask<'_> {
+        fn at(&mut self, x: isize, y: isize) -> f32 {
+            self.texel(x.clamp(0, self.width as isize - 1) as usize, y.clamp(0, self.height as isize - 1) as usize)
+        }
+
+        /// Entre los cuatro puntos más cercanos, como la textura de la máscara.
+        fn sample(&mut self, x: f32, y: f32) -> f32 {
+            let (fx, fy) = (x.floor(), y.floor());
+            let (tx, ty) = (x - fx, y - fy);
+            let (ix, iy) = (fx as isize, fy as isize);
+            let a = self.at(ix, iy);
+            if tx < 1e-4 && ty < 1e-4 {
+                return a;
+            }
+            let (b, c, d) = (
+                self.at(ix + 1, iy),
+                self.at(ix, iy + 1),
+                self.at(ix + 1, iy + 1),
+            );
+            lerp(lerp(a, b, tx), lerp(c, d, tx), ty)
+        }
+
+        /// Cuánto tapa el video al dibujo en ese píxel.
+        fn covered(&mut self, x: usize, y: usize) -> f32 {
+            let same = self.width == self.picture.width && self.height == self.picture.height;
+            let (mx, my) = if same {
+                (x as f32, y as f32)
+            } else {
+                (
+                    (x as f32 + 0.5) * self.width as f32 / self.picture.width as f32 - 0.5,
+                    (y as f32 + 0.5) * self.height as f32 / self.picture.height as f32 - 0.5,
+                )
+            };
+            let r = self.grass.blur.max(0.0);
+            if same && r.fract() == 0.0 {
+                // Lo normal: cada muestra cae justo en un punto de la máscara.
+                let (x, y, r) = (x as isize, y as isize, r as isize);
+                let mut row =
+                    |y: isize| self.at(x - r, y) + 2.0 * self.at(x, y) + self.at(x + r, y);
+                return (row(y - r) + 2.0 * row(y) + row(y + r)) / 16.0;
+            }
+            let mut sum = 0.0;
+            for (dy, wy) in [(-r, 1.0), (0.0, 2.0), (r, 1.0)] {
+                for (dx, wx) in [(-r, 1.0), (0.0, 2.0), (r, 1.0)] {
+                    sum += wx * wy * self.sample(mx + dx, my + dy);
+                }
+            }
+            sum / 16.0
+        }
+    }
+
+    #[test]
+    fn las_sumas_guardadas_dan_lo_mismo_que_la_cuenta_directa() {
+        for (width, height) in [(1280, 720), (1920, 1080)] {
+            let mut video = plain(width, height, [0.2, 0.5, 0.15]);
+            for (i, value) in video.iter_mut().enumerate() {
+                *value = value.wrapping_add((i * 7919 % 61) as u8);
+            }
+            let picture = |video: &'static [u8]| Picture {
+                luma: &video[..width * height],
+                u: &video[width * height..width * height * 5 / 4],
+                v: &video[width * height * 5 / 4..],
+                width,
+                height,
+            };
+            let video: &'static [u8] = video.leak();
+            for blur in [0.0, 1.0, 1.5, 3.0] {
+                let grass = Grass { blur, resolution: 0.33, ..grass() };
+                // Esquinas y centro: en los bordes las lecturas se repiten.
+                for (left, top) in [(0, 0), (width - 60, height - 40), (400, 300)] {
+                    let zone = (left, top, 60, 40);
+                    let (mut direct, mut mask) = (Mask::new(picture(video), &grass, zone), Mask::new(picture(video), &grass, zone));
+                    let mut sums = RowSums::new(&mask, left, 60);
+                    for y in top..top + 40 {
+                        let down = mask.taps_down(y);
+                        for x in 0..60 {
+                            let (a, b) = (direct.covered(left + x, y), sums.covered(&mut mask, x, &down));
+                            assert!((a - b).abs() < 2e-3, "{width}: {x},{y} desenfoque {blur}: {a} y {b}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Una zona de media cancha a 1080p: `cargo test -p frame-compose -- --ignored --nocapture tarda`.
+    #[test]
+    #[ignore = "mide tiempos"]
+    fn cuanto_tarda_una_zona_grande() {
+        let (width, height) = (1920, 1080);
+        let video = plain(width, height, [0.2, 0.5, 0.15]);
+        let rgba = [90u8, 40, 10, 160].repeat(1600 * 700);
+        let layer = Layer { under: true, x: 100, bottom: 100, width: 1600, height: 700, rgba: &rgba };
+        let grass = Grass { blur: 1.0, resolution: 0.33, ..grass() };
+        for workers in [1, 4] {
+            let mut frame = video.clone();
+            let start = std::time::Instant::now();
+            for _ in 0..3 {
+                blend(&mut frame, width, height, &layer, &grass, workers);
+            }
+            println!("{workers} hilos: {:.0} ms por cuadro", start.elapsed().as_secs_f64() * 1000.0 / 3.0);
+        }
     }
 
     #[test]
