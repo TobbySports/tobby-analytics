@@ -97,3 +97,34 @@ describe('AutomatedTrackingDataService: dos copias del mismo proyecto', () => {
     expect(ids(service.players('m'))).toEqual([1, 2]);
   });
 });
+
+describe('AutomatedTrackingDataService: una lectura vieja que llega tarde', () => {
+  const track = (id: number) => ({ id, role: 'team0', review: [], frames: [{ frame: 0, bbox: { x1: 1, y1: 1, x2: 9, y2: 9 }, interpolated: false }] });
+  const text = JSON.stringify({ version: 1, segmentStartMs: 0, tracks: { fps: 25, width: 1280, height: 720, tracks: [track(1), track(2), track(3)], stats: {} } });
+  const target = { workspace: { id: 'ws', folderPath: 'C:/p' }, timeline: { _id: 't', start: 0, end: 800, medias: [{ id: 'm', video: { filePath: 'v.mp4' } }] } } as unknown as WorkspaceTimeline;
+  const ids = (file: { tracks: { tracks: { id: number }[] } } | null) => file?.tracks.tracks.map((t) => t.id);
+
+  it('no deshace una corrección ni la borra del archivo al hacer la siguiente', async () => {
+    let saved = text;
+    let slow: ((content: string) => void) | null = null;
+    let hold = false;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      const { path, content } = (args ?? {}) as { path: string; content: string };
+      if (command === 'path_exists') return path.endsWith('.jugadores.json');
+      if (command === 'write_text_file') saved = content;
+      if (command === 'read_text_file') return hold ? new Promise<string>((resolve) => (slow = resolve)) : saved;
+      return null;
+    });
+    const service = TestBed.inject(AutomatedTrackingDataService);
+    await service.load(target);
+    hold = true;
+    const late = service.load(target);
+    await vi.waitFor(() => expect(slow).not.toBeNull());
+    await service.removeTrack(target, 2);
+    slow!(text);
+    expect(ids(await late)).toEqual([1, 3]);
+    expect(ids(service.result('m'))).toEqual([1, 3]);
+    await service.removeTrack(target, 3);
+    expect(ids(JSON.parse(saved))).toEqual([1]);
+  });
+});

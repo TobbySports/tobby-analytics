@@ -113,6 +113,10 @@ Las filas de flujos funcionales son pendientes de comprobación, no errores conf
 7. Realizar una ronda corta por flujo de interfaz y medir memoria de proyectos grandes.
 8. Ampliar aceleración a otras figuras y equipos, usando los criterios visuales ya fijados.
 
+## Revisión posterior de los siete riesgos (30 de diciembre de 2026)
+
+Ver [auditoría de siete puntos](auditoria-siete-puntos-2026-12-30.md). Se comprobaron las mejoras actuales con 293 pruebas existentes correctas. Dos pruebas adicionales reproducen un fallo de publicación de lecturas antiguas de calibración del mismo medio (S7-01), diferente del cruce entre proyectos ya corregido. No se deben reabrir como funcionalidades ausentes los otros arreglos que el informe confirma.
+
 ## Límites y coste de esta auditoría
 
 Se usaron lecturas y búsquedas acotadas, inventario Git y documentación local. No se hizo un análisis de dependencias en internet, revisión de seguridad especializada ni medición actual de rendimiento. No se afirma que todas las pruebas existentes pasen hoy. Tampoco se midió el consumo total del equipo durante esta revisión.

@@ -57,6 +57,7 @@ import { ClipRecorderService } from '../../core/services/recording/clip-recorder
 import { ShortcutService } from '../../core/services/shortcut.service';
 import { StatusBarService } from '../../core/services/status-bar.service';
 import { AutomatedTrackingDataService } from '../../core/services/automated-tracking-data.service';
+import { errorText } from '../../core/utils/describe-error';
 import { describeHidden, trackIdsOf } from '../../core/services/rendering/element-settings/track-list';
 import type { WorkspaceTimeline } from '../../core/services/organizer/organizer-bridges';
 import {
@@ -1258,7 +1259,10 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const answer = await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement, { title: 'Borrar calibración de campo',
       descriptions: ['Se borrará la calibración de la cancha de este clip, con sus correcciones a mano. Para recuperarla habrá que volver a calibrarlo.', ...this.hiddenBy(target, 'field')],
       buttons: [{ id: 'cancel', label: 'Cancelar', isDefault: true }, { id: 'ok', label: 'Borrar' }] });
-    if (answer.actionType === 'ok') await this.fieldTracking.remove(target);
+    if (answer.actionType !== 'ok') return;
+    // El aviso de un intento anterior ya no vale.
+    this.statusBar.unsetMessage('field-tracking');
+    await this.fieldTracking.remove(target).catch((error) => this.statusBar.setMessage('field-tracking', errorText(error)));
   }
 
   /** Ver o cambiar lo que mide la cancha, o medirla otra vez con el video. */
@@ -1353,7 +1357,10 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const answer = await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement, { title: 'Borrar tracking de jugadores',
       descriptions: ['Se borrarán los jugadores seguidos de este video. Para recuperarlos habrá que volver a procesar el clip.', ...this.hiddenBy(target, 'players')],
       buttons: [{ id: 'cancel', label: 'Cancelar', isDefault: true }, { id: 'ok', label: 'Borrar' }] });
-    if (answer.actionType === 'ok') await this.playerTracking.remove(target);
+    if (answer.actionType !== 'ok') return;
+    // El aviso de un intento anterior ya no vale.
+    this.statusBar.unsetMessage('clip-tracking');
+    await this.playerTracking.remove(target).catch((error) => this.statusBar.setMessage('clip-tracking', errorText(error)));
   }
 
   protected runCommand(command: TimelineCommand): void {

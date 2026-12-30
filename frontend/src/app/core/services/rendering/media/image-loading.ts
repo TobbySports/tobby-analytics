@@ -53,3 +53,37 @@ export async function loadAnimatedFrames(url: string, path: string, decoder: Fra
     image.close();
   }
 }
+
+/** Qué imágenes de los dibujos siguen cargando y cuáles no se pudieron cargar. La exportación no sale sin ellas. */
+export class ImageLoads {
+  private readonly _loading = new Map<string, number>();
+  private readonly _failed = new Set<string>();
+
+  async track<T>(path: string, load: () => Promise<T>): Promise<T> {
+    this._loading.set(path, (this._loading.get(path) ?? 0) + 1);
+    try {
+      const result = await load();
+      this._failed.delete(path);
+      return result;
+    } catch (error) {
+      this._failed.add(path);
+      throw error;
+    } finally {
+      const left = this._loading.get(path)! - 1;
+      if (left) this._loading.set(path, left); else this._loading.delete(path);
+    }
+  }
+
+  /** Si no hay nada cargando ni fallido, no hay nada que mirar. */
+  get settled(): boolean {
+    return !this._loading.size && !this._failed.size;
+  }
+
+  loading(paths: ReadonlySet<string>): string | null {
+    return [...this._loading.keys()].find((path) => paths.has(path)) ?? null;
+  }
+
+  failed(paths: ReadonlySet<string>): string | null {
+    return [...this._failed].find((path) => paths.has(path)) ?? null;
+  }
+}

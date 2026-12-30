@@ -5,6 +5,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TrackRoleColors } from '../constants/tracking-data.constants';
 import { joinPath } from '../libs/path';
 import type { TimelineMedia } from '../models/database/media.model';
+import { messageOf } from '../utils/describe-error';
+import { LatestRead } from '../utils/latest-read';
 import { OpenCopies, mediaIdOf } from '../utils/open-copies';
 import { ResultHolds } from '../utils/result-holds';
 import { getAbsolutePath } from '../utils/workspace.utils';
@@ -156,11 +158,13 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   /** Medias cuyo proceso en curso es un tramo (se suma al resultado al terminar). */
   private readonly _segments = new Set<string>();
   private readonly _copies = new OpenCopies();
+  private readonly _reads = new LatestRead<PlayerTrackingFile>((key) => this.result(key));
   /** Los paneles y la exportación que usan cada resultado; un proceso en curso también lo necesita al terminar. */
   private readonly _holds = new ResultHolds((id) => this._dropResults(id), (id) => [...this._pending.keys(), ...this._followPending.keys()].some((key) => mediaIdOf(key) === id));
   /** Estados anteriores de cada resultado, para deshacer correcciones. */
   private readonly _undo = new Map<string, string[]>();
   private readonly _applying = new Map<string, Promise<void>>();
+  private readonly _merging = new Map<string, Promise<boolean>>();
   private readonly _selected = signal<number | null>(null);
   private readonly _anchored = signal<ReadonlySet<number>>(new Set());
   private readonly _follows = signal<ReadonlyMap<string, FollowJob>>(new Map());
@@ -311,7 +315,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     if (!media || !previous) return;
     const file = JSON.parse(previous) as PlayerTrackingFile;
     await invoke('write_text_file', { path: this.trackingPath(target, media), content: previous });
-    this._setResult(this._key(target, media), loadedOf(file));
+    this._setEdited(this._key(target, media), file);
   }
 
   private async _edit(target: WorkspaceTimeline, what: string, change: (file: PlayerTrackingFile) => void, create?: { width: number; height: number }): Promise<void> {
@@ -330,11 +334,20 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     recomputeStats(file);
     await invoke('write_text_file', { path: this.trackingPath(target, media), content: JSON.stringify(file) });
     if (before) this._pushUndo(this._key(target, media), before);
-    this._setResult(this._key(target, media), loadedOf(file));
+    this._setEdited(this._key(target, media), file);
   }
 
   private _key(target: WorkspaceTimeline, media: TimelineMedia): string {
     return this._copies.key(target.workspace.folderPath, media.id);
+  }
+
+  /**
+   * Lo corregido vale más que cualquier lectura en curso: si llegara una vieja, la siguiente
+   * corrección se guardaría sobre ella y se perdería esta.
+   */
+  private _setEdited(key: string, file: PlayerTrackingFile): void {
+    this._reads.discard(key);
+    this._setResult(key, loadedOf(file));
   }
 
   /** Nadie usa ese video: se suelta el resultado de todas sus copias. */
@@ -442,7 +455,16 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   }
 
   /** Suma al resultado un tramo que quedó escrito (al terminar, o al abrir si se recargó la ventana). */
-  private async _mergePendingSegment(target: WorkspaceTimeline, media: TimelineMedia): Promise<boolean> {
+  private _mergePendingSegment(target: WorkspaceTimeline, media: TimelineMedia): Promise<boolean> {
+    const key = this._key(target, media);
+    const running = this._merging.get(key);
+    if (running) return running;
+    const work = this._mergeSegment(target, media).finally(() => this._merging.delete(key));
+    this._merging.set(key, work);
+    return work;
+  }
+
+  private async _mergeSegment(target: WorkspaceTimeline, media: TimelineMedia): Promise<boolean> {
     const segmentPath = this.segmentPath(target, media);
     if (!(await invoke<boolean>('path_exists', { path: segmentPath }).catch(() => false))) return false;
     const segment = JSON.parse(await invoke<string>('read_text_file', { path: segmentPath })) as PlayerTrackingFile;
@@ -555,19 +577,16 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     const media = target.timeline.medias[0];
     if (!media) return null;
     const path = this.trackingPath(target, media);
-    await this._resume(target, this._key(target, media), path);
-    if (!this.isRunning(this._key(target, media))) {
-      await this._applyDetected(target, media).catch((error) => console.warn('No se pudo aplicar la detección', error));
-      await this._mergePendingSegment(target, media).catch((error) => console.warn('No se pudo sumar el tramo', error));
-    }
-    const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
-    if (!exists) {
-      this._setResult(this._key(target, media), null);
-      return null;
-    }
-    const file = JSON.parse(await invoke<string>('read_text_file', { path })) as PlayerTrackingFile;
-    this._setResult(this._key(target, media), loadedOf(file));
-    return file;
+    const key = this._key(target, media);
+    return this._reads.run(key, async () => {
+      await this._resume(target, key, path);
+      if (!this.isRunning(key)) {
+        await this._applyDetected(target, media).catch((error) => console.warn('No se pudo aplicar la detección', error));
+        await this._mergePendingSegment(target, media).catch((error) => console.warn('No se pudo sumar el tramo', error));
+      }
+      const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
+      return exists ? (JSON.parse(await invoke<string>('read_text_file', { path })) as PlayerTrackingFile) : null;
+    }, (file) => this._setResult(key, file && loadedOf(file)));
   }
 
   /**
@@ -602,7 +621,17 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   async remove(target: WorkspaceTimeline): Promise<void> {
     const media = target.timeline.medias[0];
     if (!media) return;
-    for (const path of [this.trackingPath(target, media), this.detectedPath(target, media)]) await invoke('remove_path', { path }).catch(() => undefined);
+    const key = this._key(target, media);
+    if (this.isRunning(key) || this.isFollowing(key)) throw new Error('No se pudieron borrar los jugadores: todavía se están detectando. Cancélalo antes');
+    this._reads.discard(key);
+    // Si justo se estaba sumando un resultado, lo escribiría después de borrar.
+    await Promise.allSettled([this._applying.get(key), this._merging.get(key)]);
+    // Primero lo que quedó sin sumar (si no, los jugadores reaparecerían al abrir) y al final el
+    // resultado: si algo falla, los jugadores siguen en pantalla y en el disco.
+    for (const path of [this.segmentPath(target, media), this.detectedPath(target, media), this.trackingPath(target, media)]) {
+      await invoke('remove_path', { path }).catch((error) => { throw new Error(`No se pudieron borrar los jugadores: ${messageOf(error)}`); });
+    }
+    this._reads.discard(key);
     this._setResult(this._key(target, media), null);
     const jobs = new Map(this._jobs());
     jobs.delete(this._key(target, media));
