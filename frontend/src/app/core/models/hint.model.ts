@@ -1,13 +1,9 @@
-// Portado de Metrica Nexus: core/models/hint.model.ts
-export { HintType, HintCollectionType };
-enum HintType {
-  ImportMedia = 'import-media',
-  FieldTracking = 'field-tracking',
-  TrimmingClips = 'trimming-clips',
-  AddVisualizations = 'add-visualizations',
-  ElementsSettingsPanel = 'elements-settings-panel',
-  PlayerTracking = 'player-tracking',
+/** Consejos que se muestran la primera vez. */
+export enum HintType {
+  ImportMedia = 'import-media', TrimmingClips = 'trimming-clips', FieldTracking = 'field-tracking', PlayerTracking = 'player-tracking',
+  AddVisualizations = 'add-visualizations', ElementsSettingsPanel = 'elements-settings-panel',
 }
-enum HintCollectionType {
+
+export enum HintCollectionType {
   OpenClip = 'open-clip',
 }

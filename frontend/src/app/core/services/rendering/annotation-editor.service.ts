@@ -196,7 +196,7 @@ export class AnnotationEditorService {
     return this._all(target).filter((item) => item.type !== AnnotationType.Pause);
   }
 
-  /** Las pausas de la secuencia (anotaciones de tipo pausa, como en Metrica). */
+  /** Las pausas de la secuencia (anotaciones de tipo pausa). */
   pauses(target: WorkspaceTimeline): AnnotationDocument[] {
     return this._all(target).filter((item) => item.type === AnnotationType.Pause).sort((a, b) => a.startTime - b.startTime);
   }
@@ -224,7 +224,7 @@ export class AnnotationEditorService {
   }
 
   /**
-   * Pausa en `time` (como Metrica): el video queda quieto `duration` ms, lo
+   * Pausa en `time`: el video queda quieto `duration` ms, lo
    * que empieza después se corre y lo que la contiene se alarga, y la secuencia
    * dura eso más. Un solo paso de deshacer. Devuelve el id de la pausa.
    */
@@ -330,7 +330,7 @@ export class AnnotationEditorService {
         document.options = { ...createAnnotationBaseRendererOptions(payload, ...args), sprite: { path: '' }, color: { color: '#ffffff' }, sizeAll: { value: 0.2 }, orientation: { selected: 'front' }, ...extra };
         break;
       case 'freehand':
-        // Como en Metrica: flecha al final, en la dirección del trazo.
+        // Flecha al final, en la dirección del trazo.
         document.options = createFreehandOptions({ hasArrow: { checked: true }, points: [], ...p }, ...args);
         break;
       case 'polygon':

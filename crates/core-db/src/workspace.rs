@@ -5,6 +5,8 @@
 
 use serde::Serialize;
 use serde_json::Value;
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 /// Extension del archivo de workspace.
@@ -52,23 +54,30 @@ pub fn read_workspace_file(path: &Path) -> Result<Value, String> {
 /// Metrica: `writeWorkspaceFile`. Se escribe al lado y se cambia de golpe: con el disco lleno o
 /// un corte a mitad de camino queda el archivo anterior entero, y el proyecto se sigue abriendo.
 pub fn write_workspace_file(path: &Path, workspace: &Value) -> Result<(), String> {
+    replace_file(path, |out| {
+        out.write_all(workspace.to_string().as_bytes())
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Escribe al lado y cambia el archivo de golpe cuando los bytes ya estan en el disco.
+pub fn replace_file(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".nuevo");
     let temporary = path.with_file_name(name);
-    write_whole(&temporary, workspace.to_string().as_bytes())
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            e.to_string()
-        })
-}
-
-/// Vuelve cuando los bytes ya estan en el disco.
-fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    let written = (|| {
+        let mut out = BufWriter::new(File::create(&temporary)?);
+        write(&mut out)?;
+        out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// Metrica: `DatabaseService.getId` -- el id del archivo, o `None` si no es un

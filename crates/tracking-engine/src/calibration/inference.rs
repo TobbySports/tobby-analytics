@@ -263,7 +263,7 @@ fn normalize_channel(value_0_255: f32, channel: usize, manifest: &CalibrationMod
 /// SHA-256 del modelo, calculado una sola vez por archivo mientras no cambien su
 /// tamaño ni su fecha. Antes se hasheaban los ONNX completos (57 MB entre los dos)
 /// en cada calibración y en cada reintento de dispositivo (DirectML 0, 1, CPU).
-fn cached_sha256(path: &Path) -> Result<String, FieldDetectorError> {
+pub fn cached_sha256(path: &Path) -> Result<String, FieldDetectorError> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, (u64, Option<std::time::SystemTime>, String)>>> = OnceLock::new();

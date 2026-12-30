@@ -1,3 +1,4 @@
+import { DatabaseType } from '../../models/database/database-type.model';
 import type { TimelineMedia } from '../../models/database/media.model';
 import { NotificationType } from '../../components/notifications-center/notification-center.model';
 import { classifyDiskError, NotificationsCenterService } from '../notifications-center.service';
@@ -25,7 +26,7 @@ export const LivePreviewMs = 100;
 export const LivePersistMs = 2000;
 /** Cuadros por segundo cuando la fuente no informa los suyos. */
 export const LiveDefaultFps = 30;
-/** Sin señal durante este tiempo mientras se graba, la captura se detiene con aviso (como Metrica). */
+/** Sin señal durante este tiempo mientras se graba, la captura se detiene con aviso. */
 export const LiveInactivityMs = 45_000;
 /** Identificador de la fuente en Rust: Tobby tiene una captura a la vez. */
 const SourceId = 'live';
@@ -481,7 +482,7 @@ export class LiveCaptureService {
     let recovered = 0;
     // Capturas sin vídeo: no hay archivo que revisar; se cierran con la duración guardada.
     for (const timeline of capturing.filter((t) => !t.medias[0].video.filePath)) {
-      const duration = Number(this._storage.ongoingMetadata.getCaptureTimeline(timeline._id)?.['duration']) || 0;
+      const duration = Math.max(Number(this._storage.ongoingMetadata.getCaptureTimeline(timeline._id)?.['duration']) || 0, this._workEnd(workspaceId, [timeline]));
       if (duration > 0) this.closeTimelines(workspaceId, timeline as unknown as TimelineDocument, '', duration);
       else this._organizer.removeElements([timeline as unknown as TimelineDocument], null, true);
       void this._storage.ongoingMetadata.removeCaptureTimeline(timeline._id);
@@ -489,7 +490,6 @@ export class LiveCaptureService {
     }
     for (const path of paths) {
       const sources = Object.entries(this._storage.ongoingMetadata.data.captureByTimelineId).filter(([, data]) => data['filePath'] === path);
-      const duration = sources.reduce((max, [, data]) => Math.max(max, Number(data['duration']) || 0), 0);
       let hasFile = false;
       try {
         hasFile = await invoke<boolean>('recording_recover', { path });
@@ -498,16 +498,31 @@ export class LiveCaptureService {
         hasFile = false;
       }
       const group = capturing.filter((t) => t.medias[0].video.filePath === path);
-      if (!hasFile || duration <= 0) {
+      const duration = sources.reduce((max, [, data]) => Math.max(max, Number(data['duration']) || 0), this._workEnd(workspaceId, group));
+      // Que no aparezca el vídeo (un disco externo sin conectar) no borra lo codificado: solo se quita lo que está vacío.
+      if (duration <= 0) {
         this._organizer.removeElements(group as unknown as TimelineDocument[], null, true);
       } else {
         const source = group.find((t) => sources.some(([id]) => id === t._id)) ?? group[0];
         this.closeTimelines(workspaceId, source as unknown as TimelineDocument, path, duration);
+        if (!hasFile) this._notifications.addNotification({
+          type: NotificationType.Warning, title: 'No se encontró el vídeo de una captura',
+          description: [`La secuencia y sus eventos se conservan. Conecta el disco donde está o búscalo aquí: ${path}`],
+        });
       }
       sources.forEach(([id]) => void this._storage.ongoingMetadata.removeCaptureTimeline(id));
       recovered += 1;
     }
     return recovered;
+  }
+
+  /** Hasta dónde llega lo hecho en esas secuencias (eventos y dibujos), por si no se guardó su duración. */
+  private _workEnd(workspaceId: string, timelines: readonly { _id: string }[]): number {
+    const databases = this._databases.get(workspaceId);
+    if (!databases) return 0;
+    const ids = new Set(timelines.map((timeline) => timeline._id));
+    return [...databases.getAll(DatabaseType.CodingEvent), ...databases.getAll(DatabaseType.Annotation)]
+      .reduce((end, item) => (ids.has(item.timelineId) ? Math.max(end, item.endTime) : end), 0);
   }
 
   /** Tiempo de una captura sin vídeo: el reloj, sin contar las pausas. */
@@ -582,7 +597,7 @@ export class LiveCaptureService {
       this._sourceState.set(status.connected ? 'ready' : 'waiting');
       if (status.audioLost) this._warning.set('Se cortó el audio de la fuente: la captura sigue solo con vídeo.');
       if (!this.isCapturing()) return;
-      // Como Metrica: sin señal durante 45 s mientras se graba (la pausa no cuenta), se detiene con aviso.
+      // Sin señal durante 45 s mientras se graba (la pausa no cuenta), se detiene con aviso.
       if (this._state() === 'recording' && status.idleMs >= LiveInactivityMs) {
         this._error.set('La captura se detuvo: no llegó señal de la fuente durante 45 segundos.');
         this._notifications.notify('captureInactivity', NotificationType.Warning);

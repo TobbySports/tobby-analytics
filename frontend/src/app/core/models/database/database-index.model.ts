@@ -1,5 +1,2 @@
-// Portado de Metrica Nexus: core/models/database/database-index.model.ts
-export { DatabaseIndexName };
-const DatabaseIndexName = {
-  TimelineId: 'timelineId'
-};
+/** Campos por los que se busca sin recorrer toda la base. */
+export const DatabaseIndexName = { TimelineId: 'timelineId' };

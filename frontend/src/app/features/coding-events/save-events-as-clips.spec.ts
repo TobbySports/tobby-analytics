@@ -27,7 +27,7 @@ const popup = (name: string | null) => ({ showComponentPopup: vi.fn(async () => 
 const asCoding = (fake: ReturnType<typeof fakeCoding>) => fake as unknown as CodingService;
 const labels = (items: ContextMenuElement[] | undefined) => (items ?? []).map((item) => item.label);
 
-describe('Guardar eventos como clips: carpeta a elegir (como Metrica)', () => {
+describe('Guardar eventos como clips: carpeta a elegir', () => {
   it('ofrece las cinco opciones con el árbol de carpetas: raíz primero, por orden y nombre natural', () => {
     const items = saveAsClipMenuItems(asCoding(fakeCoding()), 2);
     expect(items.slice(0, 5).map((item) => item.id)).toEqual(['save-clip-focused-container', 'save-into-root', 'save-clip-last-container', 'create-playlist-focused-container', 'create-under-root']);

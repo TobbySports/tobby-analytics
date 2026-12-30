@@ -1,47 +1,27 @@
-// Portado de Metrica Nexus: core/models/units.model.ts
-export { DistanceType, DistanceLabels, MetersToYardsFactor, SpeedType, SpeedLabels, MsToKmhFactor, KmhToMphFactor, DecimalsType, DimensionType, DimensionsLabels, TeamType, TeamLabels };
-// Dimensions. ----------------------------------------------------------------
-enum DimensionType {
-  Width = 'width',
-  Length = 'length',
+export enum DistanceType {
+  Meters = 'meters', Yards = 'yards',
 }
-const DimensionsLabels = {
-  [DimensionType.Width]: 'w',
-  [DimensionType.Length]: 'l'
-};
-enum TeamType {
-  Home = 'home',
-  Away = 'away',
+
+export const DistanceLabels = { [DistanceType.Meters]: 'm', [DistanceType.Yards]: 'yd' };
+export const MetersToYardsFactor = 1.09361;
+
+export enum SpeedType {
+  Kmh = 'km/h', Mph = 'mph',
 }
-const TeamLabels = {
-  [TeamType.Home]: 'home',
-  [TeamType.Away]: 'away'
-};
-// Distance. ------------------------------------------------------------------
-enum DistanceType {
-  Meters = 'meters',
-  Yards = 'yards',
+
+export const SpeedLabels = { [SpeedType.Kmh]: 'km/h', [SpeedType.Mph]: 'mph' };
+export const MsToKmhFactor = 3.6;
+export const KmhToMphFactor = 0.621371;
+
+/** Decimales de un tiempo. */
+export enum DecimalsType {
+  None = 'none', Tenths = 'tenths', Hundredths = 'hundredths', Thousands = 'thousands',
 }
-const DistanceLabels = {
-  [DistanceType.Meters]: 'm',
-  [DistanceType.Yards]: 'yd'
-};
-const MetersToYardsFactor = 1.09361;
-// Speed. ---------------------------------------------------------------------
-enum SpeedType {
-  Kmh = 'km/h',
-  Mph = 'mph',
+
+export enum DimensionType {
+  Width = 'width', Length = 'length',
 }
-const SpeedLabels = {
-  [SpeedType.Kmh]: 'km/h',
-  [SpeedType.Mph]: 'mph'
-};
-const MsToKmhFactor = 3.6;
-const KmhToMphFactor = 0.621371;
-// Time Decimals. -------------------------------------------------------------
-enum DecimalsType {
-  None = 'none',
-  Tenths = 'tenths',
-  Hundredths = 'hundredths',
-  Thousands = 'thousands',
+
+export enum TeamType {
+  Home = 'home', Away = 'away',
 }

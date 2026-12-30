@@ -1,28 +1,20 @@
-// Portado de Metrica Nexus: core/models/media/media-settings.model.ts
-export { MediaEncoderType, VideoCodecType, VideoCodecLabels, VideoPixelFormatType, VideoQualityType, AudioCodecType };
-enum MediaEncoderType {
-  WebCodecs = 'web-codecs',
-  FFmpeg = 'ffmpeg',
+export enum VideoQualityType {
+  Lowest = 'lowest', Low = 'low', Medium = 'medium', High = 'high', Highest = 'highest',
 }
-enum VideoCodecType {
-  H264 = 'h264',
-  H265 = 'hevc',
+
+export enum VideoCodecType {
+  H264 = 'h264', H265 = 'hevc',
 }
-const VideoCodecLabels = {
-  [VideoCodecType.H264]: 'AVC/H264',
-  [VideoCodecType.H265]: 'HEVC/H265'
-};
-enum VideoPixelFormatType {
-  Yuv420p = 'yuv420p',
-  Nv12 = 'nv12',
+
+export enum VideoPixelFormatType {
+  Yuv420p = 'yuv420p', Nv12 = 'nv12',
 }
-enum VideoQualityType {
-  Highest = 'highest',
-  High = 'high',
-  Medium = 'medium',
-  Low = 'low',
-  Lowest = 'lowest',
-}
-enum AudioCodecType {
+
+export enum AudioCodecType {
   Aac = 'aac',
+}
+
+/** Quién codifica: el navegador o FFmpeg. */
+export enum MediaEncoderType {
+  WebCodecs = 'web-codecs', FFmpeg = 'ffmpeg',
 }

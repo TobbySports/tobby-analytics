@@ -1,7 +1,4 @@
-// Portado de Metrica Nexus: core/models/database/coding-tag.model.ts
-export { CodingTagInsertionMode };
-enum CodingTagInsertionMode {
-  Always = 'always',
-  BeforeCode = 'before-code',
-  AfterCode = 'after-code',
+/** Cuándo se puede marcar una etiqueta respecto a su código. */
+export enum CodingTagInsertionMode {
+  Always = 'always', BeforeCode = 'before-code', AfterCode = 'after-code',
 }

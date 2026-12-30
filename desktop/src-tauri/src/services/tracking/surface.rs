@@ -1,4 +1,4 @@
-//! Superficies (mapas de valores sobre la cancha), como Metrica.
+//! Superficies (mapas de valores sobre la cancha).
 //!
 //! Se importan desde un JSON `{ fps, width, height, low, high, frames }` donde
 //! `frames` tiene un arreglo de `width × height` valores por cuadro (fila por
@@ -84,7 +84,7 @@ pub fn parse_surface_json(text: &str) -> Result<(SurfaceInfo, Vec<f32>), String>
     Ok((info, data))
 }
 
-/// Celda sin dato (como Metrica).
+/// Celda sin dato.
 pub const INVALID_VALUE: f32 = -100.0;
 
 /// Pasa los cuadros a otros cuadros por segundo con la misma duración,

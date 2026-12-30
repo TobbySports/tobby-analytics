@@ -35,7 +35,7 @@ export function toggleKeepOpen(siblings: readonly ContextMenuElement[], child: C
 }
 
 /**
- * Menú del clic derecho (como el de Metrica): submenús, separadores, marcas,
+ * Menú del clic derecho: submenús, separadores, marcas,
  * opciones que no cierran el menú, atajo de cada acción, iconos y colores.
  * Se navega con el teclado; Escape o un clic afuera lo cierran.
  */

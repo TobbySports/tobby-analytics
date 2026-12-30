@@ -1,6 +1,7 @@
 import { mediaTimeAt, type SequencePause } from './playback/pauses';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
+import { writeInOrder } from '../utils/ordered-writes';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TrackRoleColors } from '../constants/tracking-data.constants';
 import { joinPath } from '../libs/path';
@@ -314,7 +315,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     const previous = stack?.pop();
     if (!media || !previous) return;
     const file = JSON.parse(previous) as PlayerTrackingFile;
-    await invoke('write_text_file', { path: this.trackingPath(target, media), content: previous });
+    await writeInOrder('write_text_file', { path: this.trackingPath(target, media), content: previous });
     this._setEdited(this._key(target, media), file);
   }
 
@@ -332,7 +333,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     change(file);
     file.corrections = [...(file.corrections ?? []), { what, when: new Date().toISOString() }];
     recomputeStats(file);
-    await invoke('write_text_file', { path: this.trackingPath(target, media), content: JSON.stringify(file) });
+    await writeInOrder('write_text_file', { path: this.trackingPath(target, media), content: JSON.stringify(file) });
     if (before) this._pushUndo(this._key(target, media), before);
     this._setEdited(this._key(target, media), file);
   }
@@ -475,7 +476,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     if (base) this._pushUndo(this._key(target, media), JSON.stringify(base));
     const merged = mergeSegment(base, segment);
     recomputeStats(merged);
-    await invoke('write_text_file', { path, content: JSON.stringify(merged) });
+    await writeInOrder('write_text_file', { path, content: JSON.stringify(merged) });
     await invoke('remove_path', { path: segmentPath }).catch(() => undefined);
     return true;
   }
@@ -505,7 +506,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     // Un resultado anterior dañado no impide usar el nuevo.
     try { before = previous ? (JSON.parse(previous) as PlayerTrackingFile) : null; } catch { before = null; }
     const { file, lost } = before ? keepPlayerNumbers(before, detected) : { file: detected, lost: [] };
-    await invoke('write_text_file', { path, content: JSON.stringify(file) });
+    await writeInOrder('write_text_file', { path, content: JSON.stringify(file) });
     await invoke('remove_path', { path: detectedPath }).catch(() => undefined);
     if (!before) return;
     this._pushUndo(this._key(target, media), previous!);
@@ -581,8 +582,8 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     return this._reads.run(key, async () => {
       await this._resume(target, key, path);
       if (!this.isRunning(key)) {
-        await this._applyDetected(target, media).catch((error) => console.warn('No se pudo aplicar la detección', error));
-        await this._mergePendingSegment(target, media).catch((error) => console.warn('No se pudo sumar el tramo', error));
+        await this._applyDetected(target, media).catch((error) => this._reportUnsaved(key, 'Se detectaron los jugadores, pero no se pudo guardar el resultado', error));
+        await this._mergePendingSegment(target, media).catch((error) => this._reportUnsaved(key, 'Se detectó el tramo, pero no se pudo sumar al resultado', error));
       }
       const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
       return exists ? (JSON.parse(await invoke<string>('read_text_file', { path })) as PlayerTrackingFile) : null;
@@ -846,6 +847,11 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
         this._setJob(event.id, { status: 'error', progress: 0, message: `No se pudo leer el resultado: ${error}` });
       }
     }
+  }
+
+  /** Lo detectado sigue en su archivo aparte: se vuelve a intentar al cargar. */
+  private _reportUnsaved(key: string, what: string, error: unknown): void {
+    this._setJob(key, { status: 'error', progress: 0, message: `${what}: ${messageOf(error)}` });
   }
 
   private _setJob(mediaId: string, job: TrackingJob): void {

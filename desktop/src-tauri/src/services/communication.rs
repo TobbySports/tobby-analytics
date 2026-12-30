@@ -35,6 +35,7 @@ use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
@@ -63,6 +64,8 @@ const LIVE_FRAME_PREFIX: &[u8] = b"TBBLIVE\0";
 const MAX_LIVE_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// Lo más grande que puede mandar un celular (también antes de emparejarse).
 const MAX_INCOMING_BYTES: usize = 1024 * 1024;
+/// Lo más grande que se mira de quien aún no se emparejó: el mensaje de emparejar es corto.
+const MAX_PAIR_BYTES: usize = 4 * 1024;
 /// Lo más grande que puede mandar la app (un envío inicial con muchos eventos).
 const MAX_OUTGOING_BYTES: usize = 8 * 1024 * 1024;
 /// Mensajes pendientes por celular. Si se llena (un celular que no lee), se le corta y al
@@ -165,10 +168,36 @@ struct Device {
     acked: HashSet<String>,
 }
 
+/// `token`: la huella de la ficha, no la ficha. Quien copie el archivo no puede entrar con el.
 #[derive(Clone, Serialize, Deserialize)]
 struct TrustedDevice {
     name: String,
     token: String,
+}
+
+const FINGERPRINT: &str = "sha256:";
+
+fn fingerprint(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{FINGERPRINT}{hex}")
+}
+
+/// Celulares de confianza guardados. Los de versiones anteriores traen la ficha en claro.
+fn read_trusted(path: &Path) -> Option<HashMap<String, TrustedDevice>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut trusted: HashMap<String, TrustedDevice> = serde_json::from_str(&text).ok()?;
+    let mut old = false;
+    for device in trusted.values_mut() {
+        if !device.token.starts_with(FINGERPRINT) {
+            device.token = fingerprint(&device.token);
+            old = true;
+        }
+    }
+    if let Some(text) = old.then(|| serde_json::to_string(&trusted).ok()).flatten() {
+        let _ = std::fs::write(path, text);
+    }
+    Some(trusted)
 }
 
 struct VideoStream {
@@ -468,10 +497,7 @@ impl LocalRoom {
         // Leer el archivo de celulares de confianza bloquea: fuera del hilo de la app.
         let trusted_path = options.trusted_path.clone();
         let trusted: HashMap<String, TrustedDevice> = tokio::task::spawn_blocking(move || {
-            trusted_path
-                .as_ref()
-                .and_then(|path| std::fs::read_to_string(path).ok())
-                .and_then(|text| serde_json::from_str(&text).ok())
+            trusted_path.as_deref().and_then(read_trusted)
         })
         .await
         .ok()
@@ -1004,11 +1030,11 @@ fn pair(shared: &Shared, request: &Value) -> Pairing {
     };
     if let Some(token) = token.filter(|token| !token.is_empty()) {
         if let Some(known) = trusted.get(&device_id) {
-            if same_secret(&known.token, token) {
+            if same_secret(&known.token, &fingerprint(token)) {
                 return Pairing::Accepted {
                     device_id,
                     name,
-                    token: known.token.clone(),
+                    token: token.to_owned(),
                 };
             }
         }
@@ -1027,7 +1053,7 @@ fn pair(shared: &Shared, request: &Value) -> Pairing {
                 device_id.clone(),
                 TrustedDevice {
                     name: name.clone(),
-                    token: token.clone(),
+                    token: fingerprint(&token),
                 },
             );
             drop(trusted);
@@ -1116,7 +1142,11 @@ async fn serve_client(
     if shared.blocked(peer) {
         return;
     }
-    let request = serde_json::from_str::<Value>(&first).unwrap_or(Value::Null);
+    let request = if first.len() > MAX_PAIR_BYTES {
+        Value::Null
+    } else {
+        serde_json::from_str::<Value>(&first).unwrap_or(Value::Null)
+    };
     let paired = pair(&shared, &request);
     drop(attempt);
     let (device_id, name, token) = match paired {

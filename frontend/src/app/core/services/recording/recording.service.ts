@@ -114,7 +114,7 @@ export class RecordingService {
     }
   }
 
-  /** Pausa la grabación sin cerrar el archivo: lo que se graba mientras está en pausa no se escribe (como Metrica). */
+  /** Pausa la grabación sin cerrar el archivo: lo que se graba mientras está en pausa no se escribe. */
   pause(): void {
     const session = this._session;
     if (!session || session.recorder.state !== 'recording') return;

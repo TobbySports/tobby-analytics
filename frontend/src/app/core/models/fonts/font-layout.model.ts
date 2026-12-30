@@ -1,21 +1,15 @@
-// Portado de Metrica Nexus: core/models/fonts/font-layout.model.ts
 import { DefaultFontId, DefaultFontFamilyName, DefaultFontPath, DefaultFontTypeFaceId, DefaultFontTypeFaceName } from '../../constants/app.constants';
-export { DefaultFontTypes };
-const DefaultFontTypes = {
-  [DefaultFontId]: {
-    id: DefaultFontId,
-    name: DefaultFontFamilyName,
-    typefaces: {
-      [DefaultFontTypeFaceId]: {
-        // NOTE: this ID must match the one in 'getFontFullId'.
-        // Not importing it because utils are not available in Electron folder.
-        id: `${DefaultFontId}|${DefaultFontTypeFaceId}`,
-        path: DefaultFontPath,
-        familyId: DefaultFontId,
-        familyName: DefaultFontFamilyName,
-        typefaceId: DefaultFontTypeFaceId,
-        typefaceName: DefaultFontTypeFaceName
-      }
-    }
-  }
+
+const typeface = {
+  id: `${DefaultFontId}|${DefaultFontTypeFaceId}`,
+  path: DefaultFontPath,
+  familyId: DefaultFontId,
+  familyName: DefaultFontFamilyName,
+  typefaceId: DefaultFontTypeFaceId,
+  typefaceName: DefaultFontTypeFaceName,
+};
+
+/** La letra que viene con la app; las del equipo se suman al arrancar. */
+export const DefaultFontTypes = {
+  [DefaultFontId]: { id: DefaultFontId, name: DefaultFontFamilyName, typefaces: { [DefaultFontTypeFaceId]: typeface } },
 };

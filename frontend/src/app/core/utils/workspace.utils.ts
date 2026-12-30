@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { writeInOrder } from './ordered-writes';
 import { isAbsolutePath, isLocalPath, joinPath, normalizePath } from '../libs/path';
 
 // Archivos del workspace (inspirado en `workspace.utils.ts` de Metrica). Lo
@@ -46,15 +47,21 @@ export function readWorkspaceFile(path: string): Promise<WorkspaceFile> {
 }
 
 export function writeWorkspaceFile(path: string, workspace: WorkspaceFile): Promise<void> {
-  return invoke('write_workspace_file', { path, workspace });
+  return writeInOrder('write_workspace_file', { path, workspace });
 }
 
 export function getWorkspaceId(path: string): Promise<string | null> {
   return invoke('get_workspace_id', { path });
 }
 
-/** Rearma la base descartando documentos corruptos o invalidos. Devuelve el sufijo del backup creado. */
-export function repairWorkspace(folderPath: string, onProgress: (progress: number) => void): Promise<string | null> {
+/** Lo que hizo una reparación: el sufijo del backup creado y cuántos documentos no se pudieron rescatar. */
+export interface RepairReport {
+  backupSuffix: string;
+  discarded: number;
+}
+
+/** Rearma la base descartando documentos corruptos o invalidos. Si falla, el proyecto queda como estaba. */
+export function repairWorkspace(folderPath: string, onProgress: (progress: number) => void): Promise<RepairReport | null> {
   const channel = new Channel<number>();
   channel.onmessage = onProgress;
   return invoke('repair_workspace', { folderPath, onProgress: channel });

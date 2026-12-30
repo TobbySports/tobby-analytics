@@ -83,7 +83,7 @@ const TypeLabels: Record<NotificationType, string> = {
     .buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; }
     .buttons button { margin: 0; padding: .25rem .55rem; }
     .close { margin: 0; padding: 0 .3rem; border: none; background: none; color: inherit; }
-    /* Apiladas desde abajo, como en Metrica: la más nueva queda abajo. */
+    /* Apiladas desde abajo: la más nueva queda abajo. */
     .toasts { position: fixed; right: .75rem; bottom: .75rem; width: min(24rem, calc(100vw - 1.5rem)); max-height: 60vh; overflow: auto; display: flex; flex-direction: column-reverse; gap: .3rem; }
     .toast { box-shadow: 0 6px 18px #0003; }
     /* En el estudio, con sus colores. */

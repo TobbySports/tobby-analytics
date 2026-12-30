@@ -1,4 +1,4 @@
-//! «Tracking de Jugadores» (como el de Metrica): se eligen jugadores con clics y se
+//! «Tracking de Jugadores»: se eligen jugadores con clics y se
 //! los sigue desde ahí, en segundo plano, hasta que se pierden, la app duda entre dos
 //! personas o termina el clip.
 //!
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use core_db::workspace::replace_file;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime, State};
 use tracking_engine::player_tracking::appearance::RgbImage;
@@ -25,11 +26,10 @@ use tracking_engine::player_tracking::follow_run::{follow_clip, Ending, Phase};
 use tracking_engine::player_tracking::geometry::BoxPx;
 use tracking_engine::player_tracking::video::{probe_size, reduced_size, FrameReader};
 
-use super::automated_tracking::{find_file, runtime_ready};
+use super::automated_tracking::{player_model, runtime_ready};
 use crate::services::ffmpeg;
 
 pub const EVENT: &str = "player-follow";
-const MODEL_FILE: &str = "yolox_nano_futbol_v6.onnx";
 const THRESHOLD: f32 = 0.3;
 const FPS: f64 = 12.5;
 /// Alto al que se lee el video para seguir jugadores (como la referencia).
@@ -136,7 +136,7 @@ fn emit<R: Runtime>(app: &AppHandle<R>, req: &PlayerFollowRequest, status: Follo
 
 fn model_path() -> Result<PathBuf, String> {
     runtime_ready()?;
-    find_file("TOBBY_PLAYER_MODEL", MODEL_FILE).ok_or_else(|| format!("no se encontro el modelo {MODEL_FILE}"))
+    player_model()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -260,7 +260,8 @@ fn run<R: Runtime>(app: &AppHandle<R>, req: &PlayerFollowRequest, cancel: &Atomi
     if let Some(dir) = Path::new(&req.output_path).parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&req.output_path, serde_json::to_string(&file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    replace_file(Path::new(&req.output_path), |out| serde_json::to_writer(out, &file).map_err(std::io::Error::from))
+        .map_err(|e| format!("no se pudo guardar {}: {e}", req.output_path))?;
     if canceled {
         return Ok(Outcome::Canceled);
     }

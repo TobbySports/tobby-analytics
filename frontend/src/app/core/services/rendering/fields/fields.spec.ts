@@ -229,6 +229,30 @@ describe('FieldRadarRenderer', () => {
     return { engine, radar, context };
   }
 
+  it('se pinta en una pasada salvo los cilindros translúcidos, que conservan las dos', () => {
+    const { radar } = createRadar();
+    radar.setTrackSource(source);
+    const player = (radar.playerMeshes.get('a7') as THREE.Mesh).material as THREE.MeshPhongMaterial;
+    const ball = radar.ballMesh!.material as THREE.MeshPhongMaterial;
+    const onePass = (material: THREE.Material) => {
+      const version = material.version;
+      (material.onBeforeRender as () => void)();
+      return [material.forceSinglePass, material.version - version];
+    };
+    expect([onePass(player), onePass(ball)]).toEqual([[true, 1], [true, 1]]);
+    // Sin cambios no se vuelve a preparar.
+    expect(onePass(player)).toEqual([true, 0]);
+    radar.setTeamColor(0, 'rgba(255, 0, 0, 0.5)');
+    expect(onePass(player)).toEqual([false, 1]);
+    radar.setTeamColor(0, 'rgb(255, 0, 0)');
+    expect(onePass(player)).toEqual([true, 1]);
+    radar.setTeamColor(0, 'rgba(255, 0, 0, 0.5)');
+    radar.setPlayerHeight(0);
+    expect(onePass(player)).toEqual([true, 0]);
+    radar.setPlayerHeight(0.01);
+    expect(onePass(player)).toEqual([false, 1]);
+  });
+
   it('la transición «Posición de Cámara» corre la cámara virtual (progreso × desplazamiento), como la referencia', () => {
     const { radar } = createRadar(1, { useCamera3d: { checked: true } });
     const x0 = radar.camera3d.position.x;

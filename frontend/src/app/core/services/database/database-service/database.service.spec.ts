@@ -65,6 +65,17 @@ describe('DatabaseService', () => {
     expect(localStorage.workspaces.isWorkspaceOpening('ws1')).toBe(false);
   });
 
+  it('si una reparación pierde elementos lo avisa, también cuando arranca sola', async () => {
+    const lost: unknown[] = [];
+    service.repaired$.subscribe((report) => lost.push(report));
+    await service.repair(PATH);
+    expect(lost).toEqual([]);
+    fake.repairReport = { backupSuffix: '-1', discarded: 2 };
+    await localStorage.workspaces.markAsOpening('ws1');
+    await service.open(PATH, DatabaseConsumerId.Organizer);
+    expect(lost).toEqual([{ workspaceName: 'Final', backupSuffix: '-1', discarded: 2 }]);
+  });
+
   it('archivo invalido o inexistente -> null', async () => {
     fake.files.set('C:/x.tobbyworkspace', { id: 'x' });
     expect(await service.open('C:/x.tobbyworkspace', DatabaseConsumerId.Test)).toBeNull();

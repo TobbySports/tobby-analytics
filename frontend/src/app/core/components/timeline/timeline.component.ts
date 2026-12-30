@@ -44,9 +44,9 @@ export interface TimelineItem {
   icon?: IconName;
   /** Oculto en el vídeo. */
   hidden?: boolean;
-  /** Fuera del filtro activo: se ve apagado (como Metrica). */
+  /** Fuera del filtro activo: se ve apagado. */
   dimmed?: boolean;
-  /** Evento en reproducción: borde celeste (el elegido, blanco), como Metrica. */
+  /** Evento en reproducción: borde celeste (el elegido, blanco). */
   playing?: boolean;
   /** Milisegundos ocupados por las transiciones visibles al inicio y al final. */
   transitionIn?: number;
@@ -96,7 +96,7 @@ interface TimelineBarView {
   fadeOut: number;
 }
 
-/** Botones de la columna de códigos (como los de Metrica) y acciones de sus estados vacíos. */
+/** Botones de la columna de códigos y acciones de sus estados vacíos. */
 export type TimelineLaneToolId = 'record' | 'edit' | 'pad' | 'filter' | 'empty' | 'add' | 'new-sequence' | 'link-video';
 /** `recording`: el pad graba eventos (si no, se edita), como «Grabar / Editar» de Metrica. */
 export interface TimelineLaneTools {
@@ -116,7 +116,7 @@ export interface TimelineLane {
   /** Cuántos eventos tiene. */
   count?: number;
   hint?: string;
-  /** Atajo del código: se muestra mientras se graba (como Metrica). */
+  /** Atajo del código: se muestra mientras se graba. */
   shortcut?: string;
 }
 
@@ -133,7 +133,7 @@ export interface TimelineMenuEvent { item: TimelineItem | null; time: number; x:
 export interface TimelineLaneEvent { lane: TimelineLane; additive: boolean; events?: boolean }
 export interface TimelineLaneMenuEvent { lane: TimelineLane; x: number; y: number }
 
-/** Ancho de la columna de códigos (fija a la izquierda, como Metrica) y de la de pistas. */
+/** Ancho de la columna de códigos (fija a la izquierda) y de la de pistas. */
 export const LaneColumnWidth = 200;
 export const TrackColumnWidth = 168;
 /** Lo que ensancha la columna para que sus tres botones se puedan tocar, y el alto de fila con el dedo. */
@@ -156,7 +156,7 @@ const TightUnderPx = 192;
  */
 export const TimelineShortcuts: readonly { key: string; ctrl?: boolean; shift?: boolean; alt?: boolean; command: TimelineCommand; label: string; drawings?: number }[] = [
   { key: 'p', command: 'addPause', label: 'P' },
-  // Como Metrica, eliminar es Ctrl+Supr (Supr y Retroceso siguen valiendo).
+  // Eliminar es Ctrl+Supr (Supr y Retroceso siguen valiendo).
   { key: 'delete', ctrl: true, command: 'delete', label: 'Ctrl+Supr' },
   { key: 'delete', command: 'delete', label: 'Supr' },
   { key: 'backspace', command: 'delete', label: 'Retroceso' },
@@ -377,7 +377,7 @@ export function snapToFrame(time: number, frameMs: number): number {
             }
           </div>
           @if (recordingStart() !== null) {
-            <!-- Como Metrica: el tramo que se está grabando, en rojo, desde donde se pulsó R hasta la aguja. -->
+            <!-- El tramo que se está grabando, en rojo, desde donde se pulsó R hasta la aguja. -->
             <div class="recording-overlay" aria-hidden="true" [style.left.px]="x(recordingLeft())" [style.width.px]="recordingWidth()"></div>
           }
           @if (guide() !== null) { <div class="guide" aria-hidden="true" [style.left.px]="x(guide()!)"></div> }
@@ -394,7 +394,7 @@ export function snapToFrame(time: number, frameMs: number): number {
                   <span class="media-label"><tb-icon name="filmstrip"/>{{ mediaTitle() || mediaLabel() || 'Vídeo' }}@if (mediaNote()) {<small>{{ mediaNote() }}</small>}</span>
                 </div>
               } @else {
-                <!-- Como Metrica: la secuencia de codificación sin video ofrece enlazarlo. -->
+                <!-- La secuencia de codificación sin video ofrece enlazarlo. -->
                 <button type="button" class="offer" (pointerdown)="$event.stopPropagation()" (click)="tool($event, 'link-video')">Añadir vídeo a la secuencia</button>
               }
               @for (item of pauses(); track item.id) {
@@ -410,7 +410,7 @@ export function snapToFrame(time: number, frameMs: number): number {
             <div class="box" aria-hidden="true" [style.left.px]="min(area.x, area.toX)" [style.top.px]="min(area.y, area.toY)" [style.width.px]="abs(area.toX - area.x)" [style.height.px]="abs(area.toY - area.y)"></div>
           }
           @if (gutter()) {
-            <!-- Columna fija. Por códigos, clic en el vacío los deselecciona (como Metrica). -->
+            <!-- Columna fija. Por códigos, clic en el vacío los deselecciona. -->
             <div class="heads" (pointerdown)="$event.stopPropagation(); clearSelection.emit()">
               @for (block of trackBlocks(); track block.head.id) {
                 <div class="block" [style.height.px]="block.rows * rowPx()"><tb-track-head [head]="block.head" [style.top.px]="32 + (pinMedia() ? mediaHeight() : 0)" (act)="trackAct.emit($event)"/></div>
@@ -501,7 +501,7 @@ export function snapToFrame(time: number, frameMs: number): number {
       </div>
       @if (more(); as rest) { <tb-timeline-more [above]="rest.above" [below]="rest.below" [style.top.px]="rest.top" [style.left.px]="rest.left" [style.right.px]="rest.left === null ? 20 : null" (go)="showMore($event)"/> }
       @if (tip(); as shown) { <tb-timeline-tip [name]="shown.name" [detail]="shown.detail" [style.left.px]="shown.x" [style.top.px]="shown.top" [style.bottom.px]="shown.bottom"/> }
-      <!-- Barra de zoom (como Metrica): el tramo visible; se arrastra para desplazar y sus extremos acercan o alejan. -->
+      <!-- Barra de zoom: el tramo visible; se arrastra para desplazar y sus extremos acercan o alejan. -->
       <div #zoombar class="zoombar" aria-label="Zoom de la línea de tiempo" [class.idle]="thumb().width > 99.5">
         <div class="zoom-thumb" [style.left.%]="thumb().left" [style.width.%]="thumb().width"
           (pointerdown)="beginZoombar($event, 'move')" (pointermove)="moveZoombar($event)" (pointerup)="endZoombar($event)" (pointercancel)="endZoombar($event)">
@@ -511,7 +511,7 @@ export function snapToFrame(time: number, frameMs: number): number {
       </div>
       </div>
       @if (showTrackTabs() && track() === 'event' && !codingActive()) {
-        <!-- Como Metrica: sin secuencia de codificación abierta, ofrece crear una. -->
+        <!-- Sin secuencia de codificación abierta, ofrece crear una. -->
         <div class="empty no-sequence">
           <span>No hay una secuencia de codificación abierta.</span>
           <button type="button" class="offer" (click)="tool($event, 'new-sequence')">Nueva secuencia de codificación…</button>
@@ -624,7 +624,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   readonly time = input(0);
   readonly fps = input(25);
   readonly eventLabel = input('Codificación');
-  /** Nombres de las secuencias, para las pestañas (como Metrica). */
+  /** Nombres de las secuencias, para las pestañas. */
   readonly mediaTitle = input('');
   readonly showTrackTabs = input(true);
   /** Pistas que se muestran juntas (sin ellas, los elementos van agrupados por clase). */
@@ -777,7 +777,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   /** Zoom que muestra todo el rango en el ancho visible (para videos largos baja de 1 px/s). */
   private readonly fitZoom = computed(() => Math.max(0.01, (this.viewportWidth() - EndPadPx - this.origin()) / Math.max(1, (this.end() - this.start()) / 1000)));
   private readonly minZoom = computed(() => Math.min(2, this.fitZoom()));
-  /** Como Metrica: se puede acercar hasta ver 10 cuadros a lo ancho. */
+  /** Se puede acercar hasta ver 10 cuadros a lo ancho. */
   private readonly maxZoom = computed(() => Math.max(MaxZoom, (this.viewportWidth() - this.gutter()) / (10 * this.frameMs() / 1000)));
   private readonly baseRowPx = computed(() => (touchScreen() ? TouchRowPx : this.viewportHeight() < CompactUnderPx ? CompactRowPx : RowPx));
   private readonly hasMedia = computed(() => this.showMedia() || (this.gutter() > 0 && this.codingActive()));
@@ -835,7 +835,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
       for (const kind of ['pause', 'event', 'drawing'] as const) {
         const group = items.filter(item => item.kind === kind);
         if (kind === 'event' && lanes) {
-          // Como Metrica: una sola fila por código; los eventos que se solapan se pisan (el último encima).
+          // Una sola fila por código; los eventos que se solapan se pisan (el último encima).
           // Mientras se arrastra un evento a otra fila, se ve ya en esa fila.
           const laneOf = (item: TimelineItem) => (moved && moved.ids.has(item.id) ? moved.laneId : item.laneId);
           for (const lane of lanes) {
@@ -1026,7 +1026,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
       marks.push({ time: index * unit, size: index % (parts * halves) === 0 ? 2 : index % halves === 0 ? 1 : 0 });
     return marks;
   });
-  /** Como Metrica: mm:ss, y los minutos siguen pasando la hora (60:00, 90:00…). */
+  /** Mm:ss, y los minutos siguen pasando la hora (60:00, 90:00…). */
   protected rulerLabel(ms: number): string {
     return formatRulerTime(ms, this.tickStep());
   }
@@ -1048,7 +1048,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     });
     // Video y línea de tiempo van juntos: cada vez que el video llega a otro tiempo (reproduciendo,
     // con los botones o desde otro panel), si la aguja quedó fuera de la vista se pasa de página
-    // (como Metrica). Mientras se arrastra en la línea de tiempo no se mueve la vista.
+    //. Mientras se arrastra en la línea de tiempo no se mueve la vista.
     effect(() => {
       const time = this.time();
       untracked(() => { if (this.followLive()) this.followNeedle(time); });
@@ -1151,7 +1151,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     this.cancelGestures();
   }
 
-  /** Al empezar a grabar, la vista muestra el tramo desde 15 s antes del inicio, como Metrica. */
+  /** Al empezar a grabar, la vista muestra el tramo desde 15 s antes del inicio. */
   private zoomToWindow(windowMs: number, time: number): void {
     const el = this.viewport()?.nativeElement;
     if (!el) return;
@@ -1323,7 +1323,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Con Mayús, las teclas que mueven la aguja mueven las barras elegidas, como Metrica:
+   * Con Mayús, las teclas que mueven la aguja mueven las barras elegidas:
    * flechas 5 s, con Alt 15 s, con Ctrl 1 s y con Ctrl+Alt un cuadro.
    */
   private moveShortcut(event: KeyboardEvent): boolean {
@@ -1360,7 +1360,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     this.chipMenu.emit({ id, x: left, y: bottom });
   }
 
-  /** Clic derecho: elige la barra si no estaba elegida (como Metrica) y pide el menú. */
+  /** Clic derecho: elige la barra si no estaba elegida y pide el menú. */
   protected onContextMenu(event: MouseEvent, item: TimelineItem | null, laneId?: string, row?: TimelineRow['track']): void {
     event.preventDefault();
     event.stopPropagation();
@@ -1400,7 +1400,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     return index >= 0 ? { lane: this.lanes()[index], index } : null;
   }
 
-  /** Arrastrar el nombre de un código lo cambia de lugar (como Metrica); sin moverse es un clic. */
+  /** Arrastrar el nombre de un código lo cambia de lugar; sin moverse es un clic. */
   protected beginLaneDrag(event: PointerEvent, lane: TimelineLane): void {
     event.stopPropagation();
     this.laneDragged = false;
@@ -1626,7 +1626,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const interval = this.displayInterval(item);
     return Math.max(4, this.x(interval.end) - this.x(interval.start));
   }
-  /** Como Metrica: cada paso muestra un 10 % menos (o más) de tiempo, quieto donde está el ratón o, si no, la aguja. */
+  /** Cada paso muestra un 10 % menos (o más) de tiempo, quieto donde está el ratón o, si no, la aguja. */
   protected zoomIn(): void { this.changeZoom(this.zoom() / 0.9, this.zoomAnchor()); }
   protected zoomOut(): void { this.changeZoom(this.zoom() / 1.1, this.zoomAnchor()); }
   /** Acercamiento de 0 a 100 para el deslizador: cada tramo igual multiplica el zoom por lo mismo. */
@@ -1909,7 +1909,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
       if (Math.abs(event.clientX - state.x) < DragThresholdPx && Math.abs(event.clientY - state.y) < DragThresholdPx) return;
       state.started = true;
     }
-    // Como Metrica: los eventos de un mismo código se pueden llevar a la fila de otro código.
+    // Los eventos de un mismo código se pueden llevar a la fila de otro código.
     if (state.mode === 'move' && this.showLanes() && state.members.every(m => m.item.kind === 'event' && m.item.laneId === state.item.laneId)) {
       const target = this.laneAtY(event.clientY);
       const laneId = target && target.lane.id !== state.item.laneId ? target.lane.id : null;
@@ -2027,7 +2027,7 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     event.stopPropagation();
     this.activateItem(item);
   }
-  /** Doble clic (o Ctrl+clic): va al inicio y avisa (un evento queda «en reproducción», como Metrica). */
+  /** Doble clic (o Ctrl+clic): va al inicio y avisa (un evento queda «en reproducción»). */
   protected activateItem(item: TimelineItem): void {
     this.seek.emit(item.start);
     this.activate.emit(item);

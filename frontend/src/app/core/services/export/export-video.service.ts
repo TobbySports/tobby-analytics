@@ -8,9 +8,10 @@ import type { ExportVideoSettings } from '../local-storage/settings-local-storag
 import { MediaSourceService } from '../playback/media-source.service';
 import { AnnotationEditorService } from '../rendering/annotation-editor.service';
 import { CanvasService } from '../canvas.service';
-import { MissingImage, frameCount, layersBlockedBy, layersRequest, renderTimelineFrames } from './export-frame-renderer';
+import { frameCount, layersBlockedBy, layersRequest, renderTimelineFrames } from './export-frame-renderer';
 import { linkPoses } from './link-clip';
 import { annotationsInRange } from './plain-frames';
+import { FixAndExportAgain, requireAnalysis } from './required-analysis';
 import { FrameSocketSender, type FrameSocketInfo } from './frame-socket-sender';
 import type { ExportFrameFormat } from './export-frame-renderer';
 
@@ -81,7 +82,7 @@ const EncoderError = /nvenc|qsv|_amf|\bamf\b|mfx|cuda|encoder|codificador/i;
 
 /** Si vale la pena repetir de esa otra forma: con el disco lleno o sin permiso saldría igual. */
 export function worthRetrying(error: string, failed: ExportAttempt, next: ExportAttempt): boolean {
-  if (error.includes(MissingImage) || classifyDiskError(error) || /ya existe|no existe el video|no such file|os error 3\b/i.test(error)) return false;
+  if (error.includes(FixAndExportAgain) || classifyDiskError(error) || /ya existe|no existe el video|no such file|os error 3\b/i.test(error)) return false;
   const encoder = EncoderError.test(error);
   return failed.hardware && !next.hardware ? encoder : !encoder && failed.fast && !next.fast;
 }
@@ -367,10 +368,12 @@ export class ExportVideoService {
         // Los dibujos que siguen a jugadores necesitan el tracking de ese video.
         const media = item.timeline.medias[0];
         releases.push(this._playerTracking.hold(media?.id), this._fieldTracking.hold(media?.id));
-        await this._playerTracking.ensure(workspaceTimeline).catch(() => null);
-        await this._fieldTracking.ensure(workspaceTimeline).catch(() => null);
-        const previous = drawn;
         const annotations = this._editor.items(drawingsOf);
+        const { start, end } = timelineRange(item.timeline);
+        const shown = annotationsInRange(annotations, start, end, plan.fps);
+        await requireAnalysis(() => this._playerTracking.ensure(workspaceTimeline), shown, 'players', item.timeline.name);
+        await requireAnalysis(() => this._fieldTracking.ensure(workspaceTimeline), shown, 'field', item.timeline.name);
+        const previous = drawn;
         if (fast && !settings.hasClipDescription.checked) {
           const count = await this._drawLink(fast, item, workspaceTimeline, annotations, plan, (done) => {
             drawn = previous + done;

@@ -31,7 +31,7 @@ export class CaptureDevicesService {
   readonly devices = this._devices.asReadonly();
   readonly error = this._error.asReadonly();
 
-  /** Cámaras de vídeo (los micrófonos van por separado, como en Metrica). */
+  /** Cámaras de vídeo (los micrófonos van por separado). */
   readonly videoDevices = () => this._devices().filter((device) => device.kind === 'video');
   /** Micrófonos DirectShow. */
   readonly audioDevices = () => this._devices().filter((device) => device.kind === 'audio');

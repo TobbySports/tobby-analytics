@@ -65,7 +65,7 @@ const duration = formatSequenceTime;
   template: `
     <section aria-label="Exportar video">
       @if (events(); as group) {
-        <!-- «Exportar como vídeo» de eventos (como Metrica): tramos de la secuencia, sin crear clips en el organizador. -->
+        <!-- «Exportar como vídeo» de eventos: tramos de la secuencia, sin crear clips en el organizador. -->
         <fieldset>
           <legend>Eventos de «{{ group.title }}»</legend>
           <ul class="timelines">
@@ -367,7 +367,7 @@ export class ExportPanelComponent {
         this._selectionOrder.update((ids) => ids.includes(id) ? ids : [...ids, id]);
       }
     });
-    // Eventos pedidos desde la codificación: se exportan solos (como Metrica), todos elegidos y en un archivo con su nombre si se pide uno solo.
+    // Eventos pedidos desde la codificación: se exportan solos, todos elegidos y en un archivo con su nombre si se pide uno solo.
     effect(() => {
       const requested = this.exports.requestedEventItems();
       if (!requested) return;

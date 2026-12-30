@@ -1051,7 +1051,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     const state = this.live.state();
     return (state === 'recording' || state === 'paused') && this.live.timelineId() === this._workspaceTimeline()?.timeline._id;
   });
-  /** Siguiendo el borde en vivo: se muestra la vista previa de la fuente (como en Metrica). */
+  /** Siguiendo el borde en vivo: se muestra la vista previa de la fuente. */
   /** Secuencia preparada para grabar (fuente abierta, todavía sin grabar): muestra la cámara, como la referencia. */
   private readonly _isPreparedTimeline = computed(() => {
     const id = this.live.preparedTimelineId();
@@ -2143,6 +2143,10 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
           });
         }
       },
+      onImageFailed: (path) => this._notifications.addNotification({
+        type: NotificationType.Warning, title: 'No se pudo cargar la imagen de un dibujo',
+        description: [`El dibujo se ve sin ella. Vuelve a elegirla en Propiedades o devuelve el archivo a su sitio: ${path}`],
+      }),
       resolveFileUrl: (path) => this._sources.getFileUrl(path),
       getUnits: () => ({ speedUnit: this._canvasOptions.speedUnit(), distanceUnit: this._canvasOptions.distanceUnit() }),
     });

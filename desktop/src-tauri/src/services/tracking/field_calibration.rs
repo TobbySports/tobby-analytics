@@ -2590,7 +2590,7 @@ pub fn field_calibration_cancel(
         .is_some())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn field_calibration_save_manual(
     request: ManualCalibrationRequest,
 ) -> Result<CalibrationFrame, String> {
@@ -2633,7 +2633,7 @@ pub fn field_calibration_save_manual(
     Ok(frame)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn field_calibration_improve_frame(
     request: ImproveCalibrationRequest,
 ) -> Result<CalibrationFrame, String> {

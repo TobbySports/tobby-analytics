@@ -117,6 +117,8 @@ export interface PlaybackCanvasOptions {
   onDrawingFinished?(): DrawingTool | null | void;
   /** Explica por qué un dibujo dependiente de la cancha no pudo guardarse. */
   onDrawingRejected?(reason: 'field-calibration-required'): void;
+  /** Una imagen de un dibujo no se pudo cargar. */
+  onImageFailed?(path: string): void;
   saveAnnotation?(document: AnnotationDocument): void;
   /** Alt + arrastrar (como la referencia): copia el dibujo corrido (dx, dy) en el espacio de su grupo. */
   duplicateAnnotation?(id: string, dx: number, dy: number): void;
@@ -231,7 +233,7 @@ export class PlaybackCanvasController {
   /** Desde cuándo se puede volver a intentar con las que no se pudieron leer. */
   private readonly _surfaceRetries = new Map<string, number>();
   private readonly _surfaceLoads = new Set<Promise<void>>();
-  readonly imageLoads = new ImageLoads();
+  readonly imageLoads = new ImageLoads((path) => this._options.onImageFailed?.(path));
 
   get surfacesPending(): boolean { return this._surfaceLoads.size > 0; }
 

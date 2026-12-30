@@ -49,7 +49,7 @@ export const SaveRetryMs = 5000;
 
 /**
  * Todas las bases de un workspace abierto. Se accede por tipo
- * (`getAll(DatabaseType.Timeline)`), como en Metrica.
+ * (`getAll(DatabaseType.Timeline)`).
  */
 export class WorkspaceDatabases {
   /** Documentos de un lote que falta escribir; se escribe su versión en memoria. */

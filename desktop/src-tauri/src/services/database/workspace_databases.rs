@@ -8,6 +8,9 @@ use serde_json::Value;
 use std::path::PathBuf;
 use tauri::State;
 
+// Todo va fuera del hilo de la ventana: con el disco lento, guardar la congelaba. El orden lo pone
+// la interfaz, que espera a cada escritura antes de pedir la siguiente.
+
 fn parse_type(db_type: &str) -> Result<DatabaseType, String> {
     DatabaseType::parse(db_type).ok_or_else(|| format!("tipo de base desconocido: '{db_type}'"))
 }
@@ -20,7 +23,7 @@ pub struct DocumentChange {
     document: Option<Value>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn workspace_db_apply(
     state: State<AppState>,
     workspace_id: String,
@@ -71,7 +74,7 @@ pub fn open_workspace_databases(
 }
 
 /// Metrica: `WorkspaceDatabases.close`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn close_workspace_databases(
     state: State<AppState>,
     workspace_id: String,
@@ -95,7 +98,7 @@ pub fn workspace_db_get_all(
 }
 
 /// Metrica: `_db.put` / `_db.bulkDocs` desde `updateById` / `updateMany`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn workspace_db_put(
     state: State<AppState>,
     workspace_id: String,
@@ -109,7 +112,7 @@ pub fn workspace_db_put(
 }
 
 /// Metrica: `removeById` / `removeMany` (documentos marcados `_deleted`).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn workspace_db_remove(
     state: State<AppState>,
     workspace_id: String,
@@ -123,7 +126,7 @@ pub fn workspace_db_remove(
 }
 
 /// Metrica: `removeAll`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn workspace_db_remove_all(
     state: State<AppState>,
     workspace_id: String,
@@ -133,12 +136,6 @@ pub fn workspace_db_remove_all(
     with_store(&state, &workspace_id, |store| {
         store.remove_all(db_type).map_err(err)
     })
-}
-
-/// Metrica: `WorkspaceDatabases.purge`.
-#[tauri::command]
-pub fn workspace_db_purge(state: State<AppState>, workspace_id: String) -> Result<(), String> {
-    with_store(&state, &workspace_id, |store| store.purge().map_err(err))
 }
 
 #[cfg(test)]
@@ -156,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn put_get_all_remove_y_purge() {
+    fn put_get_all_y_remove() {
         let (app, _) = app_con_workspace();
         workspace_db_put(
             app.state(),
@@ -193,12 +190,6 @@ mod tests {
         workspace_db_remove_all(app.state(), "ws1".into(), "container".into()).unwrap();
         assert!(
             workspace_db_get_all(app.state(), "ws1".into(), "container".into())
-                .unwrap()
-                .is_empty()
-        );
-        workspace_db_purge(app.state(), "ws1".into()).unwrap();
-        assert!(
-            workspace_db_get_all(app.state(), "ws1".into(), "timeline".into())
                 .unwrap()
                 .is_empty()
         );

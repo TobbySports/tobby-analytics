@@ -2,31 +2,26 @@
 // Metrica Nexus mantienen abierto `DatabaseService` (una base por workspace
 // abierto) y `LocalStorageService` (la base `storage`).
 use core_db::documents::DocumentStore;
-use core_db::local_storage::LocalStore;
-use core_db::Db;
+use core_db::local_storage::{LocalStore, StorageNotice};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 pub struct AppState {
-    /// Base de la app (eventos de tracking de prueba).
-    pub db: Mutex<Db>,
     /// Local-storage (preferencias por usuario).
     pub storage: Mutex<LocalStore>,
+    /// Aviso pendiente si los ajustes estaban danados al arrancar.
+    pub storage_notice: Mutex<Option<StorageNotice>>,
     /// Workspaces abiertos, por id de workspace.
     pub workspaces: Mutex<HashMap<String, DocumentStore>>,
 }
 
 impl AppState {
-    pub fn new(db: Db, storage: LocalStore) -> Self {
+    pub fn new(storage: LocalStore, storage_notice: Option<StorageNotice>) -> Self {
         Self {
-            db: Mutex::new(db),
             storage: Mutex::new(storage),
+            storage_notice: Mutex::new(storage_notice),
             workspaces: Mutex::new(HashMap::new()),
         }
-    }
-
-    pub fn db(&self) -> Result<MutexGuard<'_, Db>, String> {
-        self.db.lock().map_err(err)
     }
 
     pub fn storage(&self) -> Result<MutexGuard<'_, LocalStore>, String> {
@@ -47,7 +42,6 @@ pub fn err<E: ToString>(e: E) -> String {
 pub mod test_support {
     use super::AppState;
     use core_db::local_storage::LocalStore;
-    use core_db::Db;
     use std::path::PathBuf;
     use tauri::test::{mock_app, MockRuntime};
     use tauri::App;
@@ -72,8 +66,8 @@ pub mod test_support {
     pub fn app() -> App<MockRuntime> {
         let app = mock_app();
         app.manage(AppState::new(
-            Db::open(":memory:").unwrap(),
             LocalStore::open_in_memory().unwrap(),
+            None,
         ));
         app
     }

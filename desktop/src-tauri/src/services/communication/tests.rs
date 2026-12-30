@@ -112,7 +112,13 @@ async fn empareja_con_codigo_y_despues_entra_con_la_ficha() {
     assert_eq!(token.len(), 32);
     let connected = wait_for(&events, |v| v["state"] == "connected").await;
     assert_eq!(connected["name"], "Pixel  7");
-    assert!(std::fs::read_to_string(&trusted).unwrap().contains(&token));
+    // En el archivo va su huella: copiarlo no sirve para entrar.
+    let saved = std::fs::read_to_string(&trusted).unwrap();
+    assert!(!saved.contains(&token) && saved.contains(&fingerprint(&token)));
+    // Un archivo de una versión anterior, con la ficha en claro, sigue valiendo y se convierte.
+    std::fs::write(&trusted, saved.replace(&fingerprint(&token), &token)).unwrap();
+    assert_eq!(read_trusted(&trusted).unwrap()["tel-1"].token, fingerprint(&token));
+    assert_eq!(std::fs::read_to_string(&trusted).unwrap(), saved);
     drop(phone);
     room.stop().unwrap();
 
@@ -771,3 +777,30 @@ fn nombres_de_archivo_hls_permitidos() {
 
 #[allow(dead_code)]
 fn _tipos(_: SplitStream<Phone>) {}
+
+/// JSON que desbordaba la pila de `serde_json` hasta 1.0.156 (RUSTSEC-2026-0650) y cerraba la app.
+fn deeply_nested(layers: usize) -> String {
+    let mut nested = "1".to_string();
+    for _ in 0..layers {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
+#[tokio::test]
+async fn un_mensaje_muy_anidado_no_cierra_la_app() {
+    let (room, info, _) = room().await;
+    // Sin emparejar: ni se mira.
+    let mut stranger = connect(&info).await;
+    stranger.send(Message::Text(deeply_nested(60))).await.unwrap();
+    assert_eq!(next_text(&mut stranger).await["type"], "denied");
+    // Emparejado: se descarta y la sala sigue respondiendo.
+    let (mut phone, _) = paired(&info, "tel-1").await;
+    phone.send(Message::Text(deeply_nested(60))).await.unwrap();
+    send(&mut phone, json!({ "type": "get-file", "fileId": "no-existe" })).await;
+    assert_eq!(next_text(&mut phone).await["type"], "file-error");
+    room.stop().unwrap();
+}

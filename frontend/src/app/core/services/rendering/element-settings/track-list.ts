@@ -18,9 +18,14 @@ export function namesOf(items: readonly AnnotationDocument[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names.at(-1)}` : names.join('');
 }
 
+/** Dibujos que necesitan la calibración (los de la cancha) o los jugadores (los que los siguen). */
+export function dependentsOf(items: readonly AnnotationDocument[], on: 'field' | 'players'): AnnotationDocument[] {
+  return items.filter((item) => (on === 'field' ? item.options?.['is3d']?.checked === true : trackIdsOf(item).length > 0));
+}
+
 /** Qué dibujos dejan de verse al borrar la calibración (los de la cancha) o los jugadores (los que los siguen); `null`: ninguno. */
 export function describeHidden(items: readonly AnnotationDocument[], without: 'field' | 'players'): string | null {
-  const affected = items.filter((item) => (without === 'field' ? item.options?.['is3d']?.checked === true : trackIdsOf(item).length > 0));
+  const affected = dependentsOf(items, without);
   if (!affected.length) return null;
   const names = namesOf(affected);
   return without === 'field'

@@ -264,7 +264,7 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
   protected readonly serverFps = signal<number>(ServerFormat.fps);
   protected readonly serverFormat = computed(() => ({ width: this.serverWidth(), height: this.serverHeight(), fps: this.serverFps() }));
   protected readonly serverAddress = signal('');
-  /** Codificación: en Automático la calidad es Alta y el bitrate se estima (como Metrica). */
+  /** Codificación: en Automático la calidad es Alta y el bitrate se estima. */
   protected readonly encodingMode = signal<CaptureEncodingMode>('automatic');
   protected readonly quality = signal<CaptureQuality>('high');
   protected readonly videoCodec = signal<CaptureVideoCodec>('h264');
@@ -297,7 +297,7 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
     waiting: this.sourceKind() === 'server' ? 'Esperando a que alguien transmita…' : 'Conectando…',
   })[this.live.sourceState()]);
   protected readonly recordingLabel = computed(() => ({ recording: 'grabando', paused: 'en pausa', saving: 'guardando' } as Record<string, string>)[this.live.state()] ?? 'parada');
-  /** Zoom al grabar (como Metrica): al empezar, la vista muestra el tramo grabado y sigue el borde mientras «Seguir borde» esté activo. */
+  /** Zoom al grabar: al empezar, la vista muestra el tramo grabado y sigue el borde mientras «Seguir borde» esté activo. */
   protected readonly zoomWhileRecording = computed(() => (this.followLive() && this.isLiveActive() ? ZoomWindowMs : 0));
   protected readonly captureItems = computed<readonly TimelineItem[]>(() => this.elapsed() > 0 ? [{
     id: 'capture-recording', kind: 'event', label: this.live.state() === 'recording' ? 'Grabando' : 'Grabación terminada',
@@ -538,7 +538,7 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
     finally { this.busy.set(false); }
   }
 
-  /** Pausa o reanuda la grabación (la secuencia deja de crecer en pausa, como en Metrica). */
+  /** Pausa o reanuda la grabación (la secuencia deja de crecer en pausa). */
   protected togglePause(): void {
     if (this.live.state() === 'paused') void this.live.resume();
     else if (this.live.state() === 'recording') void this.live.pause();
@@ -614,7 +614,7 @@ export class CapturePanelComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  /** En Automático, o al cambiar de calidad en Manual, el bitrate es el estimado para esa calidad (como Metrica). */
+  /** En Automático, o al cambiar de calidad en Manual, el bitrate es el estimado para esa calidad. */
   /**
    * Ruta que se propone al grabar, como la referencia: la carpeta `capturas` del proyecto (se
    * crea si falta) con un nombre libre («grabacion.mp4», «grabacion (1).mp4»…).

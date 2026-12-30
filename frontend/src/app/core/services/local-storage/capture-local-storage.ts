@@ -17,7 +17,7 @@ export type CaptureEncodingMode = 'automatic' | 'manual';
 export type CaptureQuality = 'highest' | 'high' | 'medium' | 'low' | 'lowest';
 export type CaptureVideoCodec = 'h264' | 'h265';
 
-/** Última elección de Ajustes de Live: se recuerda entre sesiones (como Metrica). */
+/** Última elección de Ajustes de Live: se recuerda entre sesiones. */
 export interface CaptureSelection {
   sourceKind: CaptureSourceKind;
   videoName: string;

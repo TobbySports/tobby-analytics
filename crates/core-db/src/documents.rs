@@ -12,7 +12,7 @@
 //! reparar (`repairWorkspace`) y restaurar un backup de reparacion
 //! (`restoreWorkspaceBackup`), de `core/utils/workspace.utils.ts`.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -267,16 +267,27 @@ impl DocumentStore {
         Ok(n as usize)
     }
 
-    /// Ids crudos de un tipo, sin parsear el JSON (para reparar bases con
-    /// documentos corruptos, como `allDocs({})` sin `include_docs`).
-    fn raw_rows(&self, db_type: DatabaseType) -> Result<Vec<(String, String)>> {
+    /// Filas crudas de un tipo, sin parsear el JSON (para reparar bases con documentos corruptos,
+    /// como `allDocs({})` sin `include_docs`). Una fila cuyo texto ya no se puede leer llega como
+    /// `None`: un solo documento dañado no puede impedir rescatar los demás.
+    fn raw_rows(&self, db_type: DatabaseType) -> Result<Vec<Option<(String, String)>>> {
         let mut stmt = self
             .conn
             .prepare("SELECT id, data FROM documents WHERE db_type = ?1 ORDER BY rowid")?;
-        let rows = stmt.query_map(params![db_type.as_str()], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut rows = stmt.query(params![db_type.as_str()])?;
+        let text = |row: &rusqlite::Row, column: usize| -> Option<String> {
+            match row.get_ref(column).ok()? {
+                ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                    std::str::from_utf8(bytes).ok().map(str::to_owned)
+                }
+                _ => None,
+            }
+        };
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            found.push(text(row, 0).zip(text(row, 1)));
+        }
+        Ok(found)
     }
 }
 
@@ -358,29 +369,35 @@ fn next_backup_path(dir: &Path) -> (PathBuf, String) {
     }
 }
 
-/// Copia documentos validos de `source` a `target` (lo comun a reparar y restaurar).
+/// Copia documentos validos de `source` a `target` (lo comun a reparar y restaurar). Devuelve
+/// cuantos no se pudieron rescatar.
 fn copy_valid_documents(
     source: &DocumentStore,
     target: &mut DocumentStore,
     repair_parents: bool,
     on_progress: &mut dyn FnMut(f64),
-) -> Result<()> {
+) -> Result<usize> {
     let total_types = DatabaseType::ALL.len() as f64;
     let mut docs_by_type: HashMap<DatabaseType, HashSet<String>> = HashMap::new();
-
+    let mut discarded = 0;
     for (i_type, db_type) in DatabaseType::ALL.into_iter().enumerate() {
         let rows = source.raw_rows(db_type)?;
         let mut to_insert = Vec::new();
         let ids = docs_by_type.entry(db_type).or_default();
         let total_rows = rows.len().max(1) as f64;
-        for (i_row, (id, data)) in rows.into_iter().enumerate() {
-            // Un documento corrupto se saltea (Metrica: catch por documento).
-            let Ok(doc) = serde_json::from_str::<Value>(&data) else {
+        for (i_row, row) in rows.into_iter().enumerate() {
+            // Un documento corrupto se saltea (Metrica: catch por documento). Tambien el que no
+            // dice su id: escribirlo haria fallar el lote entero.
+            let document = row.and_then(|(id, data)| {
+                let doc = serde_json::from_str::<Value>(&data).ok()?;
+                let usable = doc.get("_id").and_then(Value::as_str).is_some()
+                    && (db_type != DatabaseType::Timeline || is_valid_timeline(&doc));
+                usable.then_some((id, doc))
+            });
+            let Some((id, doc)) = document else {
+                discarded += 1;
                 continue;
             };
-            if db_type == DatabaseType::Timeline && !is_valid_timeline(&doc) {
-                continue;
-            }
             ids.insert(id);
             to_insert.push(doc);
             on_progress((i_type as f64 + (i_row + 1) as f64 / total_rows) / total_types);
@@ -399,33 +416,92 @@ fn copy_valid_documents(
         }
         on_progress((i_type + 1) as f64 / total_types);
     }
+    Ok(discarded)
+}
+
+/// Borra una base y sus archivos `-wal` y `-shm`, si estan.
+fn remove_with_sidecars(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(file));
+    }
+}
+
+/// Arma en un archivo aparte la base con lo rescatable de `source`. La del proyecto no se toca:
+/// si algo falla (disco lleno, base ilegible) sigue como estaba.
+fn rebuild_aside(
+    source: &Path,
+    aside: &Path,
+    repair_parents: bool,
+    on_progress: &mut dyn FnMut(f64),
+) -> Result<usize> {
+    remove_with_sidecars(aside);
+    let built = (|| {
+        let source = DocumentStore::open_file(source)?;
+        let mut target = DocumentStore::open_file(aside)?;
+        copy_valid_documents(&source, &mut target, repair_parents, on_progress)
+    })();
+    if built.is_err() {
+        remove_with_sidecars(aside);
+    }
+    built
+}
+
+/// Pone `aside` como base del proyecto y deja la que habia en `previous`. Si no puede, la que
+/// habia vuelve a su sitio.
+fn swap_database(db_path: &Path, aside: &Path, previous: &Path) -> Result<()> {
+    let swapped = if db_path.exists() {
+        rename_with_sidecars(db_path, previous)
+    } else {
+        Ok(())
+    }
+    .and_then(|()| rename_with_sidecars(aside, db_path));
+    if let Err(error) = swapped {
+        if previous.exists() {
+            let _ = rename_with_sidecars(previous, db_path);
+        }
+        remove_with_sidecars(aside);
+        return Err(error.into());
+    }
     Ok(())
 }
 
-/// Metrica: `repairWorkspace`. Renombra la base a un backup y la reconstruye
-/// solo con documentos legibles y validos, corrigiendo `parentId` invalidos.
-/// Devuelve el sufijo del backup creado (o `None` si no habia base).
+/// Lo que hizo una reparacion.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairReport {
+    /// Sufijo de la copia de la base anterior (`documents-backup{sufijo}.sqlite3`).
+    pub backup_suffix: String,
+    /// Documentos que no se pudieron rescatar.
+    pub discarded: usize,
+}
+
+/// Metrica: `repairWorkspace`. Arma aparte una base solo con documentos legibles y validos,
+/// corrigiendo `parentId` invalidos, y al final la cambia por la del proyecto, que queda como
+/// backup. `None` si no habia base.
 pub fn repair_workspace(
     workspace_folder: &Path,
     on_progress: &mut dyn FnMut(f64),
-) -> Result<Option<String>> {
+) -> Result<Option<RepairReport>> {
     let dir = workspace_folder.join(DATABASES_FOLDER);
     let db_path = dir.join(DOCUMENTS_FILE);
     if !db_path.exists() {
         on_progress(1.0);
         return Ok(None);
     }
-    let (backup_path, suffix) = next_backup_path(&dir);
-    rename_with_sidecars(&db_path, &backup_path)?;
-
-    let backup = DocumentStore::open_file(&backup_path)?;
-    let mut repaired = DocumentStore::open_file(&db_path)?;
-    copy_valid_documents(&backup, &mut repaired, true, on_progress)?;
-    Ok(Some(suffix))
+    let aside = dir.join("documents-reparando.sqlite3");
+    let discarded = rebuild_aside(&db_path, &aside, true, on_progress)?;
+    let (backup_path, backup_suffix) = next_backup_path(&dir);
+    swap_database(&db_path, &aside, &backup_path)?;
+    Ok(Some(RepairReport {
+        backup_suffix,
+        discarded,
+    }))
 }
 
-/// Metrica: `restoreWorkspaceBackup(folder, backupSuffix)`. Vacia la base y la
-/// vuelve a llenar desde `documents-backup{suffix}.sqlite3`.
+/// Metrica: `restoreWorkspaceBackup(folder, backupSuffix)`. Cambia la base por lo que hay en
+/// `documents-backup{suffix}.sqlite3`.
 pub fn restore_repair_backup(
     workspace_folder: &Path,
     backup_suffix: &str,
@@ -436,10 +512,12 @@ pub fn restore_repair_backup(
     if !backup_path.exists() {
         return Ok(false);
     }
-    let backup = DocumentStore::open_file(&backup_path)?;
-    let mut restored = DocumentStore::open_file(&dir.join(DOCUMENTS_FILE))?;
-    restored.purge()?;
-    copy_valid_documents(&backup, &mut restored, false, on_progress)?;
+    let aside = dir.join("documents-restaurando.sqlite3");
+    rebuild_aside(&backup_path, &aside, false, on_progress)?;
+    let replaced = dir.join("documents-reemplazada.sqlite3");
+    remove_with_sidecars(&replaced);
+    swap_database(&dir.join(DOCUMENTS_FILE), &aside, &replaced)?;
+    remove_with_sidecars(&replaced);
     Ok(true)
 }
 
@@ -682,7 +760,7 @@ mod tests {
         }
 
         let mut progress = Vec::new();
-        let suffix = repair_workspace(&folder, &mut |p| progress.push(p)).unwrap();
+        let suffix = repair_workspace(&folder, &mut |p| progress.push(p)).unwrap().map(|report| report.backup_suffix);
         assert_eq!(suffix.as_deref(), Some(""));
         assert_eq!(progress.last().copied(), Some(1.0));
         assert!(folder.join("databases/documents-backup.sqlite3").exists());
@@ -715,7 +793,7 @@ mod tests {
         // Una segunda reparacion usa el siguiente nombre de backup. (En
         // Windows no se puede renombrar la base abierta: se cierra antes.)
         drop(store);
-        let suffix = repair_workspace(&folder, &mut |_| {}).unwrap();
+        let suffix = repair_workspace(&folder, &mut |_| {}).unwrap().map(|report| report.backup_suffix);
         assert_eq!(suffix.as_deref(), Some("-1"));
     }
 
@@ -752,5 +830,61 @@ mod tests {
             .collect();
         assert_eq!(ids, vec![json!("original")]);
         assert!(!restore_repair_backup(&folder, "-7", &mut |_| {}).unwrap());
+    }
+
+    /// Un proyecto con 500 eventos y dos carpetas; el texto de una ya no es UTF-8.
+    fn damaged_project() -> PathBuf {
+        let folder = temp_dir();
+        {
+            let mut store = DocumentStore::open_workspace(&folder).unwrap();
+            let events: Vec<Value> = (0..500).map(|i| json!({"_id": format!("coding-event|{i}")})).collect();
+            store.put_many(DatabaseType::CodingEvent, &events).unwrap();
+            store.put_many(DatabaseType::Container, &[json!({"_id": "a"}), json!({"_id": "b"})]).unwrap();
+            store.conn.execute("UPDATE documents SET data = CAST(x'7bff22' AS TEXT) WHERE id = 'b'", []).unwrap();
+        }
+        folder
+    }
+
+    fn counts(folder: &Path) -> (usize, usize) {
+        let store = DocumentStore::open_workspace(folder).unwrap();
+        (store.count(DatabaseType::CodingEvent).unwrap(), store.count(DatabaseType::Container).unwrap())
+    }
+
+    #[test]
+    fn un_documento_ilegible_no_vacia_el_proyecto_al_reparar_ni_al_restaurar() {
+        let folder = damaged_project();
+        let report = repair_workspace(&folder, &mut |_| {}).unwrap().unwrap();
+        assert_eq!(report, RepairReport { backup_suffix: String::new(), discarded: 1 });
+        assert_eq!(counts(&folder), (500, 1));
+        assert!(restore_repair_backup(&folder, "", &mut |_| {}).unwrap());
+        assert_eq!(counts(&folder), (500, 1));
+        let left: Vec<String> = std::fs::read_dir(folder.join(DATABASES_FOLDER)).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("ando") || name.contains("reemplazada")).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn si_la_reparacion_falla_el_proyecto_queda_como_estaba() {
+        let folder = damaged_project();
+        let dir = folder.join(DATABASES_FOLDER);
+        // No se puede crear la base nueva: una carpeta ocupa su nombre.
+        std::fs::create_dir(dir.join("documents-reparando.sqlite3")).unwrap();
+        assert!(repair_workspace(&folder, &mut |_| {}).is_err());
+        assert_eq!(counts(&folder), (500, 2));
+        assert!(!dir.join("documents-backup.sqlite3").exists());
+        std::fs::create_dir(dir.join("documents-restaurando.sqlite3")).unwrap();
+        std::fs::copy(dir.join(DOCUMENTS_FILE), dir.join("documents-backup.sqlite3")).unwrap();
+        assert!(restore_repair_backup(&folder, "", &mut |_| {}).is_err());
+        assert_eq!(counts(&folder), (500, 2));
+    }
+
+    #[test]
+    fn si_no_se_puede_cambiar_la_base_vuelve_la_anterior() {
+        let folder = damaged_project();
+        let dir = folder.join(DATABASES_FOLDER);
+        // Falta la base nueva: la segunda parte del cambio falla.
+        assert!(swap_database(&dir.join(DOCUMENTS_FILE), &dir.join("no-existe.sqlite3"), &dir.join("documents-backup.sqlite3")).is_err());
+        assert_eq!(counts(&folder), (500, 2));
     }
 }

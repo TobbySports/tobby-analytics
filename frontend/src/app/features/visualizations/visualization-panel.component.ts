@@ -124,7 +124,7 @@ export class VisualizationPanelComponent {
   private readonly files = viewChild<ElementRef<HTMLDetailsElement>>('files');
   private readonly groupField = viewChild<ElementRef<HTMLInputElement>>('groupField');
 
-  /** Teclas del panel mientras se usa, como Metrica. La F general es pantalla completa: aquí marca el favorito. */
+  /** Teclas del panel mientras se usa. La F general es pantalla completa: aquí marca el favorito. */
   protected key(event: KeyboardEvent): void {
     if (event.repeat || (event.target as HTMLElement).closest('input, textarea, select')) return;
     const preset = this.selected();

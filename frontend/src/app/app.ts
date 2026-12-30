@@ -172,6 +172,10 @@ export class App implements OnInit, OnDestroy {
   private initialization: Promise<void> | null = null;
   private recentWorkspacesSubscription: Subscription | null = null;
   private readonly activeTimelineByWorkspace = new Map<string, string>();
+  private readonly databaseRepairs = this.databases.repaired$.subscribe(({ workspaceName, backupSuffix, discarded }) => this.notifications.addNotification({
+    type: NotificationType.Warning, title: 'Proyecto reparado con pérdidas',
+    description: [`${workspaceName}: ${discarded === 1 ? 'un elemento estaba dañado y no se pudo rescatar' : `${discarded} elementos estaban dañados y no se pudieron rescatar`}. La base anterior quedó guardada en «databases/documents-backup${backupSuffix}.sqlite3».`],
+  }));
   private readonly databaseErrors = this.databases.errors$.subscribe((error) => displayNotificationFromError(this.notifications, error, true));
   private unlistenFileDrop: (() => void) | null = null;
   private unlistenCloseRequest: (() => void) | null = null;
@@ -238,6 +242,7 @@ export class App implements OnInit, OnDestroy {
     this.pacing.stop();
     this.followPlaybackTimeline?.unsubscribe();
     this.databaseErrors.unsubscribe();
+    this.databaseRepairs.unsubscribe();
     this.recentWorkspacesSubscription?.unsubscribe();
     void this.menuBar.tearDown();
   }
@@ -409,9 +414,22 @@ export class App implements OnInit, OnDestroy {
     return this.initialization;
   }
 
+  /** Si los ajustes estaban dañados al arrancar, dice qué se rescató. */
+  private async reportDamagedSettings(): Promise<void> {
+    const notice = await this.storage.startupNotice().catch(() => null);
+    if (!notice) return;
+    this.notifications.addNotification({
+      type: NotificationType.Warning, title: 'Los ajustes de Tobby estaban dañados', timeout: 0,
+      description: [notice.kind === 'rebuilt'
+        ? `Se recuperó lo que se podía leer; el resto vuelve a sus valores de fábrica. Tus proyectos no se tocaron. Copia del archivo dañado: ${notice.damagedCopy}`
+        : `No se pudieron abrir (${notice.reason}). Tobby funciona, pero los cambios en los ajustes se perderán al cerrar. Tus proyectos no se tocaron.`],
+    });
+  }
+
   private async initializeOnce(): Promise<void> {
     await this.storage.setup(true);
     await this.language.setup(true);
+    await this.reportDamagedSettings();
     this.recentWorkspacesSubscription?.unsubscribe();
     this.recentWorkspacesSubscription = this.storage.workspaces.data$.subscribe((data) => this.recentWorkspaces.set([...data.recents]));
     this.shortcuts.setup();
@@ -517,8 +535,8 @@ export class App implements OnInit, OnDestroy {
     if (!path) return;
     if (!(await this._confirm('repair'))) return;
     await this._showTaskProgress('repair', 'Reparando el proyecto');
-    const suffix = await this.databases.repair(path);
-    if (suffix !== null) this.repairBackup.set({ path, suffix });
+    const report = await this.databases.repair(path);
+    if (report) this.repairBackup.set({ path, suffix: report.backupSuffix });
     await this.open(false, path);
     this.status.set('Proyecto reparado y abierto. Se guardó una copia de la base anterior.');
   }

@@ -59,6 +59,9 @@ export class ImageLoads {
   private readonly _loading = new Map<string, number>();
   private readonly _failed = new Set<string>();
 
+  /** `onFailed`: la primera vez que no carga cada una (se vuelve a decir si falla después de cargar). */
+  constructor(private readonly onFailed?: (path: string) => void) {}
+
   async track<T>(path: string, load: () => Promise<T>): Promise<T> {
     this._loading.set(path, (this._loading.get(path) ?? 0) + 1);
     try {
@@ -66,7 +69,9 @@ export class ImageLoads {
       this._failed.delete(path);
       return result;
     } catch (error) {
+      const known = this._failed.has(path);
       this._failed.add(path);
+      if (!known) this.onFailed?.(path);
       throw error;
     } finally {
       const left = this._loading.get(path)! - 1;

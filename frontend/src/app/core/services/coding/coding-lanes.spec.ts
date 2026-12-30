@@ -10,7 +10,7 @@ import { CodingService } from './coding.service';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const ref = { workspaceId: 'ws', _id: 'timeline-1' };
 
-describe('Códigos y eventos desde la línea de tiempo (como Metrica)', () => {
+describe('Códigos y eventos desde la línea de tiempo', () => {
   let db: WorkspaceDatabases;
   let service: CodingService;
   const names = () => service.codes().map((code) => code.name);

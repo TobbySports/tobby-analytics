@@ -1,126 +1,63 @@
-// Portado de Metrica Nexus: core/libs/path.ts
-// Metrica usa el modulo `path` de Node (Electron). En Tauri el frontend no
-// tiene Node, asi que `normalize` / `isAbsolute` se implementan aca con las
-// mismas reglas (separador unico '/', resolver '.' y '..', raiz de unidad
-// de Windows o UNC).
-export { PathSeparator, normalizePathSlashes, escapeWhitespaces, unescapeWhitespaces, normalizePath, joinPath, splitPath, isAbsolutePath, getOsFullPath, isLocalPath, dirnamePath, basenamePath, extnamePath };
+// Rutas como las de Node, que en la ventana no existe. Siempre salen con «/»: así vale la misma en
+// un proyecto que cambia de sistema.
 
-// NOTE: use same separator for all platforms to avoid potential issues when opening files
-// from libraries that doesn't check it. This was causing errors when trying to open an
-// imported video on MacOS from a container created on Windows.
-const PathSeparator = '/';
+const Separators = /[\\/]+/g;
+/** Lo que no se puede subir con «..»: unidad («C:») o equipo y carpeta de red («//equipo/carpeta»). */
+const Volume = /^(?:([a-z]:)|[\\/]{2}([^\\/]+)[\\/]+([^\\/]+))/i;
+const RemoteUrl = /^(?:https?|rtsp|rtmp|rtp|srt|udp|tcp|hls|file):\/\//;
 
-// Remove multiple slashes and replace all '\\' instances with '/' to not mix slashes.
-function normalizePathSlashes(path: string): string {
-  return path.replace(/[/\\]+/g, PathSeparator);
-}
+const withForwardSlashes = (path: string): string => path.replace(Separators, '/');
 
-function escapeWhitespaces(path: string): string {
-  return path.replace(/ /g, '\\ ');
-}
-
-function unescapeWhitespaces(path: string): string {
-  return path.replace(/\\ /g, ' ');
-}
-
-/** Raiz de una ruta: `C:/`, `//servidor/recurso/`, `/` o vacia (relativa). */
-function _splitRoot(path: string): [string, string] {
-  const unc = /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/]?/.exec(path);
-  if (unc) {
-    return [normalizePathSlashes(unc[0]).replace(/^\//, '//').replace(/\/?$/, '/'), path.slice(unc[0].length)];
+/** Quita «.», resuelve «..» y deja una sola barra entre carpetas. */
+export function normalizePath(path: string): string {
+  if (!path) return path;
+  const found = Volume.exec(path);
+  const isShare = !!found?.[2];
+  const volume = isShare ? `//${found[2]}/${found[3]}` : (found?.[1] ?? '');
+  const rest = withForwardSlashes(path.slice(found?.[0].length ?? 0));
+  const absolute = isShare || rest.startsWith('/');
+  const folders: string[] = [];
+  for (const part of rest.split('/')) {
+    if (part === '..' && folders.length && folders.at(-1) !== '..') folders.pop();
+    else if (part === '..' ? !absolute : part && part !== '.') folders.push(part);
   }
-  const drive = /^[a-zA-Z]:[\\/]?/.exec(path);
-  if (drive) {
-    const letter = drive[0].slice(0, 2);
-    const hasSlash = drive[0].length > 2;
-    return [hasSlash ? `${letter}/` : letter, path.slice(drive[0].length)];
-  }
-  if (/^[\\/]/.test(path)) {
-    return ['/', path.replace(/^[\\/]+/, '')];
-  }
-  return ['', path];
+  // Un equipo de red sin carpeta conserva sus dos barras.
+  const root = !found && /^[\\/]{2}[^\\/]/.test(path) ? '//' : absolute ? '/' : '';
+  const end = folders.length && rest.endsWith('/') ? '/' : '';
+  return volume + root + folders.join('/') + end || '.';
 }
 
-/** Como `path.normalize` de Node, con '/' como separador. */
-function _normalize(path: string): string {
-  const [root, rest] = _splitRoot(path);
-  const isAbsolute = root.endsWith('/');
-  const parts: string[] = [];
-  for (const part of rest.split(/[\\/]+/)) {
-    if (!part || part === '.') {
-      continue;
-    }
-    if (part === '..') {
-      if (parts.length > 0 && parts[parts.length - 1] !== '..') {
-        parts.pop();
-      } else if (!isAbsolute) {
-        parts.push('..');
-      }
-      continue;
-    }
-    parts.push(part);
-  }
-  const trailing = /[\\/]$/.test(rest) && parts.length > 0 ? '/' : '';
-  const body = parts.join('/');
-  if (!root && !body) {
-    return '.';
-  }
-  return root + body + trailing;
+export function joinPath(...parts: string[]): string {
+  return normalizePath(parts.join('/'));
 }
 
-function normalizePath(path: string): string {
-  if (!path) {
-    return path;
-  }
-  const normalized = normalizePathSlashes(_normalize(path));
-  // Las rutas de red (UNC, `\\servidor\recurso`) empiezan con dos barras.
-  return /^[\\/]{2}[^\\/]/.test(path) ? `/${normalized}` : normalized;
+export function isAbsolutePath(path: string): boolean {
+  return /^(?:[a-z]:)?[\\/]/i.test(path);
 }
 
-// Not using Path.join to avoid normalizing twice.
-function joinPath(...paths: string[]): string {
-  return normalizePath(paths.join(PathSeparator));
+/** Un archivo de este equipo o de la red local; no una dirección de internet ni una transmisión. */
+export function isLocalPath(path: string): boolean {
+  return !RemoteUrl.test(path);
 }
 
-function splitPath(path: string): string[] {
-  return path.split(/[/\\]+/);
+/** Carpeta que contiene esa ruta. */
+export function dirnamePath(path: string): string {
+  const whole = normalizePath(path);
+  const bare = whole.length > 1 && whole.endsWith('/') ? whole.slice(0, -1) : whole;
+  const cut = bare.lastIndexOf('/');
+  if (cut < 0) return '.';
+  const parent = bare.slice(0, cut);
+  return parent === '' || /^[a-z]:$/i.test(parent) ? `${parent}/` : parent;
 }
 
-function isAbsolutePath(path: string): boolean {
-  return /^([a-zA-Z]:)?[\\/]/.test(path);
+/** Nombre del archivo, con su extensión. */
+export function basenamePath(path: string): string {
+  return withForwardSlashes(path).replace(/\/$/, '').split('/').at(-1)!;
 }
 
-// En Metrica, fuera de escritorio la ruta se resuelve contra la carpeta de
-// datos del usuario. Tobby siempre es escritorio: la ruta queda igual.
-function getOsFullPath(path: string): string {
-  return path;
-}
-
-function isLocalPath(path: string): boolean {
-  const protocols = ['http://', 'https://', 'rtsp://', 'rtmp://', 'rtp://', 'srt://', 'udp://', 'tcp://', 'hls://', 'file://'];
-  return !protocols.some((protocol) => path.startsWith(protocol));
-}
-
-/** Como `path.dirname`. */
-function dirnamePath(path: string): string {
-  const normalized = normalizePath(path).replace(/(?<=.)\/$/, '');
-  const index = normalized.lastIndexOf('/');
-  if (index < 0) {
-    return '.';
-  }
-  const dir = normalized.slice(0, index);
-  return dir === '' || /^[a-zA-Z]:$/.test(dir) ? `${dir}/` : dir;
-}
-
-/** Como `path.basename`. */
-function basenamePath(path: string): string {
-  const normalized = normalizePathSlashes(path).replace(/\/$/, '');
-  return normalized.slice(normalized.lastIndexOf('/') + 1);
-}
-
-/** Como `path.extname`: incluye el punto; '' si no hay extension. */
-function extnamePath(path: string): string {
-  const base = basenamePath(path);
-  const index = base.lastIndexOf('.');
-  return index <= 0 ? '' : base.slice(index);
+/** Extensión con su punto. Un nombre que empieza por punto no tiene. */
+export function extnamePath(path: string): string {
+  const name = basenamePath(path);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot) : '';
 }
