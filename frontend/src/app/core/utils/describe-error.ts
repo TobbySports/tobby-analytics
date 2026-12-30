@@ -15,7 +15,7 @@ const known: readonly [RegExp, string][] = [
   [/EIO\b|disk i\/o error|os error (13|21|23|1117)\b|^(error: )?io: /i, 'No se pudo leer o escribir en el disco. Comprueba que siga conectado y vuelve a intentarlo.'],
 ];
 /** Fallos de programación: su texto no le sirve a quien usa la app. */
-const internal = /^(Type|Reference|Range|Syntax)Error\b|is not a function|cannot read propert|undefined|\bnull\b|\[object |invalid args|command .* not found|failed to send message|panicked/i;
+const internal = /(?:^(?:Type|Reference|Range|Syntax)Error\b)|is not a function|cannot read propert|undefined|\bnull\b|\[object |invalid args|command .* not found|failed to send message|panicked/i;
 
 const raw = (error: unknown): string => {
   if (error instanceof Error) return (error.name && error.name !== 'Error' ? `${error.name}: ` : '') + error.message;

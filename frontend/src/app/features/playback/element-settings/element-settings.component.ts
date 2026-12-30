@@ -1,7 +1,7 @@
 import { MessageComponent } from '../../../shared/ui/message.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { drawingIcons, type IconName } from '../../../shared/ui/icons';
-import { Component, ElementRef, viewChild, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { Component, ElementRef, viewChild, computed, effect, inject, input, signal, untracked, OnDestroy } from '@angular/core';
 import type { EditEvent, SelectOption } from '../../../core/components/controls';
 import { SelectFieldComponent } from '../../../core/components/controls';
 import { AnnotationType } from '../../../core/models/rendering/annotation-type.model';
@@ -52,7 +52,7 @@ import { BlockingPopupService } from '../../../core/services/blocking-popup.serv
   templateUrl: './element-settings.component.html',
   styleUrl: './element-settings.component.css',
 })
-export class ElementSettingsComponent {
+export class ElementSettingsComponent implements OnDestroy {
   protected readonly session = inject(DrawingSessionService);
   private readonly _playerTracking = inject(AutomatedTrackingDataService);
   private readonly _mediaId = computed(() => this.session.target()?.timeline.medias[0]?.id ?? null);

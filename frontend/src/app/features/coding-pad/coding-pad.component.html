@@ -1,7 +1,7 @@
 <section class="coding-pad" (keydown)="key($event)" aria-label="Panel gráfico de codificación">
   @if (!pad.items().length) {
     <app-pad-start [disabled]="disabled() || !pad.coding.timeline()" (template)="applyTemplate($event)" (saved)="applySavedTemplate($event)"
-      (create)="addCode()" (paste)="pasteSelection()" (importEvents)="importEvents.emit()" />
+      (create)="addCode()" (pasteCopied)="pasteSelection()" (importEvents)="importEvents.emit()" />
   } @else {
     <div class="top">
       <div class="seg" role="group" aria-label="Qué hacen los botones">

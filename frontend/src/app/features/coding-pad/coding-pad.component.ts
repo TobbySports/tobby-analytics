@@ -702,7 +702,7 @@ export class CodingPadComponent implements OnDestroy {
       if (add) {
         event.preventDefault();
         event.stopPropagation();
-        add();
+        void add();
         return;
       }
       if (this.linksShortcut(event)) return;

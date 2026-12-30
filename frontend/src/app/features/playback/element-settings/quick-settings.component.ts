@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal, untracked, OnDestroy } from '@angular/core';
 import { ColorFieldComponent, NumberFieldComponent, SelectFieldComponent, type ColorValue, type EditEvent, type SelectOption } from '../../../core/components/controls';
 import { AnnotationType } from '../../../core/models/rendering/annotation-type.model';
 import { AutomatedTrackingDataService } from '../../../core/services/automated-tracking-data.service';
@@ -34,7 +34,7 @@ type Section = 'look' | 'shape' | 'follow' | 'motion' | 'time';
   templateUrl: './quick-settings.component.html',
   styleUrl: './quick-settings.component.css',
 })
-export class QuickSettingsComponent {
+export class QuickSettingsComponent implements OnDestroy {
   protected readonly session = inject(DrawingSessionService);
   private readonly _editor = inject(AnnotationEditorService);
   private readonly _visualizations = inject(VisualizationService);

@@ -71,7 +71,7 @@ export class DrawingIdentityComponent {
   private readonly _popups = inject(BlockingPopupService);
 
   readonly itemId = input.required<string>();
-  readonly search = output<void>();
+  readonly findProperty = output<void>();
   readonly failed = output<string>();
 
   protected readonly item = computed(() => this._session.items().find((v) => v._id === this.itemId()) ?? null);
@@ -169,7 +169,7 @@ export class DrawingIdentityComponent {
       separator,
       { id: 'remove', label: 'Eliminar' },
     ] }, (id) => {
-      if (id === 'search') this.search.emit();
+      if (id === 'search') this.findProperty.emit();
       else if (id === 'visible') this.setVisible(this.hidden());
       else if (id === 'lock') this.setLocked(!this.locked());
       else if (id === 'rename') void this._rename();

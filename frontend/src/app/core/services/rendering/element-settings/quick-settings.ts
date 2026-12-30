@@ -167,7 +167,7 @@ export function quickColors(pieces: readonly AnnotationDocument[]): QuickColor[]
     // Lo escrito acompaña al color de lo dibujado, no al revés.
     const drawn = left.filter((v) => v.item.innerType !== VideoComponentType.Text);
     const pool = drawn.length ? drawn : left;
-    const vivid = pool.reduce((best, v) => (chroma(v.born) > chroma(best.born) ? v : best));
+    const vivid = pool.reduce((best, v) => (chroma(v.born) > chroma(best.born) ? v : best), pool[0]);
     const main = chroma(vivid.born) >= Tinted ? vivid : pool[0];
     const same = left.filter((v) => distance(v.born, main.born) <= SameColor);
     colors.push(describe(colors.length ? 'Color 2' : 'Color', [main, ...same.filter((v) => v !== main)]));
@@ -372,7 +372,7 @@ function radiusSlot(items: readonly AnnotationDocument[], item: AnnotationDocume
 
 function measure(items: readonly AnnotationDocument[], slots: MeasureSlot[], scale: QuickScale, fine: boolean): QuickMeasure | null {
   if (!slots.length) return null;
-  const main = slots.reduce((best, v) => (v.raw * v.factor > best.raw * best.factor ? v : best));
+  const main = slots.reduce((best, v) => (v.raw * v.factor > best.raw * best.factor ? v : best), slots[0]);
   const onPitch = onField(main.item) && !!scale.fieldLengthM && !main.screen;
   // Lo que va en la cancha o con un jugador cambia de tamaño con la cámara: el radio se da en metros
   // y el trazo, en los píxeles que ocupa junto a un jugador de tamaño normal.
@@ -485,7 +485,8 @@ export function quickEntrance(items: readonly AnnotationDocument[], item: Annota
 
   const value = !running.length ? 'none' : simple(active) ?? (isOriginal && hasOriginal ? 'original' : 'custom');
   // Sólo las que sirven para todas las partes (una línea que sigue a jugadores no se escala).
-  const common = units.map((doc) => new Set(transitionChoices(doc, 'In').map((v) => v.id))).reduce((a, b) => new Set([...a].filter((id) => b.has(id))));
+  const allowed = units.map((doc) => new Set(transitionChoices(doc, 'In').map((v) => v.id)));
+  const common = allowed.reduce((a, b) => new Set([...a].filter((id) => b.has(id))), allowed[0]);
   const choices = transitionChoices(units[0], 'In').filter((v) => common.has(v.id));
   const options = [
     ...(value === 'custom' ? [{ value: 'custom', label: 'Personalizada', disabled: true }] : []),

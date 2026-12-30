@@ -104,8 +104,8 @@ export function linkStyle(items: readonly AnnotationDocument[], start: number, e
       l['height']?.value || (l['tMax']?.value ?? 1) !== 1 || (l['thicknessMultiplier']?.value && !l['isPlanar']?.checked))
     return 'la línea lleva flecha, guiones, altura o está cerrada';
   const number = (value: unknown, fallback: number) => value === undefined ? fallback : Number(value);
-  const radius = number(r['radius']?.value, NaN), ringHalfWidth = number(r['width']?.value, NaN) * RingHalfWidthUnit;
-  const lineHalfWidth = number(l['widthMultiplier']?.value, NaN) * LineUnitWidth / 2;
+  const radius = number(r['radius']?.value, Number.NaN), ringHalfWidth = number(r['width']?.value, Number.NaN) * RingHalfWidthUnit;
+  const lineHalfWidth = number(l['widthMultiplier']?.value, Number.NaN) * LineUnitWidth / 2;
   const glow = Math.min(1, Math.max(0, number(r['glow']?.value, 0))), edgeOpacity = number(l['edgeOpacity']?.value, 0);
   const curvature = number(l['curvature']?.value, 0);
   const ringColor = linearColor(r['color']?.color ?? ''), lineColor = linearColor(l['color']?.color ?? '');

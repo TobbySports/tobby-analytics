@@ -24,7 +24,7 @@ import { IconComponent } from '../../shared/ui/icon.component';
     }
     <span class="or">o</span>
     <button type="button" class="main" [disabled]="disabled()" (click)="create.emit()"><tb-icon name="add" />Crear mi primer botón</button>
-    @if (pad.canPaste()) { <button type="button" class="box" [disabled]="disabled()" (click)="paste.emit()">Pegar los botones copiados</button> }
+    @if (pad.canPaste()) { <button type="button" class="box" [disabled]="disabled()" (click)="pasteCopied.emit()">Pegar los botones copiados</button> }
     <button type="button" class="box" [disabled]="disabled()" (click)="importEvents.emit()">Importar XML o CSV</button>
   `,
 })
@@ -34,6 +34,6 @@ export class PadStartComponent {
   readonly template = output<number>();
   readonly saved = output<number>();
   readonly create = output<void>();
-  readonly paste = output<void>();
+  readonly pasteCopied = output<void>();
   readonly importEvents = output<void>();
 }

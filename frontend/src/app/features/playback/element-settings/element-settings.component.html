@@ -20,7 +20,7 @@
   <p class="empty">Este elemento no tiene ajustes.</p>
 } @else {
   @if (layout.studio.enabled()) {
-    <tb-drawing-identity #identity [itemId]="item()!._id" (search)="find()" (failed)="error.set($event)"/>
+    <tb-drawing-identity #identity [itemId]="item()!._id" (findProperty)="find()" (failed)="error.set($event)"/>
     <tb-needle-note [item]="item()!"/>
     <div class="level" role="tablist" aria-label="Nivel de detalle">
       <button type="button" role="tab" [attr.aria-selected]="!advanced()" (click)="layout.studio.level.set('quick')">Rápidas</button>
