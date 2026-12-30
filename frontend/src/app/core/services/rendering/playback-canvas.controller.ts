@@ -13,7 +13,7 @@ import type { WorkspaceTimeline } from '../organizer/organizer-bridges';
 import type { Playback } from '../playback/playback.class';
 import type { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.class';
 import { AnimationPlaybackState, RendererAnimationEngine } from './animations/renderer-animation-engine';
-import type { BaseObjectRenderer, PlayerFoot, RenderingContext, VideoFrameSourceLike } from './base-object.renderer';
+import { BaseObjectRenderer, type PlayerFoot, type RenderingContext, type VideoFrameSourceLike } from './base-object.renderer';
 import { CanvasRenderer } from './media/canvas.renderer';
 import { loadAnimatedFrames, loadStaticTexture } from './media/image-loading';
 import { createAnimationSprite } from './media/image.renderers';
@@ -1343,6 +1343,12 @@ export class PlaybackCanvasController {
   clearFieldCalibrationPoints(): void {
     this._clearFieldCalibrationPoints();
     this.engine.markRenderAsDirty('field-calibration-points');
+  }
+
+  /** Esas imágenes cambiaron en el disco: los dibujos que las usan las cargan otra vez. */
+  reloadImages(changed: ReadonlySet<string>): void {
+    for (const renderer of this.engine.renderers) if (renderer instanceof BaseObjectRenderer) renderer.reloadImages(changed);
+    this.engine.markRenderAsDirty();
   }
 
   setFieldCalibrationPlayer(player: FieldCalibrationPlayer | null, showOverlay = true): void {

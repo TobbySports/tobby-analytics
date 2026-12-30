@@ -1324,6 +1324,11 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       onCleanup(this._playerTracking.hold(id));
       onCleanup(this.fieldTracking.hold(id));
     });
+    // Reemplazaron en el disco una imagen que se está usando.
+    effect(() => {
+      const changed = this._sources.changedImages();
+      if (changed.size) untracked(() => this._canvasController?.reloadImages(changed));
+    });
     // Indicación de tracking de jugadores: se carga el resultado guardado del media al abrir la secuencia.
     // Solo depende de la secuencia: cargar anota el estado del último proceso, y si el efecto también
     // dependiera de eso, tras cancelar uno se cargaría sin parar.

@@ -905,6 +905,9 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   protected updateMaterial(): void {}
   protected onCreate(): void {}
   protected onReady(): void {}
+  /** Vuelve a cargar su imagen si está entre las que cambiaron en el disco. */
+  reloadImages(_changed: ReadonlySet<string>): void {}
+
   protected onDestroy(): void {}
   protected onResize(_width: number, _height: number): void {}
   protected onUpdate(_timeCode: ReadonlyTimeCode | null): void {}

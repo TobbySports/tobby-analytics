@@ -375,6 +375,12 @@ export class ShapePlanarRenderer extends BaseObjectRenderer<ShapePlanarOptions> 
     this.groupObject.position.set(sign * xSize * o.anchorPointVisualization.x.value, sign * ySize * o.anchorPointVisualization.y.value, this.groupObject.position.z);
   }
 
+  override reloadImages(changed: ReadonlySet<string>): void {
+    if (!changed.has(this._texturePath)) return;
+    this._texturePath = '';
+    this._updateTexture();
+  }
+
   /** Carga la imagen de relleno si cambió y ajusta desplazamiento y repetición. */
   private _updateTexture(): void {
     const o = this.options;

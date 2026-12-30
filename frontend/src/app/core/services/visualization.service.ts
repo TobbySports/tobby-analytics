@@ -989,6 +989,7 @@ export function imageDimensions(path: string): Promise<{ width: number; height: 
     const img = new Image();
     img.onload = () => resolve({ width: img.naturalWidth || 1, height: img.naturalHeight || 1 });
     img.onerror = () => resolve({ width: 1, height: 1 });
-    img.src = convertFileSrc(path);
+    // Con la misma dirección, una imagen reemplazada daría el tamaño de la anterior.
+    img.src = `${convertFileSrc(path)}?v=${Date.now()}`;
   });
 }

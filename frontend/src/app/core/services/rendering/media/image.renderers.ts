@@ -78,6 +78,13 @@ class ImagePlane {
     this._owner.markRenderAsDirty();
   }
 
+  /** Carga otra vez la misma imagen (cambió en el disco). */
+  reload(onReady: () => void): Promise<void> {
+    const path = this._path;
+    this._path = '';
+    return this.setPath(path, onReady);
+  }
+
   dispose(): void {
     this._loading++;
     this.material.map?.dispose();
@@ -133,6 +140,10 @@ export class SlideRenderer extends BaseObjectRenderer<SlideOptions> {
       this._updateSize();
       this.markResourcesAsReady();
     });
+  }
+
+  override reloadImages(changed: ReadonlySet<string>): void {
+    if (changed.has(this.options.image.path)) void this.image.reload(() => this._updateSize());
   }
 
   /** Recursos listos recien con la imagen cargada (o sin imagen). */
@@ -311,6 +322,11 @@ export class SpriteRenderer extends BaseObjectRenderer<SpriteOptions> {
     return this._frameIndex;
   }
 
+  override reloadImages(changed: ReadonlySet<string>): void {
+    const path = this.options.sprite?.path;
+    if (path && changed.has(path)) void this.setImagePath(path);
+  }
+
   /** Carga la imagen: todos sus cuadros si es animada, o uno solo. */
   async setImagePath(path: string): Promise<void> {
     const id = ++this._loading;
@@ -474,6 +490,10 @@ export class WatermarkRenderer extends BaseObjectRenderer {
     super(context, rendererId, { ...options, dataStorageType: null, isSelectable: { checked: false } }, VideoComponentType.ShapePlanar, RenderingType.Annotation);
     this.image = new ImagePlane(this);
     this.addMesh(this.image.mesh, 'watermark', false, false, this.groupObject);
+  }
+
+  override reloadImages(changed: ReadonlySet<string>): void {
+    if (changed.has(this._path)) void this.image.reload(() => this._place());
   }
 
   protected override onCreate(): void {
