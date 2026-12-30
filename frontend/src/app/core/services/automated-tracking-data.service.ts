@@ -10,7 +10,7 @@ import { getAbsolutePath } from '../utils/workspace.utils';
 import { FieldTrackingService } from './field-tracking.service';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
 import { addPlayer, applyFollow, emptyTrackingFile, setPlayerBox, type PlayerFollowFile } from './player-follow-merge';
-import { mergeSegment, SegmentOverlapMs } from './player-tracking-merge';
+import { keepPlayerNumbers, mergeSegment, SegmentOverlapMs } from './player-tracking-merge';
 import type { VideoImages } from './rendering/binary-data/video-images';
 import type { PlayerTrackBox, PlayerTrackSource } from './rendering/tracking/player-tracks.overlay';
 
@@ -19,7 +19,7 @@ import type { PlayerTrackBox, PlayerTrackSource } from './rendering/tracking/pla
  * sigue a todos los jugadores del clip abierto ±10 s, en segundo plano, con el
  * motor de Rust (`player_tracking_start`). Un resultado por media, guardado en
  * `<carpeta del proyecto>/tracking/<media>.jugadores.json`; procesar otra vez lo
- * reemplaza (como en la referencia, que reinicia los tracks).
+ * reemplaza, pero cada jugador conserva su número: los dibujos lo siguen por él.
  */
 
 export type TrackRole = 'team0' | 'team1' | 'referee' | 'other';
@@ -100,6 +100,12 @@ interface TrackingEvent {
   outputPath: string;
 }
 
+/** Lo que cambió al volver a detectar: los jugadores de antes que ya no aparecen. */
+export interface DetectionSummary {
+  mediaId: string;
+  lost: readonly number[];
+}
+
 /** Un track listo para consultar rápido por tiempo. */
 interface IndexedTrack {
   id: number;
@@ -152,6 +158,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   private readonly _holds = new ResultHolds((id) => this._setResult(id, null), (id) => this._pending.has(id) || this._followPending.has(id) || this.isFollowing(id));
   /** Estados anteriores de cada resultado, para deshacer correcciones. */
   private readonly _undo = new Map<string, string[]>();
+  private readonly _applying = new Map<string, Promise<void>>();
   private readonly _selected = signal<number | null>(null);
   private readonly _anchored = signal<ReadonlySet<number>>(new Set());
   private readonly _follows = signal<ReadonlyMap<string, FollowJob>>(new Map());
@@ -162,6 +169,9 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   readonly follows = this._follows.asReadonly();
   /** El último seguimiento que terminó (para alargar el dibujo, saltar y avisar). */
   readonly lastFollow = this._lastFollow.asReadonly();
+  private readonly _lastDetection = signal<DetectionSummary | null>(null);
+  /** La última vez que se volvió a detectar un clip que ya tenía jugadores. */
+  readonly lastDetection = this._lastDetection.asReadonly();
 
   /** Seguimientos en curso o recién terminados, por media. */
   readonly jobs = this._jobs.asReadonly();
@@ -418,6 +428,38 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     return true;
   }
 
+  /** Archivo donde Rust deja una detección completa antes de darle los números de la anterior. */
+  detectedPath(target: WorkspaceTimeline, media: TimelineMedia): string {
+    return joinPath(joinPath(target.workspace.folderPath, 'tracking'), `${media.id}.nuevo.json`);
+  }
+
+  /** Reemplaza el resultado por la detección completa que quedó escrita (al terminar, o al abrir si se recargó la ventana). */
+  private _applyDetected(target: WorkspaceTimeline, media: TimelineMedia): Promise<void> {
+    // Varios paneles cargan a la vez: el segundo espera al primero en vez de emparejar contra lo ya cambiado.
+    const running = this._applying.get(media.id);
+    if (running) return running;
+    const work = this._replaceWithDetected(target, media).finally(() => this._applying.delete(media.id));
+    this._applying.set(media.id, work);
+    return work;
+  }
+
+  private async _replaceWithDetected(target: WorkspaceTimeline, media: TimelineMedia): Promise<void> {
+    const detectedPath = this.detectedPath(target, media);
+    if (!(await invoke<boolean>('path_exists', { path: detectedPath }).catch(() => false))) return;
+    const detected = JSON.parse(await invoke<string>('read_text_file', { path: detectedPath })) as PlayerTrackingFile;
+    const path = this.trackingPath(target, media);
+    const previous = (await invoke<boolean>('path_exists', { path }).catch(() => false)) ? await invoke<string>('read_text_file', { path }) : null;
+    let before: PlayerTrackingFile | null = null;
+    // Un resultado anterior dañado no impide usar el nuevo.
+    try { before = previous ? (JSON.parse(previous) as PlayerTrackingFile) : null; } catch { before = null; }
+    const { file, lost } = before ? keepPlayerNumbers(before, detected) : { file: detected, lost: [] };
+    await invoke('write_text_file', { path, content: JSON.stringify(file) });
+    await invoke('remove_path', { path: detectedPath }).catch(() => undefined);
+    if (!before) return;
+    this._pushUndo(media.id, previous!);
+    this._lastDetection.set({ mediaId: media.id, lost });
+  }
+
   /** Archivo del resultado de un media. */
   trackingPath(target: WorkspaceTimeline, media: TimelineMedia): string {
     return joinPath(joinPath(target.workspace.folderPath, 'tracking'), `${media.id}.jugadores.json`);
@@ -451,7 +493,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
           startMs: range.startMs,
           endMs: range.endMs,
           marginMs: MarginMs,
-          outputPath: this.trackingPath(target, media),
+          outputPath: this.detectedPath(target, media),
         },
       });
     } catch (error) {
@@ -472,7 +514,10 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     if (!media) return null;
     const path = this.trackingPath(target, media);
     await this._resume(target, media.id, path);
-    if (!this.isRunning(media.id)) await this._mergePendingSegment(target, media).catch((error) => console.warn('No se pudo sumar el tramo', error));
+    if (!this.isRunning(media.id)) {
+      await this._applyDetected(target, media).catch((error) => console.warn('No se pudo aplicar la detección', error));
+      await this._mergePendingSegment(target, media).catch((error) => console.warn('No se pudo sumar el tramo', error));
+    }
     const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
     if (!exists) {
       this._setResult(media.id, null);
@@ -501,11 +546,13 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
       return;
     }
     const media = target.timeline.medias[0];
-    const segmentError = media ? `${this.segmentPath(target, media)}.error.txt` : null;
-    const errorPath = segmentError && (await invoke<boolean>('path_exists', { path: segmentError }).catch(() => false)) ? segmentError : `${path}.error.txt`;
-    if (await invoke<boolean>('path_exists', { path: errorPath }).catch(() => false)) {
+    // El último es el de las versiones que escribían directo sobre el resultado.
+    for (const source of [...(media ? [this.segmentPath(target, media), this.detectedPath(target, media)] : []), path]) {
+      const errorPath = `${source}.error.txt`;
+      if (!(await invoke<boolean>('path_exists', { path: errorPath }).catch(() => false))) continue;
       const message = await invoke<string>('read_text_file', { path: errorPath }).catch(() => 'error desconocido');
       this._setJob(mediaId, { status: 'error', progress: 0, message });
+      return;
     }
   }
 
@@ -513,7 +560,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   async remove(target: WorkspaceTimeline): Promise<void> {
     const media = target.timeline.medias[0];
     if (!media) return;
-    await invoke('remove_path', { path: this.trackingPath(target, media) }).catch(() => undefined);
+    for (const path of [this.trackingPath(target, media), this.detectedPath(target, media)]) await invoke('remove_path', { path }).catch(() => undefined);
     this._setResult(media.id, null);
     const jobs = new Map(this._jobs());
     jobs.delete(media.id);

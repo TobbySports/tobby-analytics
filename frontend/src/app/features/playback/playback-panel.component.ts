@@ -1372,6 +1372,16 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         this._statusBar.setMessage(FollowStatusId, describeFollow(done, (id) => this._playerTracking.playerName(done.mediaId, id) ?? `Jugador ${id}`));
       });
     });
+    // Al volver a detectar: avisa de los dibujos que seguían a alguien que ya no aparece.
+    effect(() => {
+      const done = this._playerTracking.lastDetection();
+      const target = untracked(() => this._workspaceTimeline());
+      if (!done?.lost.length || !target || target.timeline.medias[0]?.id !== done.mediaId) return;
+      untracked(() => {
+        const message = describeLostPlayers(this.editor.items(target), done.lost);
+        if (message) this._statusBar.setMessage(FollowStatusId, message);
+      });
+    });
     // Como la referencia: mientras sigue, cualquier clic, tecla o rueda lo detiene.
     effect((onCleanup) => {
       const target = this._workspaceTimeline();
@@ -2200,6 +2210,19 @@ export function fieldEditMessage({ frame, suggested }: Pick<FieldEditStart, 'fra
 
 const FollowStatusId = 'player-follow';
 const StopReasons: Readonly<Record<string, string>> = { perdido: 'se perdió', duda: 'dudó entre dos jugadores parecidos', cambio: 'pudo cambiar de persona (no coincidió al verificar hacia atrás)', fin: 'llegó al final del clip', detenido: 'lo detuviste' };
+
+/** Aviso tras volver a detectar: qué dibujos seguían a un jugador que ya no aparece (`null`: ninguno). */
+export function describeLostPlayers(items: readonly AnnotationDocument[], lost: readonly number[]): string | null {
+  const gone = new Set(lost.map(String));
+  const affected = items.map((item) => ({ item, ids: trackIdsOf(item).filter((id) => gone.has(id)) })).filter(({ ids }) => ids.length);
+  // Las piezas de un grupo siguen a los mismos: se nombra solo el grupo.
+  const own = new Set(affected.map(({ item }) => item._id));
+  const shown = affected.filter(({ item }) => !item.parentId || !own.has(item.parentId));
+  if (!shown.length) return null;
+  const names = shown.slice(0, 3).map(({ item, ids }) => `«${item.name}» (${ids.map((id) => `Jugador ${id}`).join(', ')})`).join(', ');
+  const more = shown.length > 3 ? ` y ${shown.length - 3} más` : '';
+  return `Sin su jugador en la detección nueva: ${names}${more}. Elige otro en Propiedades.`;
+}
 
 /** Aviso al terminar el Tracking de Jugadores: cuánto siguió y por qué se detuvo cada uno. */
 export function describeFollow(done: FollowSummary, name: (id: number) => string): string {

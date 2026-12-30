@@ -22,6 +22,55 @@ function iou(a: Box, b: Box): number {
 }
 
 /**
+ * Una detección nueva del mismo video con los números (y nombres) de la anterior: los dibujos
+ * siguen a los jugadores por su número, y cada detección los numera a su manera. Se empareja a
+ * los que más tiempo ocupan el mismo sitio. Quien no tenía pareja estrena un número que nadie
+ * usó, para que un dibujo nunca pase a otro jugador. `lost`: los de antes que ya no aparecen.
+ */
+export function keepPlayerNumbers(before: PlayerTrackingFile, detected: PlayerTrackingFile): { file: PlayerTrackingFile; lost: number[] } {
+  const old = before.tracks;
+  const now = detected.tracks;
+  const byFrame = new Map<number, { id: number; box: Box }[]>();
+  for (const t of old.tracks) {
+    for (const f of t.frames) {
+      const list = byFrame.get(f.frame);
+      if (list) list.push({ id: t.id, box: f.bbox });
+      else byFrame.set(f.frame, [{ id: t.id, box: f.bbox }]);
+    }
+  }
+  // La detección anterior pudo empezar en otro momento o ir a otro ritmo o tamaño.
+  const frameOf = (frame: number) => Math.round((detected.segmentStartMs - before.segmentStartMs) / 1000 * old.fps + frame * old.fps / now.fps);
+  const [sx, sy] = [old.width / now.width, old.height / now.height];
+  const pairs: { from: Track; id: number; shared: number }[] = [];
+  for (const t of now.tracks) {
+    const shared = new Map<number, number>();
+    for (const f of t.frames) {
+      const box = { x1: f.bbox.x1 * sx, y1: f.bbox.y1 * sy, x2: f.bbox.x2 * sx, y2: f.bbox.y2 * sy };
+      for (const other of byFrame.get(frameOf(f.frame)) ?? []) {
+        if (iou(other.box, box) >= MatchIoU) shared.set(other.id, (shared.get(other.id) ?? 0) + 1);
+      }
+    }
+    for (const [id, n] of shared) if (n >= MatchFrames) pairs.push({ from: t, id, shared: n });
+  }
+  pairs.sort((a, b) => b.shared - a.shared || a.id - b.id);
+  const numbers = new Map<Track, number>();
+  const taken = new Set<number>();
+  for (const { from, id } of pairs) {
+    if (numbers.has(from) || taken.has(id)) continue;
+    numbers.set(from, id);
+    taken.add(id);
+  }
+  let next = Math.max(0, ...old.tracks.map((t) => t.id)) + 1;
+  const names = new Map(old.tracks.map((t) => [t.id, t.name]));
+  const tracks = now.tracks.map((t) => {
+    const id = numbers.get(t) ?? next++;
+    const name = names.get(id) ?? t.name;
+    return { ...t, id, ...(name ? { name } : {}) };
+  }).sort((a, b) => a.id - b.id);
+  return { file: { ...detected, tracks: { ...now, tracks } }, lost: old.tracks.filter((t) => t.frames.length && !taken.has(t.id)).map((t) => t.id) };
+}
+
+/**
  * Suma el resultado de un tramo al tracking del video, sin cambiar los números que ya
  * existen (los dibujos anclados los usan):
  *
