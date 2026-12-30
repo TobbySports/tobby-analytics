@@ -44,6 +44,21 @@ const RateGain = 0.5;
 const MaxRateCorrection = 0.08;
 const DefaultMaxHoldMs = 1500;
 
+/** Algunos archivos guardan la hora de cada cuadro redondeada al milisegundo (la misma holgura que `frame_source.rs`). */
+export const FrameSlackMs = 0.8;
+
+/**
+ * Momento (ms) que hay que pedirle al video para que muestre ese cuadro. Parado, el reproductor lleva
+ * el tiempo en milisegundos enteros: a 30 o 60 cuadros por segundo el cuadro empieza una fracción
+ * después, y el navegador enseñaba el anterior (la exportación, no).
+ */
+export function frameInstantMs(time: number, fps: number): number {
+  const frameMs = 1000 / fps;
+  const exact = Math.round(time / frameMs) * frameMs;
+  // A 25 o 50 el cuadro empieza en un milisegundo entero: no hay nada que ajustar.
+  return Math.floor(exact) === time && exact - time > 1e-6 ? exact + FrameSlackMs : time;
+}
+
 /**
  * Hace que un `<video>` siga el reloj de un reproductor. El reloj manda: el video se ajusta
  * a él y no al revés, pero el reloj lo espera cuando el video no puede seguirlo.
@@ -210,7 +225,7 @@ export class MediaElementSync {
   }
 
   private _seekElement(time: number): void {
-    const target = this.toMediaSeconds(time);
+    const target = this.toMediaSeconds(frameInstantMs(time, this._playback.fps));
     if (this._element.currentTime === target) {
       // Ya esta ahi: el navegador no dispara "seeked", se avisa directo.
       this._playback.markSeekAsReady();

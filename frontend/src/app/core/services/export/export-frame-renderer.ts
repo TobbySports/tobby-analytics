@@ -1,3 +1,4 @@
+import { FrameSlackMs } from '../playback/media-element-sync.class';
 import { mediaTimeAt, type SequencePause } from '../playback/pauses';
 import * as THREE from 'three';
 import { of } from 'rxjs';
@@ -555,8 +556,10 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
               controller.videoRenderers[0]?.setExternalFrame(frame, frames.width, frames.height, target);
             }
           } else if (!frames && !sameVideoFrame) {
-            if (Math.abs(video.currentTime - target) > 0.0005) {
-              video.currentTime = target;
+            // Con la hora justa el navegador puede dar el cuadro anterior.
+            const instant = target + FrameSlackMs / 1000;
+            if (Math.abs(video.currentTime - instant) > 0.0005) {
+              video.currentTime = instant;
               await once(video, 'seeked', 5000);
             }
             const texture = controller.videoRenderers[0]?.texture;
