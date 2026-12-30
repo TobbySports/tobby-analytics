@@ -27,7 +27,18 @@ pub struct LineSample {
 
 /// El circulo central, que no es una recta de `field_lines`.
 pub(super) const CIRCLE: u8 = u8::MAX;
+pub(super) const LEFT_ARC: u8 = 254;
+pub(super) const RIGHT_ARC: u8 = 253;
 const CIRCLE_RADIUS_M: f64 = 9.15;
+
+pub(super) fn arc_center(id: u8, middle: [f64; 2]) -> Option<[f64; 2]> {
+    match id {
+        CIRCLE => Some(middle),
+        LEFT_ARC => Some([11.0, middle[1]]),
+        RIGHT_ARC => Some([2.0 * middle[0] - 11.0, middle[1]]),
+        _ => None,
+    }
+}
 
 /// Cuanto se aparta la calibracion de las lineas reales, en metros.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -138,7 +149,9 @@ pub fn find_line_samples(
             }
         }));
     }
-    samples.extend(circle_samples(image, &homography, &to_field, geometry, radius));
+    for id in [CIRCLE, LEFT_ARC, RIGHT_ARC] {
+        samples.extend(circle_samples(image, &homography, &to_field, geometry, radius, id));
+    }
     samples
 }
 
@@ -148,30 +161,41 @@ fn circle_samples(
     to_field: &[f64; 9],
     geometry: &FootballFieldGeometry,
     radius: f64,
+    id: u8,
 ) -> Vec<LineSample> {
-    const STEPS: usize = 72;
     let field = geometry.dimensions();
-    let center = [field.length_m / 2.0, field.width_m / 2.0];
+    let middle = [field.length_m / 2.0, field.width_m / 2.0];
+    let Some(center) = arc_center(id,middle) else {return Vec::new()};
+    // El arco termina donde el círculo de penal cruza el frente del área.
+    let half = (5.5 / CIRCLE_RADIUS_M).acos();
+    let (start, span, steps) = match id {
+        CIRCLE => (0.0, std::f64::consts::TAU, 96),
+        LEFT_ARC => (-half,2.0*half,32),
+        _ => (std::f64::consts::PI-half,2.0*half,32),
+    };
     let at = |angle: f64| {
         [
             center[0] + CIRCLE_RADIUS_M * angle.cos(),
             center[1] + CIRCLE_RADIUS_M * angle.sin(),
         ]
     };
-    let found: Vec<LineSample> = (0..STEPS)
+    let mut sectors = [0usize;8];
+    let found: Vec<LineSample> = (0..steps)
         .filter_map(|step| {
-            let angle = step as f64 * std::f64::consts::TAU / STEPS as f64;
+            let angle = start + (step as f64 + 0.5) * span / steps as f64;
             let position = peak_between(image, homography, [at(angle), at(angle + 0.01)], radius)?;
             let point = apply(to_field, position)?;
             let offset = (point[0] - center[0]).hypot(point[1] - center[1]) - CIRCLE_RADIUS_M;
-            (offset.abs() <= 1.2).then_some(LineSample {
-                line: CIRCLE,
+            if offset.abs() > 1.2 { return None; }
+            sectors[step*8/steps]+=1;
+            Some(LineSample {
+                line: id,
                 position_px: [position[0] as f32, position[1] as f32],
             })
         })
         .collect();
     // Con menos de medio circulo no se distingue de otra linea curva.
-    if found.len() * 2 < STEPS { Vec::new() } else { found }
+    if found.len()*2 < steps || sectors.iter().filter(|&&n| n>=2).count()<4 { Vec::new() } else { found }
 }
 
 /// Linea blanca cerca del segmento corto `field`, buscando en perpendicular.
@@ -316,14 +340,25 @@ fn line_peak(
             best = Some((offset, contrast, grass));
         }
     }
-    let (offset, _, grass) = best?;
-    let (mut weighted, mut total) = (0.0_f64, 0.0_f64);
-    for near in offset - 2..=offset + 2 {
-        let weight = f64::from((profile[index(near)] - grass).max(0.0));
-        weighted += weight * f64::from(near);
-        total += weight;
-    }
-    let position = weighted / total;
+    let (offset, _, _) = best?;
+    // Interpolar ambos cruces de media altura. Cada lado usa su propio nivel
+    // de césped para tolerar las bandas de corte y los cambios de iluminación.
+    let edge = |sign:i32| {
+        let grass=if sign<0 {mean(offset-FAR,offset-NEAR)} else {mean(offset+NEAR,offset+FAR)};
+        let half=(profile[index(offset)]+grass)*0.5;
+        for step in 1..=6 {
+            let outer=offset+sign*step;
+            let low=profile[index(outer)];
+            if low<half {
+                let high=profile[index(outer-sign)];
+                return Some(f64::from(outer-sign)+f64::from(sign)*f64::from((high-half)/(high-low)));
+            }
+        }
+        None
+    };
+    let (left,right)=(edge(-1)?,edge(1)?);
+    if !(0.8..=7.0).contains(&(right-left)) {return None;}
+    let position=(left+right)*0.5;
     [-7.0, 7.0]
         .iter()
         .all(|side| is_grass(image, at(position + side)))

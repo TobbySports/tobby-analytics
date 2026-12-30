@@ -246,7 +246,7 @@ fn adaptive_iterations(inliers: usize, total: usize, maximum: u32) -> u32 {
     (needed as u32).clamp(100.min(maximum), maximum)
 }
 
-fn fit_homography(points: &[Correspondence]) -> Result<(Homography, f64), HomographyError> {
+pub(super) fn fit_homography(points: &[Correspondence]) -> Result<(Homography, f64), HomographyError> {
     if points.len() < 4 {
         return Err(HomographyError::InsufficientPoints);
     }
@@ -420,7 +420,7 @@ fn solve_8x8(mut a: [[f64; 8]; 8], mut b: [f64; 8]) -> Result<([f64; 8], f64), H
     Ok((b, largest_pivot / smallest_pivot))
 }
 
-fn multiply_3x3(left: [f64; 9], right: [f64; 9]) -> [f64; 9] {
+pub(super) fn multiply_3x3(left: [f64; 9], right: [f64; 9]) -> [f64; 9] {
     let mut result = [0.0; 9];
     for row in 0..3 {
         for column in 0..3 {

@@ -40,6 +40,8 @@ pub const TRACK_SET_VERSION: u32 = 1;
 
 /// Hasta cuánto tiempo seguido se rellena un hueco sin nadie a quien seguir (línea recta en la cancha).
 const BRIDGE_ALONE_SECONDS: f64 = 2.5;
+/// De un hueco largo solo se estima esto (segundos) a cada extremo.
+const ESTIMATE_EDGE_SECONDS: f64 = 1.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,10 +236,22 @@ impl TrackingStream {
     let params = &self.params;
     let fps = self.fps;
     let confident = self.confident;
-    let (linked, links) = offline::link_fragments(fragments, &cameras, &changes, fps, params);
+    // El color del equipo: donde el numero paso a un rival se corta, y al unir no se juntan rivales.
+    let teams = if std::env::var("TOBBY_SIN_COLOR").is_err() { offline::TeamColors::find(&fragments, fps, params) } else { None };
+    let (fragments, team_cuts) = match &teams {
+        Some(teams) => offline::split_at_team_changes(fragments, teams, params),
+        None => (fragments, 0),
+    };
+    let (linked, links) = offline::link_fragments(fragments, &cameras, &changes, fps, params, teams.as_ref());
     let cumulative = geometry::accumulate(&cameras);
     // Pasos imposibles (el numero paso a otra persona): el track se corta antes de rellenar.
     let (linked, jump_cuts) = offline::split_at_jumps(linked, &cumulative, fps, params);
+
+    // En los cruces, los pies del que queda tapado no son los de su caja.
+    let mut linked = linked;
+    if std::env::var("TOBBY_SIN_CRUCES").is_err() {
+        offline::fix_crossing_feet(&mut linked, &cumulative, fps, params);
+    }
 
     let mut kept = Vec::new();
     for track in &linked {
@@ -252,7 +266,10 @@ impl TrackingStream {
         offline::bridge_occlusions(&mut cleans, params.frames(params.link_seconds, fps), params.frames(BRIDGE_ALONE_SECONDS, fps), &cumulative);
     }
     // Cajas estimadas que saltarian de una persona a otra: fuera (queda el hueco).
-    let dropped_estimates = offline::drop_impossible_estimates(&mut cleans, params.max_jump_heights / fps, &cumulative);
+    let mut dropped_estimates = offline::drop_impossible_estimates(&mut cleans, params.max_jump_heights / fps, &cumulative);
+    if std::env::var("TOBBY_SIN_TOPE").is_err() {
+        dropped_estimates += offline::trim_long_estimates(&mut cleans, params.frames(ESTIMATE_EDGE_SECONDS, fps));
+    }
     for ((_, c), filled) in kept.iter_mut().zip(cleans) {
         *c = filled;
     }
@@ -268,7 +285,7 @@ impl TrackingStream {
         fragments: n_fragments,
         links: links.len(),
         doubtful_links: links.iter().filter(|l| l.doubtful).count(),
-        jump_cuts,
+        jump_cuts: jump_cuts + team_cuts,
         dropped_estimates,
         tracks: kept.len(),
         scene_cuts: changes.iter().filter(|&&c| c >= params.scene_cut_threshold).count(),

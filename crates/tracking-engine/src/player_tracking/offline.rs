@@ -29,6 +29,7 @@ pub fn link_fragments(
     scene_changes: &[f64],
     fps: f64,
     p: &TrackingParams,
+    teams: Option<&TeamColors>,
 ) -> (Vec<Tracklet>, Vec<Link>) {
     let cumulative = accumulate(cameras);
     let n_link = (p.link_seconds * fps).round() as usize;
@@ -40,6 +41,7 @@ pub fn link_fragments(
             last: usize,
             signature: Signature,
             referee: bool,
+            team: Option<bool>,
         }
         let info: Vec<Info> = tracks
             .iter()
@@ -48,6 +50,7 @@ pub fn link_fragments(
                 last: t.last_observed(),
                 signature: t.mean_signature(),
                 referee: t.referee_vote() >= p.referee_vote,
+                team: teams.and_then(|c| c.side(c.balance(&t.mean_signature()))),
             })
             .collect();
         let n = tracks.len();
@@ -59,6 +62,10 @@ pub fn link_fragments(
                 }
                 let gap = info[j].first - info[i].last;
                 if gap > n_link || info[i].referee != info[j].referee {
+                    continue;
+                }
+                // Un rival no es el mismo jugador, por cerca que aparezca.
+                if matches!((info[i].team, info[j].team), (Some(a), Some(b)) if a != b) {
                     continue;
                 }
                 if cuts.iter().any(|&c| c > info[i].last && c <= info[j].first) {
@@ -244,6 +251,7 @@ pub fn split_at_jumps(tracks: Vec<Tracklet>, cumulative: &[CameraMotion], fps: f
             // (mismo color medio; el rol sale igual y la union ya se hizo).
             let share = observations.len() as f32 / total;
             part.signature_sum.iter_mut().for_each(|v| *v *= share);
+            part.colors = track.colors.iter().filter(|c| c.frame >= from && c.frame < to).cloned().collect();
             part.review = track.review.iter().copied().filter(|&r| r >= from && r < to).collect();
             if k > 0 {
                 part.id = next_id;
@@ -255,6 +263,271 @@ pub fn split_at_jumps(tracks: Vec<Tracklet>, cumulative: &[CameraMotion], fps: f
         }
     }
     (out, cuts)
+}
+
+/// Separacion minima entre los colores de los dos equipos para fiarse del color. Medido: 0,85
+/// y 0,81 en los partidos donde sirve; con 0,5 (Nacional, por television) una misma camiseta
+/// cambia mas de frente a espaldas y se cortaba al mismo jugador.
+const TEAM_COLOR_SEPARATION: f64 = 0.65;
+/// Cuanto tiene que inclinarse un color (0 = en el medio, 1 = igual al equipo) para contar.
+const TEAM_COLOR_LEAN: f64 = 0.3;
+/// Fragmentos (los mas largos) con los que se sacan los dos colores.
+const TEAM_COLOR_FRAGMENTS: usize = 60;
+/// Muestras limpias seguidas del otro color para creer que ya es otro jugador.
+const TEAM_COLOR_RUN: usize = 4;
+/// Para saber de que equipo es al empezar alcanza con estas.
+const TEAM_COLOR_START: usize = 2;
+
+/// Los colores de los dos equipos del tramo.
+#[derive(Debug, Clone)]
+pub struct TeamColors {
+    teams: [Signature; 2],
+    separation: f64,
+}
+
+impl TeamColors {
+    /// `None` si no hay dos colores bien distintos.
+    pub fn find(tracks: &[Tracklet], fps: f64, p: &TrackingParams) -> Option<TeamColors> {
+        let mut players: Vec<&Tracklet> = tracks
+            .iter()
+            .filter(|t| t.observations.len() as f64 >= fps && t.referee_vote() < p.referee_vote && !appearance::is_empty(&t.signature_sum))
+            .collect();
+        players.sort_by_key(|t| (std::cmp::Reverse(t.observations.len()), t.id));
+        players.truncate(TEAM_COLOR_FRAGMENTS);
+        let n = players.len();
+        if n < 4 {
+            return None;
+        }
+        let signatures: Vec<Signature> = players.iter().map(|t| t.mean_signature()).collect();
+        let weights: Vec<f64> = players.iter().map(|t| t.observations.len() as f64).collect();
+        let mut d = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                d[i * n + j] = appearance::hellinger(&signatures[i], &signatures[j]);
+            }
+        }
+        let (_, m) = k_medoids(&d, n, &weights, 2);
+        let separation = d[m[0] * n + m[1]];
+        (separation >= TEAM_COLOR_SEPARATION).then(|| TeamColors { teams: [signatures[m[0]], signatures[m[1]]], separation })
+    }
+
+    /// Hacia que equipo tira un color: positivo el primero, negativo el segundo.
+    fn balance(&self, s: &Signature) -> f64 {
+        (appearance::hellinger(s, &self.teams[1]) - appearance::hellinger(s, &self.teams[0])) / self.separation
+    }
+
+    fn side(&self, balance: f64) -> Option<bool> {
+        (balance.abs() > TEAM_COLOR_LEAN).then_some(balance > 0.0)
+    }
+}
+
+/// Corta los tracks donde el numero paso a un jugador del otro equipo.
+///
+/// En un cruce largo el seguimiento cuadro a cuadro puede salir con el rival. Se mira el
+/// color solo donde nadie lo tapa: si `TEAM_COLOR_RUN` muestras limpias seguidas son del otro
+/// equipo, ahi hay dos personas. El corte va, entre la ultima limpia de uno y la primera del
+/// otro, donde mejor se reparten los colores. Se hace antes de unir fragmentos, asi cada
+/// parte se une despues con su jugador. Arbitros aparte. Devuelve los tracks y los cortes.
+pub fn split_at_team_changes(tracks: Vec<Tracklet>, teams: &TeamColors, p: &TrackingParams) -> (Vec<Tracklet>, usize) {
+    use std::collections::{BTreeMap, HashMap};
+    let mut boxes: HashMap<usize, Vec<(usize, BoxPx)>> = HashMap::new();
+    for t in &tracks {
+        for c in &t.colors {
+            boxes.entry(c.frame).or_default();
+        }
+    }
+    for (i, t) in tracks.iter().enumerate() {
+        for (f, o) in &t.observations {
+            if let Some(list) = boxes.get_mut(f) {
+                list.push((i, o.bbox));
+            }
+        }
+    }
+    let mut next_id = tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+    let mut cuts = 0;
+    let mut out = Vec::with_capacity(tracks.len());
+    for (i, track) in tracks.into_iter().enumerate() {
+        if track.referee_vote() >= p.referee_vote {
+            out.push(track);
+            continue;
+        }
+        let balance: Vec<f64> = track.colors.iter().map(|c| teams.balance(&c.signature())).collect();
+        let clean = |k: usize| {
+            let f = track.colors[k].frame;
+            let Some(own) = track.observations.get(&f) else { return false };
+            boxes[&f].iter().all(|(j, b)| *j == i || own.bbox.iou(b) <= 0.02)
+        };
+        let mut side: Option<(bool, usize)> = None;
+        let mut run: Vec<usize> = Vec::new();
+        let mut splits: Vec<usize> = Vec::new();
+        for k in (0..balance.len()).filter(|&k| clean(k)) {
+            let Some(now) = teams.side(balance[k]) else {
+                continue;
+            };
+            if run.first().is_some_and(|&r| (balance[r] > 0.0) != now) {
+                run.clear();
+            }
+            run.push(k);
+            match side {
+                Some((s, _)) if s == now => {
+                    side = Some((s, k));
+                    run.clear();
+                }
+                Some((s, last)) if run.len() >= TEAM_COLOR_RUN => {
+                    // Antes del corte tiran a `s`; despues, al otro.
+                    let sign = if s { 1.0 } else { -1.0 };
+                    let (mut sum, mut best) = (0.0, (0.0, last + 1));
+                    for q in last + 1..run[0] {
+                        sum += sign * balance[q];
+                        if sum > best.0 {
+                            best = (sum, q + 1);
+                        }
+                    }
+                    splits.push(track.colors[best.1].frame);
+                    side = Some((now, k));
+                    run.clear();
+                }
+                None if run.len() >= TEAM_COLOR_START => {
+                    side = Some((now, k));
+                    run.clear();
+                }
+                _ => {}
+            }
+        }
+        if splits.is_empty() {
+            out.push(track);
+            continue;
+        }
+        cuts += splits.len();
+        let mut bounds = vec![usize::MIN];
+        bounds.extend(splits);
+        bounds.push(usize::MAX);
+        for (k, w) in bounds.windows(2).enumerate() {
+            let (from, to) = (w[0], w[1]);
+            let observations: BTreeMap<usize, _> = track.observations.range(from..to).map(|(&t, o)| (t, o.clone())).collect();
+            let Some(&last) = observations.keys().next_back() else { continue };
+            let mut part = track.clone();
+            part.colors.retain(|c| c.frame >= from && c.frame < to);
+            // El color medio es el de sus muestras, no el mezclado de los dos jugadores.
+            let own: Vec<Signature> = part.colors.iter().map(|c| c.signature()).collect();
+            part.signature_sum = appearance::mean_signature(own.iter());
+            part.signature_sum.iter_mut().for_each(|v| *v *= observations.len() as f32);
+            part.review.retain(|&r| r >= from && r < to);
+            part.last_frame = last;
+            if k > 0 {
+                part.id = next_id;
+                next_id += 1;
+                part.review.push(from);
+            }
+            part.observations = observations;
+            out.push(part);
+        }
+    }
+    (out, cuts)
+}
+
+/// Quita el medio de los tramos estimados de mas de `2 * edge` cuadros seguidos: cerca de
+/// donde se perdio y de donde reaparecio la estimacion es buena; en el medio la caja termina
+/// en el pasto o encima de otro. Devuelve cuantas cajas se quitaron.
+pub fn trim_long_estimates(tracks: &mut [Vec<CleanFrame>], edge: usize) -> usize {
+    let mut removed = 0;
+    for track in tracks.iter_mut() {
+        let mut keep = vec![true; track.len()];
+        let mut i = 0;
+        while i < track.len() {
+            let start = i;
+            while i < track.len() && track[i].interpolated && (i == start || track[i].frame == track[i - 1].frame + 1) {
+                i += 1;
+            }
+            if i - start > 2 * edge {
+                keep[start + edge..i - edge].iter_mut().for_each(|k| *k = false);
+            }
+            i = i.max(start + 1);
+        }
+        let before = track.len();
+        let mut k = keep.into_iter();
+        track.retain(|_| k.next().unwrap_or(true));
+        removed += before - track.len();
+    }
+    removed
+}
+
+/// Cuanto mas alta que el jugador (sobre su alto) tiene que ser la caja de un cruce para no fiarse.
+const CROSSING_STRETCH: f64 = 0.12;
+/// Detecciones limpias a cada lado del cruce que dan el alto del jugador, y cuantas hacen falta.
+const CROSSING_CLEAN: usize = 8;
+const CROSSING_CLEAN_MIN: usize = 3;
+/// Mas lejos que esto (segundos) el alto ya puede ser otro: se acerco o se alejo de la camara.
+const CROSSING_REACH_SECONDS: f64 = 3.0;
+
+/// Corrige los pies de quien queda detras en un cruce.
+///
+/// Cuando dos jugadores se tapan, el detector suele dar una caja que va desde la cabeza del
+/// de atras hasta los pies del de adelante: los pies del de atras caen sobre el otro y todo
+/// lo que lo sigue salta con ellos. La cabeza si se ve, y su alto se conoce por las
+/// detecciones limpias de antes y despues (con la camara compensada, asi el zoom no
+/// cuenta): los pies suben a ese alto de la cabeza. Al de adelante le pasa al reves (la
+/// caja sube hasta la cabeza del otro y los pies estan bien), por eso solo se cambia si asi
+/// quedan mas cerca de la recta entre donde se le vio limpio antes y despues. Las cajas
+/// cortas no se alargan: agachado o en un grupo, el alto no dice donde pisa. Devuelve
+/// cuantas cajas cambio.
+pub fn fix_crossing_feet(tracks: &mut [Tracklet], cumulative: &[CameraMotion], fps: f64, p: &TrackingParams) -> usize {
+    let max_gap = p.frames(p.link_seconds, fps);
+    let reach = (CROSSING_REACH_SECONDS * fps).round() as usize;
+    let worlds: Vec<Vec<(usize, BoxPx)>> = tracks
+        .iter()
+        .map(|t| t.observations.range(..cumulative.len()).map(|(&f, o)| (f, to_world(&o.bbox, cumulative, f, false))).collect())
+        .collect();
+    // Donde esta cada uno en cada cuadro, tambien en sus huecos: en un cruce es normal que
+    // solo quede una caja para los dos.
+    let mut present: Vec<Vec<(usize, BoxPx)>> = vec![Vec::new(); cumulative.len()];
+    for (j, world) in worlds.iter().enumerate() {
+        for (k, &(f, b)) in world.iter().enumerate() {
+            present[f].push((j, b));
+            if let Some(&(g, c)) = world.get(k + 1).filter(|(g, _)| g - f - 1 <= max_gap) {
+                for t in f + 1..g {
+                    present[t].push((j, b.lerp(&c, (t - f) as f64 / (g - f) as f64)));
+                }
+            }
+        }
+    }
+    let mut fixed = 0;
+    for (i, track) in tracks.iter_mut().enumerate() {
+        let world = &worlds[i];
+        let others = |f: usize, b: &BoxPx| -> Option<f64> {
+            present[f].iter().filter(|(j, o)| *j != i && b.iou(o) > p.occlusion_iou).map(|(_, o)| o.y2).max_by(f64::total_cmp)
+        };
+        let front: Vec<Option<f64>> = world.iter().map(|(f, b)| others(*f, b)).collect();
+        // Alto, altura de los pies y momento de las detecciones limpias mas cercanas, hacia un lado.
+        let side = |k: usize, indices: &mut dyn Iterator<Item = usize>| -> Option<(f64, f64, f64)> {
+            let near: Vec<usize> = indices.take_while(|&n| world[n].0.abs_diff(world[k].0) <= reach).filter(|&n| front[n].is_none()).take(CROSSING_CLEAN).collect();
+            if near.len() < CROSSING_CLEAN_MIN {
+                return None;
+            }
+            let mut heights: Vec<f64> = near.iter().map(|&n| world[n].1.height()).collect();
+            heights.sort_by(f64::total_cmp);
+            let mean = |value: &dyn Fn(usize) -> f64| near.iter().map(|&n| value(n)).sum::<f64>() / near.len() as f64;
+            Some((heights[heights.len() / 2], mean(&|n| world[n].1.y2), mean(&|n| world[n].0 as f64)))
+        };
+        for k in 0..world.len() {
+            let Some(other_feet) = front[k] else { continue };
+            let (f, b) = world[k];
+            let (Some((ha, ya, ta)), Some((hb, yb, tb))) = (side(k, &mut (0..k).rev()), side(k, &mut (k + 1..world.len()))) else { continue };
+            let t = ((f as f64 - ta) / (tb - ta)).clamp(0.0, 1.0);
+            let (height, line) = (ha + (hb - ha) * t, ya + (yb - ya) * t);
+            let feet = b.y1 + height;
+            let stretched = b.height() > height * (1.0 + CROSSING_STRETCH);
+            if !stretched || other_feet <= feet || (feet - line).abs() >= (b.y2 - line).abs() {
+                continue;
+            }
+            let image = to_world(&BoxPx { y2: feet, ..b }, cumulative, f, true);
+            if let Some(o) = track.observations.get_mut(&f) {
+                o.bbox = image;
+                fixed += 1;
+            }
+        }
+    }
+    fixed
 }
 
 /// Quita los tramos de cajas estimadas (sin deteccion) donde la caja tendria que moverse
@@ -926,6 +1199,61 @@ mod tests {
         cajas.push((5, caja(160.0))); // 52 px en un cuadro con 30 px de alto
         cajas.push((9, caja(180.0))); // 20 px en 4 cuadros: normal
         assert_eq!(suspicious_jumps(cajas.into_iter(), &[CameraMotion::IDENTITY; 16]), vec![5]);
+    }
+
+    #[test]
+    fn en_un_cruce_los_pies_del_tapado_no_se_van_al_otro() {
+        let caja = |x: f64, y1: f64, y2: f64| BoxPx { x1: x - 10.0, y1, x2: x + 10.0, y2 };
+        // El 1 (atras, 45 px de alto) se cruza en 10..14 con el 2 (adelante, pies 20 px mas abajo):
+        // su caja llega hasta los pies del otro.
+        let atras: Vec<(usize, BoxPx)> = (0..25).map(|f| (f, caja(100.0, 50.0, if (10..15).contains(&f) { 113.0 } else { 95.0 }))).collect();
+        let adelante: Vec<(usize, BoxPx)> = (0..25).map(|f| (f, caja(52.0 + 4.0 * f as f64, 70.0, 115.0))).collect();
+        let mut tracks = vec![Tracklet::for_test(1, &atras), Tracklet::for_test(2, &adelante)];
+        let camara = [CameraMotion::IDENTITY; 25];
+        assert_eq!(fix_crossing_feet(&mut tracks, &camara, 12.5, &TrackingParams::default()), 5);
+        for f in 0..25 {
+            assert!((tracks[0].observations[&f].bbox.y2 - 95.0).abs() < 1e-6, "cuadro {f}");
+            // Al de adelante se le ven los pies: no se toca.
+            assert_eq!(tracks[1].observations[&f].bbox, adelante[f].1);
+        }
+        // Sin nadie encima, una caja mas alta (un salto, brazos arriba) se queda como esta.
+        let mut solo = vec![Tracklet::for_test(1, &atras)];
+        assert_eq!(fix_crossing_feet(&mut solo, &camara, 12.5, &TrackingParams::default()), 0);
+    }
+
+    #[test]
+    fn el_numero_que_pasa_a_un_rival_se_corta_en_el_cruce() {
+        use super::super::online::ColorSample;
+        let caja = |x: f64| BoxPx { x1: x - 10.0, y1: 50.0, x2: x + 10.0, y2: 95.0 };
+        let firma = |equipo: usize| {
+            let mut s = [0f32; appearance::SIGNATURE_LEN];
+            s[equipo] = 1.0;
+            s
+        };
+        let track = |id: u32, x: f64, color: &dyn Fn(usize) -> usize| {
+            let mut t = Tracklet::for_test(id, &(0..60).map(|f| (f, caja(x))).collect::<Vec<_>>());
+            t.colors = (0..60).step_by(3).map(|f| ColorSample::new(f, &firma(color(f)))).collect();
+            t.signature_sum = appearance::mean_signature(t.colors.iter().map(|c| c.signature()).collect::<Vec<_>>().iter());
+            t
+        };
+        let mut tracks = vec![track(1, 100.0, &|f| usize::from(f >= 30)), track(2, 200.0, &|_| 0), track(3, 300.0, &|_| 0), track(4, 400.0, &|_| 1), track(5, 500.0, &|_| 1)];
+        // Un color distinto suelto no alcanza.
+        tracks[1].colors[7] = ColorSample::new(21, &firma(1));
+        let p = TrackingParams::default();
+        let teams = TeamColors::find(&tracks, 12.5, &p).unwrap();
+        let (tracks, cuts) = split_at_team_changes(tracks, &teams, &p);
+        assert_eq!((tracks.len(), cuts), (6, 1));
+        assert_eq!((tracks[0].last_observed(), tracks[1].first_frame(), tracks[1].id), (29, 30, 6));
+    }
+
+    #[test]
+    fn una_estimacion_larga_solo_queda_en_los_extremos() {
+        let caja = BoxPx { x1: 0.0, y1: 0.0, x2: 10.0, y2: 30.0 };
+        let hueco = |n: usize| (0..n + 2).map(|f| CleanFrame { frame: f, bbox: caja, interpolated: f > 0 && f <= n }).collect::<Vec<_>>();
+        let mut tracks = vec![hueco(30), hueco(20)];
+        assert_eq!(trim_long_estimates(&mut tracks, 10), 10);
+        assert!(tracks[0].iter().all(|c| c.frame <= 10 || c.frame >= 21));
+        assert_eq!(tracks[1].len(), 22);
     }
 
     #[test]

@@ -26,33 +26,89 @@ const PRIOR_PX: f64 = 10.0;
 /// Un cuadro toma la correccion de sus vecinos medidos hasta esta distancia.
 const MAXIMUM_REACH_FRAMES: usize = 40;
 
-/// Lente radial de un termino: `ideal = centro + v (1 + k |v|^2)`, con `v` la posicion en
-/// el video respecto al centro, en medios anchos. `k = 0` es una lente perfecta.
+/// Lente radial: `ideal = centro + v (1 + k |v|^2 + k2 |v|^4)`, con `v` la posicion en el
+/// video respecto al centro, en medios anchos. Con `k = k2 = 0` es una lente perfecta.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lens {
     pub k: f64,
+    pub k2: f64,
     center: [f64; 2],
     half_width: f64,
+    /// Desde esta distancia (al cuadrado) la curva dejaria de crecer y un punto lejano
+    /// volveria hacia el centro: mas alla se sigue en proporcion.
+    limit: f64,
 }
 
 impl Lens {
     pub fn new(k: f64, video: ImageSize) -> Self {
+        Self::with_terms(k, 0.0, video)
+    }
+
+    /// Lente de gran angular: el segundo termino corrige lo que el primero no alcanza.
+    pub fn with_terms(k: f64, k2: f64, video: ImageSize) -> Self {
         let half_width = f64::from(video.width) / 2.0;
         Self {
             k,
+            k2,
             center: [half_width, f64::from(video.height) / 2.0],
             half_width,
+            limit: growth_limit(k, k2),
         }
     }
 
-    fn normalize(&self, point: [f64; 2]) -> [f64; 2] {
+    pub(super) fn half_width(&self) -> f64 {
+        self.half_width
+    }
+
+    pub(super) fn center(&self) -> [f64; 2] {
+        self.center
+    }
+
+    fn factor(&self, squared: f64) -> f64 {
+        let r = squared.min(self.limit);
+        1.0 + r * (self.k + r * self.k2)
+    }
+
+    /// De lo que se ve a la camara perfecta, en medios anchos desde el centro.
+    pub(super) fn straighten(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let factor = self.factor(x * x + y * y);
+        [x * factor, y * factor]
+    }
+
+    /// Lo inverso de `straighten`.
+    pub(super) fn bend(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let ideal = x.hypot(y);
+        if (self.k == 0.0 && self.k2 == 0.0) || ideal < 1.0e-12 {
+            return [x, y];
+        }
+        let edge = self.limit.sqrt();
+        let farthest = edge * self.factor(self.limit);
+        let ratio = if ideal >= farthest {
+            edge / farthest
+        } else {
+            let mut radius = ideal.min(edge);
+            for _ in 0..20 {
+                let r = radius * radius;
+                let step = (radius * (1.0 + r * (self.k + r * self.k2)) - ideal)
+                    / (1.0 + r * (3.0 * self.k + 5.0 * r * self.k2)).max(0.05);
+                radius = (radius - step).clamp(0.0, edge);
+                if step.abs() < 1.0e-13 {
+                    break;
+                }
+            }
+            radius / ideal
+        };
+        [x * ratio, y * ratio]
+    }
+
+    pub(super) fn normalize(&self, point: [f64; 2]) -> [f64; 2] {
         [
             (point[0] - self.center[0]) / self.half_width,
             (point[1] - self.center[1]) / self.half_width,
         ]
     }
 
-    fn denormalize(&self, point: [f64; 2]) -> [f64; 2] {
+    pub(super) fn denormalize(&self, point: [f64; 2]) -> [f64; 2] {
         [
             point[0] * self.half_width + self.center[0],
             point[1] * self.half_width + self.center[1],
@@ -61,42 +117,32 @@ impl Lens {
 
     /// Del pixel que se ve al que daria una camara perfecta.
     pub fn undistort(&self, point: VideoPointPixels) -> VideoPointPixels {
-        let [x, y] = self.normalize([point.x, point.y]);
-        let factor = 1.0 + self.k * (x * x + y * y);
-        let [x, y] = self.denormalize([x * factor, y * factor]);
+        let [x, y] = self.denormalize(self.straighten(self.normalize([point.x, point.y])));
         VideoPointPixels { x, y }
     }
 
     /// Lo inverso: donde se ve en el video un punto de la camara perfecta.
     pub fn distort(&self, point: VideoPointPixels) -> VideoPointPixels {
-        let [x, y] = self.normalize([point.x, point.y]);
-        let factor = distorted_ratio(self.k, x.hypot(y));
-        let [x, y] = self.denormalize([x * factor, y * factor]);
+        let [x, y] = self.denormalize(self.bend(self.normalize([point.x, point.y])));
         VideoPointPixels { x, y }
     }
 }
 
-/// `r_video / r_ideal`. Con `k < 0` la curva deja de crecer lejos de la imagen: desde ahi
-/// se sigue con la misma proporcion, para que un punto muy lejano no vuelva hacia el centro.
-fn distorted_ratio(k: f64, ideal: f64) -> f64 {
-    if k == 0.0 || ideal < 1.0e-12 {
-        return 1.0;
-    }
-    let mut target = ideal;
-    if k < 0.0 {
-        let turn = (-1.0 / (3.0 * k)).sqrt() * 0.95;
-        target = target.min(turn * (1.0 + k * turn * turn));
-    }
-    let mut radius = target;
-    for _ in 0..20 {
-        let step = (radius * (1.0 + k * radius * radius) - target)
-            / (1.0 + 3.0 * k * radius * radius);
-        radius -= step;
-        if step.abs() < 1.0e-12 {
-            break;
-        }
-    }
-    radius / target
+/// Distancia al centro (al cuadrado) donde a la curva le queda un 10 % de crecimiento.
+fn growth_limit(k: f64, k2: f64) -> f64 {
+    const LEFT: f64 = 0.9025;
+    // 1 + 3 k r + 5 k2 r^2 = 1 - LEFT
+    let (a, b) = (5.0 * k2, 3.0 * k);
+    let roots = if a.abs() < 1.0e-12 {
+        [-LEFT / b, f64::NAN]
+    } else {
+        let root = (b * b - 4.0 * a * LEFT).sqrt();
+        [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)]
+    };
+    roots
+        .into_iter()
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// Un cuadro calibrado sin tener en cuenta la lente.
@@ -123,6 +169,7 @@ struct Observed {
 }
 
 struct Solver<'a> {
+    prior_px: f64,
     lines: &'a [FieldLine],
     circle: ([f64; 2], f64),
     lens: Lens,
@@ -136,9 +183,7 @@ impl Solver<'_> {
     fn observed(&self, samples: &[LineSample]) -> Vec<Observed> {
         let mut result: Vec<Observed> = Vec::new();
         for sample in samples {
-            let point = self
-                .lens
-                .normalize(sample.position_px.map(f64::from));
+            let point = self.lens.normalize(sample.position_px.map(f64::from));
             match result.iter_mut().find(|item| item.line == sample.line) {
                 Some(item) => item.points.push(point),
                 None => result.push(Observed {
@@ -155,8 +200,8 @@ impl Solver<'_> {
         let Some(field) = corrected(p, point).and_then(|ideal| apply(to_field, ideal)) else {
             return 10.0;
         };
-        let error = if line == CIRCLE {
-            let (center, radius) = self.circle;
+        let error = if let Some(center) = super::line_alignment::arc_center(line,self.circle.0) {
+            let radius = self.circle.1;
             (field[0] - center[0]).hypot(field[1] - center[1]) - radius
         } else {
             self.lines[usize::from(line)].coordinates(field).1
@@ -173,7 +218,9 @@ impl Solver<'_> {
     ) {
         output.clear();
         for item in observed {
-            let weight = (20.0 / item.points.len() as f64).sqrt();
+            // Una curva cambia de normal y aporta restricciones en dos ejes.
+            let mass = if item.line == CIRCLE { 48.0 } else { 20.0 };
+            let weight = (mass / item.points.len() as f64).sqrt();
             for &point in &item.points {
                 let error = self.error(item.line, to_field, p, point) / ROBUST_SCALE_M;
                 // Perdida "soft L1" escrita como un residuo.
@@ -184,7 +231,7 @@ impl Solver<'_> {
         for x in [-0.9, 0.0, 0.9] {
             for y in [-0.45, 0.0, 0.45] {
                 let moved = corrected(p, [x, y]).unwrap_or([10.0, 10.0]);
-                let scale = self.lens.half_width / PRIOR_PX;
+                let scale = self.lens.half_width / self.prior_px;
                 output.push((moved[0] - x) * scale);
                 output.push((moved[1] - y) * scale);
             }
@@ -323,6 +370,7 @@ pub fn refine_with_lens(
     let middle = [field.length_m / 2.0, field.width_m / 2.0];
     let lines = field_lines(geometry);
     let solver = Solver {
+        prior_px: PRIOR_PX,
         lines: &lines,
         circle: (middle, 9.15),
         lens: Lens::new(0.0, video),
@@ -331,7 +379,9 @@ pub fn refine_with_lens(
     let measured: Vec<(usize, Vec<Observed>)> = samples
         .iter()
         .filter_map(|(index, samples)| {
-            let position = frames.binary_search_by_key(index, |frame| frame.index).ok()?;
+            let position = frames
+                .binary_search_by_key(index, |frame| frame.index)
+                .ok()?;
             Some((position, solver.observed(samples)))
         })
         .collect();
@@ -425,30 +475,162 @@ pub fn refine_with_lens(
     })
 }
 
-/// La misma cancha pero vista con la lente puesta: permite volver a usar una ancla
-/// guardada en una calibracion que empieza sin conocer la lente.
-pub fn homography_without_lens(
-    homography: [f64; 9],
-    lens: Lens,
+/// Ajuste local sin distorsión. Reserva puntos intercalados de cada marca para
+/// rechazar soluciones que mejoran el centro a costa de las bandas o las áreas.
+fn painted_correction(
+    h: [f64; 9],
+    samples: &[LineSample],
     geometry: &FootballFieldGeometry,
     video: ImageSize,
-) -> Option<[f64; 9]> {
+) -> Option<Parameters> {
     let field = geometry.dimensions();
+    let center = [field.length_m / 2.0, field.width_m / 2.0];
     let lines = field_lines(geometry);
-    let middle = [field.length_m / 2.0, field.width_m / 2.0];
     let solver = Solver {
+        prior_px: video.width as f64 / 320.0,
         lines: &lines,
-        circle: (middle, 9.15),
+        circle: (center, 9.15),
         lens: Lens::new(0.0, video),
     };
-    let p = solver.fit(&[], &homography, lens.k, false)?;
-    let correction = invert([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], 1.0])?;
-    let scale = correction[8];
-    let mut inverse = IDENTITY;
-    for index in 0..8 {
-        inverse[index] = correction[index] / scale;
+    let mut train = Vec::new();
+    let mut check = Vec::new();
+    for item in solver.observed(samples) {
+        if item.points.len() < 10 {
+            continue;
+        }
+        let line = item.line;
+        train.push(Observed {
+            line,
+            points: item.points.iter().step_by(2).copied().collect(),
+        });
+        check.push(Observed {
+            line,
+            points: item.points.into_iter().skip(1).step_by(2).collect(),
+        });
     }
-    solver.corrected_homography(&homography, &inverse, middle)
+    let circle = train
+        .iter()
+        .any(|m| m.line == CIRCLE && m.points.len() >= 18);
+    if train.len() < 2 {
+        return None;
+    }
+    let p = if circle || train.len() >= 5 {
+        solver.fit(&train.iter().collect::<Vec<_>>(), &h, 0.0, false)?
+    } else {
+        // Sin referencias para estimar perspectiva, sólo corregir el
+        // desplazamiento perpendicular a una línea central bien observada.
+        let mid = train.iter().find(|m| m.line == 0 && m.points.len() >= 10)?;
+        let projection = multiply(&solver.from_pixels(), &h);
+        let [x, y] = apply(&projection, [center[0], 0.0])?;
+        let [u, v] = apply(&projection, [center[0], field.width_m])?;
+        let length = (u - x).hypot(v - y);
+        if length < 0.2 {
+            return None;
+        }
+        let (nx, ny) = ((v - y) / length, (x - u) / length);
+        let mut offsets: Vec<_> = mid
+            .points
+            .iter()
+            .map(|[a, b]| (x - a) * nx + (y - b) * ny)
+            .collect();
+        offsets.sort_by(f64::total_cmp);
+        let d = offsets[offsets.len() / 2];
+        if d.abs() > 0.018
+            || offsets.iter().filter(|s| (**s - d).abs() < 0.003).count() * 4 < offsets.len() * 3
+        {
+            return None;
+        }
+        let mut shift = IDENTITY;
+        shift[2] = nx * d;
+        shift[5] = ny * d;
+        shift
+    };
+    // Limitar el desplazamiento incluso en zonas sin referencias.
+    for x in [-1.0, 0.0, 1.0] {
+        for y in [-1.0 / video.aspect_ratio(), 0.0, 1.0 / video.aspect_ratio()] {
+            let [u, v] = corrected(&p, [x, y])?;
+            if (u - x).hypot(v - y) > 0.03 {
+                return None;
+            }
+        }
+    }
+    let (mut before, mut after) = (0.0, 0.0);
+    for item in &check {
+        let a = solver.line_error(item, &h, &IDENTITY)?;
+        let b = solver.line_error(item, &h, &p)?;
+        if b > a + 0.04 {
+            return None;
+        }
+        before += a;
+        after += b;
+    }
+    if after >= before * 0.9 {
+        return None;
+    }
+    Some(p)
+}
+
+/// Filtra sólo el ajuste residual en el plano de imagen. El movimiento de la
+/// cámara no se promedia. No se prolonga una corrección a través de un corte.
+pub fn refine_painted_lines(
+    frames: &mut [shared_types::models::field_calibration::CalibrationFrame],
+    samples: &[(usize, Vec<LineSample>)],
+    geometry: &FootballFieldGeometry,
+    video: ImageSize,
+) -> usize {
+    use shared_types::models::field_calibration::CalibrationFrameState::Propagated;
+    let field = geometry.dimensions();
+    let center = [field.length_m / 2.0, field.width_m / 2.0];
+    let lines = field_lines(geometry);
+    let solver = Solver {
+        prior_px: PRIOR_PX,
+        lines: &lines,
+        circle: (center, 9.15),
+        lens: Lens::new(0.0, video),
+    };
+    let corrections: Vec<_> = frames
+        .iter()
+        .map(|f| {
+            if f.state != Propagated {
+                return None;
+            }
+            let j = samples
+                .binary_search_by_key(&(f.frame_index as usize), |s| s.0)
+                .ok()?;
+            painted_correction(f.field_to_video_homography?, &samples[j].1, geometry, video)
+        })
+        .collect();
+    let mut count = 0;
+    for i in 0..frames.len() {
+        let Some(p) = corrections[i] else { continue };
+        let mut filtered = p.map(|v| v * 2.0);
+        let mut weight = 2.0;
+        for j in [i.checked_sub(1), Some(i + 1)].into_iter().flatten() {
+            let Some(other) = frames.get(j) else { continue };
+            if other.scene_id != frames[i].scene_id
+                || other.frame_index.abs_diff(frames[i].frame_index) != 1
+            {
+                continue;
+            }
+            let q = corrections[j].unwrap_or(IDENTITY);
+            for k in 0..8 {
+                filtered[k] += q[k];
+            }
+            weight += 1.0;
+        }
+        let frame = &mut frames[i];
+        let Some(h) = frame.field_to_video_homography else {
+            continue;
+        };
+        if let Some(m) = solver.corrected_homography(&h, &filtered.map(|v| v / weight), center) {
+            frame.field_to_video_homography = Some(m);
+            frame.camera = frame
+                .camera
+                .map(|c| super::align_camera_projection_to_homography(c, m));
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Promedia cada correccion con sus vecinas del mismo plano, para que no tiemble.
@@ -555,15 +737,14 @@ fn solve(mut system: [[f64; 10]; 9], size: usize) -> Option<[f64; 9]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::calibration::PitchOptics;
 
     const VIDEO: ImageSize = ImageSize {
         width: 1280,
         height: 720,
     };
     /// Camara tactica parecida a una real: banda cercana abajo, lejana arriba.
-    const VIEW: [f64; 9] = [
-        9.0, 2.6, 140.0, 0.0, 6.6, 255.0, 0.0, 0.0042, 1.0,
-    ];
+    const VIEW: [f64; 9] = [9.0, 2.6, 140.0, 0.0, 6.6, 255.0, 0.0, 0.0042, 1.0];
 
     fn seen_through(lens: Lens, geometry: &FootballFieldGeometry) -> Vec<LineSample> {
         let mut samples = Vec::new();
@@ -586,7 +767,10 @@ mod tests {
         }
         for step in 0..48 {
             let angle = f64::from(step) * std::f64::consts::TAU / 48.0;
-            add(CIRCLE, [52.5 + 9.15 * angle.cos(), 34.0 + 9.15 * angle.sin()]);
+            add(
+                CIRCLE,
+                [52.5 + 9.15 * angle.cos(), 34.0 + 9.15 * angle.sin()],
+            );
         }
         samples
     }
@@ -623,7 +807,12 @@ mod tests {
         let lens = Lens::new(-0.035, VIDEO);
         let seen = seen_through(lens, &geometry);
         // Punto de partida: la mejor cancha posible para quien no conoce la lente.
-        let start = homography_without_lens(VIEW, lens, &geometry, VIDEO).unwrap();
+        let curved = PitchOptics {
+            lens,
+            surface: None,
+        };
+        let seen_marks = curved.visible_marks(&VIEW, &geometry, VIDEO);
+        let start = PitchOptics::plain(VIDEO).fit(&seen_marks).unwrap();
         let frames = frames(12, start);
         let samples: Vec<_> = frames.iter().map(|f| (f.index, seen.clone())).collect();
         let refined = refine_with_lens(&frames, &samples, &geometry, VIDEO).unwrap();
@@ -634,6 +823,78 @@ mod tests {
             let distance = (expected[0] - actual[0]).hypot(expected[1] - actual[1]);
             assert!(distance < 2.0, "{field:?}: {distance}");
         }
+    }
+
+    fn adjusted_view(
+        start: [f64; 9],
+        seen: &[LineSample],
+        geometry: &FootballFieldGeometry,
+    ) -> [f64; 9] {
+        let p = painted_correction(start, seen, geometry, VIDEO).unwrap();
+        let center = [52.5, 34.0];
+        Solver {
+            prior_px: PRIOR_PX,
+            lines: &field_lines(geometry),
+            circle: (center, 9.15),
+            lens: Lens::new(0.0, VIDEO),
+        }
+        .corrected_homography(&start, &p, center)
+        .unwrap()
+    }
+
+    #[test]
+    fn corrige_desfase_sin_curvatura_y_rechaza_una_sola_recta() {
+        let geometry = FootballFieldGeometry::new(105.0, 68.0).unwrap();
+        let mut seen = seen_through(Lens::new(0.0, VIDEO), &geometry);
+        let start = multiply(&[1., 0., 5., 0., 1., 0., 0., 0., 1.], &VIEW);
+        for limit in [255, 2] {
+            seen.retain(|s| s.line <= limit);
+            let h = adjusted_view(start, &seen, &geometry);
+            let center = [52.5, 34.0];
+            let goal = apply(&VIEW, center).unwrap();
+            let actual = apply(&h, center).unwrap();
+            assert!((goal[0] - actual[0]).abs() < 2.0);
+        }
+        seen.retain(|s| s.line == 0);
+        assert!(painted_correction(start, &seen, &geometry, VIDEO).is_none());
+    }
+
+    #[test]
+    fn respeta_anclas_y_no_mezcla_cortes_ni_huecos() {
+        use shared_types::models::field_calibration::{
+            CalibrationFrame, CalibrationFrameState, CalibrationSource,
+        };
+        let geometry = FootballFieldGeometry::new(105.0, 68.0).unwrap();
+        let seen = seen_through(Lens::new(0.0, VIDEO), &geometry);
+        let start = multiply(&[1., 0., 5., 0., 1., 0., 0., 0., 1.], &VIEW);
+        let expected = adjusted_view(start, &seen, &geometry);
+        let mut frames = [0, 1, 3].map(|i| CalibrationFrame {
+            frame_index: i,
+            timestamp_ms: i * 80,
+            scene_id: u32::from(i > 0),
+            state: if i == 1 {
+                CalibrationFrameState::Propagated
+            } else {
+                CalibrationFrameState::Confirmed
+            },
+            source: if i == 1 {
+                CalibrationSource::Propagated
+            } else {
+                CalibrationSource::Manual
+            },
+            observations: vec![],
+            field_to_video_homography: Some(start),
+            camera: None,
+            quality: None,
+        });
+        let samples = [0, 1, 3].map(|i| (i, seen.clone()));
+        assert_eq!(
+            refine_painted_lines(&mut frames, &samples, &geometry, VIDEO),
+            1
+        );
+        assert_eq!(frames[0].field_to_video_homography, Some(start));
+        assert_eq!(frames[1].field_to_video_homography, Some(expected));
+        assert_eq!(frames[2].field_to_video_homography, Some(start));
     }
 
     #[test]
