@@ -679,12 +679,12 @@ export class ElementSettingsComponent implements OnDestroy {
   // -- Encabezados -------------------------------------------------------------------------
 
   protected buttonDisabled(group: BuiltGroup): boolean {
-    return group.def.button === 'ChromaKeyButtonComponent' ? group.disabled : !this._mediaId();
+    return group.def.button === 'chroma' ? group.disabled : !this._mediaId();
   }
 
   protected buttonTitle(group: BuiltGroup): string {
-    if (group.def.button === 'ChromaKeyButtonComponent') return 'Colores del césped que se recortan';
-    if (group.def.button === 'FieldTrackingButtonComponent') return 'Opciones de calibración de cancha';
+    if (group.def.button === 'chroma') return 'Colores del césped que se recortan';
+    if (group.def.button === 'field') return 'Opciones de calibración de cancha';
     return this.hasPlayers(group) ? 'Seguimiento de jugadores seleccionados' : 'Seguimiento del clip completo';
   }
 
@@ -693,8 +693,8 @@ export class ElementSettingsComponent implements OnDestroy {
   }
 
   protected onGroupButton(group: BuiltGroup, event: MouseEvent): void {
-    if (group.def.button === 'ChromaKeyButtonComponent') return this.layout.reveal('canvas-options');
-    const id = group.def.button === 'FieldTrackingButtonComponent' ? 'field-tracking'
+    if (group.def.button === 'chroma') return this.layout.reveal('canvas-options');
+    const id = group.def.button === 'field' ? 'field-tracking'
       : this.hasPlayers(group) ? 'player-tracking' : 'clip-tracking';
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     this.layout.reveal('timeline');
@@ -708,7 +708,7 @@ export class ElementSettingsComponent implements OnDestroy {
     if (!selected || !hint) return null;
     const items = this.session.items();
     const parent = selected.parentId ? items.find((v) => v._id === selected.parentId) ?? null : null;
-    if (hint === 'StandardGroupHintComponent') {
+    if (hint === 'group') {
       if (selected.type !== AnnotationType.Group) return null;
       const parts: { text: string; action?: () => void }[] = [{ text: 'Estos atributos son controlados independientemente en cada componente. ' }];
       if (items.filter((v) => v.parentId === selected._id).every((v) => v.type !== AnnotationType.Group)) {
@@ -736,7 +736,7 @@ export class ElementSettingsComponent implements OnDestroy {
         },
       }, { text: '.' });
     }
-    if (hint === 'FieldTrackingHintComponent' && !this._env().hasCalibration) {
+    if (hint === 'field' && !this._env().hasCalibration) {
       parts.push({ text: 'Para usar distancias, velocidad y perspectiva 3D, calibra la cancha en este tramo del vídeo.' });
     }
     return parts.length ? parts : null;

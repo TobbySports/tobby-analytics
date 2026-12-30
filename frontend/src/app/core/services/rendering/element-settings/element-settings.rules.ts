@@ -4,10 +4,8 @@ import type { AnnotationDocument } from '../../database/annotation-database';
 import { fontFamilyOptions, fontTypefaceOptions } from '../text/system-fonts';
 import type { SettingsMenuItem } from './element-settings.model';
 
-// Comportamiento de cada control del panel, como las funciones de la
-// referencia (ver DUMP_RULES=1 node tools/import-metrica-element-settings.cjs):
-// cuándo se oculta o deshabilita, qué opciones ofrece, qué menú muestra y qué
-// hace cada elemento del menú.
+// Comportamiento de cada control del panel (settings-panel.ts): cuándo se oculta o
+// deshabilita, qué opciones ofrece, qué menú muestra y qué hace cada elemento del menú.
 
 /** Lo que una regla necesita saber del dibujo y de la secuencia. */
 export interface SettingsContext {

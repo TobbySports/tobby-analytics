@@ -85,7 +85,7 @@
             }
             <span class="title">{{ group.def.id === 'isVisible' && group.dataId === item()?._id ? 'Apariencia' : group.label }}@if (group.componentName) { <small> ({{ group.componentName }})</small> }</span>
             @if (group.def.button) {
-              <button type="button" class="action" [disabled]="buttonDisabled(group)" [title]="buttonTitle(group)" [attr.aria-label]="buttonTitle(group)" (click)="onGroupButton(group, $event)"><tb-icon [name]="group.def.button === 'ChromaKeyButtonComponent' ? 'settings' : 'arrow'"/></button>
+              <button type="button" class="action" [disabled]="buttonDisabled(group)" [title]="buttonTitle(group)" [attr.aria-label]="buttonTitle(group)" (click)="onGroupButton(group, $event)"><tb-icon [name]="group.def.button === 'chroma' ? 'settings' : 'arrow'"/></button>
             }
             @if (!group.def.hideMenu) {
               <button type="button" class="menu" aria-label="Menú de la sección" (click)="openGroupMenu($event, group)"><tb-icon name="dots"/></button>

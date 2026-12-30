@@ -2,8 +2,8 @@ import { AnimationType } from '../../../models/rendering/animations/animation-ty
 import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import type { AnnotationDocument } from '../../database/annotation-database';
 import type { RendererAnimation } from '../animations/renderer-animation-engine';
-import { TransitionCatalogData, TransitionEditorData, TransitionLabels } from './element-settings.data';
 import { getAt, setAt, type CatalogTransition, type SettingsControl } from './element-settings.model';
+import { EntranceControls, RepeatControls, TransitionControls, TransitionNames, Transitions } from './transition-catalog';
 
 // Transiciones del panel, como la referencia: qué se puede agregar a cada
 // tipo (annotation-transition-list.service) y con qué controles se edita
@@ -20,7 +20,7 @@ export function transitionKindOfList(listId: string): TransitionKind | null {
   return entry ? (entry[0] as TransitionKind) : null;
 }
 
-const family = (kind: TransitionKind, name: string): readonly CatalogTransition[] => TransitionCatalogData[kind][name] ?? [];
+const family = (kind: TransitionKind, name: string): readonly CatalogTransition[] => Transitions[kind][name] ?? [];
 
 /** Las transiciones que se pueden agregar a un dibujo (las comunes y las de su tipo). */
 export function transitionChoices(item: Pick<AnnotationDocument, 'innerType' | 'options'>, kind: TransitionKind): CatalogTransition[] {
@@ -71,17 +71,9 @@ export function transitionChoices(item: Pick<AnnotationDocument, 'innerType' | '
   return list;
 }
 
-/** Nombres propios, donde el del catálogo (que se genera desde la referencia) no dice lo que se ve. */
-const ClearNames: Readonly<Record<string, string>> = {
-  position: 'Desplazamiento', rotation: 'Giro', sprite: 'Destello', 'line-curve': 'Trazado de la línea', 'curve-points': 'Trazado a mano',
-  'halo-fade': 'Brillo del halo', 'ring-width': 'Grosor del anillo', 'shape-stroke': 'Grosor del borde', 'dragger-move': 'Arrastre',
-  'camera-position': 'Movimiento de cámara', 'position-x': 'Desplazamiento X', 'position-y': 'Desplazamiento Y', 'position-z': 'Desplazamiento Z',
-  'rotation-x': 'Giro X', 'rotation-y': 'Giro Y', 'rotation-z': 'Giro Z', 'scale-xy': 'Escala completa',
-};
-
-/** Nombre de una transición (como la referencia, «Desconocido» si no está en el catálogo). */
+/** Nombre de una transición («Desconocido» si no está en el catálogo). */
 export function transitionName(id: string): string {
-  return ClearNames[id] ?? TransitionLabels[id] ?? 'Desconocido';
+  return TransitionNames[id] ?? 'Desconocido';
 }
 
 /** La transición nueva, como la referencia: copia del catálogo; el destello dura lo que su animación. */
@@ -100,33 +92,11 @@ export const EntranceSeconds = { min: 0, max: 10, step: 0.1, decimals: 2 } as co
 
 /** Controles del editor de una transición (la base de su clase y los propios). */
 export function transitionControls(animation: Pick<RendererAnimation, 'id' | 'type'>): SettingsControl[] {
-  const base = structuredClone(animation.type === AnimationType.Loop ? TransitionEditorData['Loop'] : TransitionEditorData['InOut']) as SettingsControl[];
-  if (animation.type === AnimationType.In) {
-    const duration = base.find(control => control.id === 'duration');
-    if (duration) Object.assign(duration.values, EntranceSeconds);
-  }
-  const extra = (name: string) => structuredClone(TransitionEditorData[name] ?? []) as SettingsControl[];
-  switch (animation.id) {
-    case 'sprite':
-      // El destello sólo usa la duración de la base.
-      return [...base.slice(0, 1), ...extra('Sprite')];
-    case 'position':
-      return [...base, ...extra('Position')];
-    case 'rotation':
-      return [...base, ...extra('Rotation')];
-    case 'scale':
-      return [...base, ...extra('Scale')];
-    case 'halo-fade':
-      return [...base, ...extra('Halo')];
-    case 'ring-width':
-      return [...base, ...extra('Ring')];
-    case 'shape-stroke':
-      return [...base, ...extra('Shape')];
-    case 'camera-position':
-      return [...base, ...extra('CameraPosition')];
-    default:
-      return base;
-  }
+  const base = structuredClone(animation.type === AnimationType.Loop ? RepeatControls : EntranceControls) as SettingsControl[];
+  if (animation.type === AnimationType.In) Object.assign(base[0].values, EntranceSeconds);
+  const own = structuredClone(TransitionControls[animation.id] ?? []) as SettingsControl[];
+  // El destello solo usa la duración: su imagen no va y viene.
+  return [...(animation.id === 'sprite' ? base.slice(0, 1) : base), ...own];
 }
 
 const AllId = '.all.';

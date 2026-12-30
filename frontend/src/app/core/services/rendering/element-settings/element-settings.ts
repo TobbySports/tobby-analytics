@@ -1,10 +1,9 @@
 import { AnnotationType } from '../../../models/rendering/annotation-type.model';
 import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import type { AnnotationDocument } from '../../database/annotation-database';
-import { ElementSettingsData } from './element-settings.data';
 import { getAt, type SettingsControl, type SettingsGroup, type SettingsTab, type SettingsTabType } from './element-settings.model';
 import { descendants, evaluatePredicate, fillValues, layoutKey, resolveAlias, type SettingsContext } from './element-settings.rules';
-import { SpriteLayout } from './sprite-layout';
+import { SettingsPanels } from './settings-panel';
 
 // Arma el panel «Configuración de Elemento» de un dibujo como la referencia
 // (annotation-options + layouts.utils + group-box-form): pestañas ★ y Todo
@@ -57,7 +56,7 @@ export type SettingsEnvironment = Omit<SettingsContext, 'item' | 'items'>;
 export function settingsLayout(item: Pick<AnnotationDocument, 'innerType' | 'type'>): SettingsTab[] | null {
   const key = layoutKey(item);
   if (!key) return null;
-  const layout = key === 'Sprite' ? SpriteLayout : ElementSettingsData[key];
+  const layout = SettingsPanels[key];
   return layout ? structuredClone(layout) as SettingsTab[] : null;
 }
 

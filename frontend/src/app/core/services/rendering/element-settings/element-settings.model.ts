@@ -1,9 +1,6 @@
-// Modelo del panel «Configuración de Elemento» (como la referencia): cada
-// tipo de dibujo tiene pestañas (Editar, Componentes, Tracking, Efectos) con
-// secciones y controles. Las definiciones vienen de element-settings.data.ts;
-// lo que en la referencia es una función (ocultar, deshabilitar, completar
-// opciones, menús) queda como una regla con nombre que implementa
-// element-settings.rules.ts.
+// Forma de las definiciones del panel de Propiedades (settings-panel.ts): cada tipo de dibujo tiene
+// pestañas con secciones y controles. Lo que depende del momento es una regla con nombre
+// (element-settings.rules.ts).
 
 /** Regla con nombre (ver element-settings.rules.ts). */
 export interface SettingsRule {
@@ -54,8 +51,6 @@ export interface SettingsControl {
   onClickMenu?: SettingsRule;
   menu?: SettingsMenuItem[];
   hideMenu?: boolean;
-  /** Control propio (variables de texto, editor de transición). */
-  component?: string;
 }
 
 export interface SettingsGroup {
@@ -66,12 +61,9 @@ export interface SettingsGroup {
   showCheckbox?: boolean;
   checked?: boolean;
   backgroundColor?: string;
-  textColor?: string;
-  checkboxBorderColor?: string;
-  icon?: string;
-  /** Ayuda (ⓘ) y botón del encabezado, por nombre. */
-  hint?: string;
-  button?: string;
+  /** Ayuda (ⓘ) y botón del encabezado. */
+  hint?: 'group' | 'field';
+  button?: 'field' | 'players' | 'chroma';
   isHidden?: SettingsRule;
   isDisabled?: SettingsRule;
   fillValues?: SettingsRule;
@@ -90,7 +82,7 @@ export interface SettingsTab {
   groups: SettingsGroup[];
 }
 
-/** Transición tal como está en el catálogo de la referencia. */
+/** Una transición del catálogo. */
 export interface CatalogTransition {
   id: string;
   type: 'in' | 'out' | 'loop';
