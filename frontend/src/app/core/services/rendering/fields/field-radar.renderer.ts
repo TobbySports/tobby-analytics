@@ -42,6 +42,22 @@ const MinScale = 0.000001;
 const DiffHeight = 0.00005;
 
 /**
+ * three.js pinta dos veces (y vuelve a preparar) cada material transparente de doble cara.
+ * Basta una si es opaco (lo de atrás queda tapado) o si es un disco plano, que aquí es el que no escribe
+ * profundidad (sus dos caras son del mismo color). Un cilindro translúcido necesita las dos.
+ */
+function onePassWhenPossible<T extends THREE.Material>(material: T): T {
+  material.onBeforeRender = () => {
+    const onePass = material.opacity >= 1 || !material.depthWrite;
+    if (material.forceSinglePass !== onePass) {
+      material.forceSinglePass = onePass;
+      material.needsUpdate = true;
+    }
+  };
+  return material;
+}
+
+/**
  * Radar: la cancha vista desde arriba (o con una camara virtual en
  * perspectiva) con fondo, jugadores y balon. Vive en una escena propia. Las
  * anotaciones 3D del video pueden verse tambien dentro del radar, solo ahi o
@@ -52,7 +68,7 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
   private readonly _camera3d = new THREE.PerspectiveCamera(54.0, 16 / 9, 0.01, 100.0);
   private readonly _cameraUpdated$ = new Subject<void>();
   private _trackSource: RadarTrackSource | null = null;
-  private _backgroundMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhongMaterial>(new THREE.BufferGeometry(), new THREE.MeshPhongMaterial({ transparent: true, side: THREE.DoubleSide }));
+  private _backgroundMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhongMaterial>(new THREE.BufferGeometry(), onePassWhenPossible(new THREE.MeshPhongMaterial({ transparent: true, side: THREE.DoubleSide })));
   private _playerGeometry = new THREE.CylinderGeometry();
   private readonly _teamMaterials: THREE.MeshPhongMaterial[];
   private readonly _borderMaterials: LineMaterial[];
@@ -82,7 +98,7 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
     this._camera3d.matrixWorldAutoUpdate = false;
     this._camera3d.aspect = this.renderEngine.getAspectRatio();
     const teamMaterial = new THREE.MeshPhongMaterial({ transparent: true, side: THREE.DoubleSide, depthWrite: options.playerHeight.value > 0.0 });
-    this._teamMaterials = [teamMaterial, teamMaterial.clone(), teamMaterial.clone()];
+    this._teamMaterials = [teamMaterial, teamMaterial.clone(), teamMaterial.clone()].map(onePassWhenPossible);
     const border = new THREE.Shape().arc(0.0, 0.01, 1.0, 0.0, Math.PI * 2.0, false);
     this._borderGeometry = new LineGeometry().setPositions(border.getPoints(64).flatMap((p) => [p.x, p.y, 0]));
     const borderMaterial = this.lineContinuousMaterial.clone();
@@ -435,7 +451,7 @@ export class FieldRadarRenderer extends BaseFieldRenderer<FieldRadarOptions> {
     if (!this.options.showBall.checked || !this._trackSource) {
       return;
     }
-    const mesh = new THREE.Mesh(this._createCylinder(), new THREE.MeshPhongMaterial({ color: '#ffffff', opacity: this.opacity, transparent: true, side: THREE.DoubleSide }));
+    const mesh = new THREE.Mesh(this._createCylinder(), onePassWhenPossible(new THREE.MeshPhongMaterial({ color: '#ffffff', opacity: this.opacity, transparent: true, side: THREE.DoubleSide })));
     mesh.scale.set(this.options.ballRadius.value, this.options.ballRadius.value, this.options.ballHeight.value);
     mesh.visible = false;
     this._ballMesh = mesh;
