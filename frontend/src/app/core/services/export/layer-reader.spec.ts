@@ -4,7 +4,7 @@ import { VideoComponentType } from '../../models/rendering/video-component-type.
 import type { AnnotationDocument } from '../database/annotation-database';
 import { layersBlockedBy, layersRequest } from './export-frame-renderer';
 import { exportAttempts, worthRetrying } from './export-video.service';
-import { paintedRect, writeLayerHeader } from './layer-reader';
+import { LayerReader, paintedRect, writeLayerHeader } from './layer-reader';
 
 describe('capas de dibujos', () => {
   /** Mapa de 5 × 3 cuadritos con esos pintados. */
@@ -83,5 +83,21 @@ describe('reintentos de la exportación', () => {
       expect(worthRetrying(error, fast, usual)).toBe(false);
       expect(worthRetrying(error, fast, cpu)).toBe(false);
     }
+  });
+});
+
+describe('LayerReader: avisa a three.js', () => {
+  it('al prepararse, después de su último cambio de estado', () => {
+    const calls: string[] = [];
+    // Un WebGL de mentira: anota cada llamada y contesta algo que sirva.
+    const gl = new Proxy({}, {
+      get: (_, name: string) => /^[A-Z_0-9]+$/.test(name) ? name : () => {
+        calls.push(name);
+        return name === 'checkFramebufferStatus' ? 'FRAMEBUFFER_COMPLETE' : {};
+      },
+    }) as unknown as WebGL2RenderingContext;
+    new LayerReader(gl, 64, 32, () => calls.push('aviso'));
+    expect(calls).toContain('useProgram');
+    expect(calls.at(-1)).toBe('aviso');
   });
 });
