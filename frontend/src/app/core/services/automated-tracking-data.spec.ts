@@ -1,6 +1,7 @@
 import { effect } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { describe, expect, it, vi } from 'vitest';
 import { AutomatedTrackingDataService } from './automated-tracking-data.service';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
@@ -46,5 +47,53 @@ describe('AutomatedTrackingDataService: volver a detectar', () => {
     expect([...files.keys()]).toEqual(['C:/p/tracking/m.jugadores.json']);
     expect(service.lastDetection()).toEqual({ mediaId: 'm', lost: [] });
     expect(service.canUndo('m')).toBe(true);
+  });
+});
+
+describe('AutomatedTrackingDataService: dos copias del mismo proyecto', () => {
+  const track = (id: number, x: number) => ({ id, role: 'team0', review: [], frames: Array.from({ length: 20 }, (_, frame) => ({ frame, bbox: { x1: x, y1: 100, x2: x + 20, y2: 160 }, interpolated: false })) });
+  const file = (tracks: unknown[]) => JSON.stringify({ version: 1, segmentStartMs: 0, tracks: { fps: 25, width: 1280, height: 720, tracks, stats: {} } });
+  const copy = (folderPath: string) => ({ workspace: { id: folderPath, folderPath }, timeline: { _id: 't', start: 0, end: 800, medias: [{ id: 'm', video: { filePath: 'v.mp4' } }] } }) as unknown as WorkspaceTimeline;
+  const ids = (list: readonly { id: number }[] | undefined) => list?.map((t) => t.id);
+
+  it('una detección empezada en una no aparece en la otra, y se guarda en la suya', async () => {
+    const files = new Map([['A/tracking/m.jugadores.json', file([track(1, 10)])], ['B/tracking/m.jugadores.json', file([track(5, 10)])]]);
+    let started = '';
+    let emit!: (event: { payload: unknown }) => void;
+    vi.mocked(listen).mockImplementation(async (name, handler) => {
+      if (name === 'player-tracking') emit = handler as typeof emit;
+      return () => undefined;
+    });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      const { path, content, request } = (args ?? {}) as { path: string; content: string; request: { id: string } };
+      const key = path?.replaceAll('\\', '/');
+      if (command === 'path_exists') return files.has(key);
+      if (command === 'read_text_file') return files.get(key);
+      if (command === 'write_text_file') files.set(key, content);
+      if (command === 'remove_path') files.delete(key);
+      if (command === 'player_tracking_start') started = request.id;
+      return null;
+    });
+    const service = TestBed.inject(AutomatedTrackingDataService);
+    const [a, b] = [copy('A'), copy('B')];
+    await service.load(a);
+    await service.start(a);
+    expect(service.isRunning('m')).toBe(true);
+    // Se abre la otra copia a mitad.
+    await service.load(b);
+    expect([service.isRunning('m'), ids(service.players('m'))]).toEqual([false, [5]]);
+    files.set('A/tracking/m.nuevo.json', file([track(1, 10), track(2, 400)]));
+    emit({ payload: { id: started, status: 'finished', progress: 1, message: null, outputPath: '' } });
+    await vi.waitFor(() => expect(files.has('A/tracking/m.nuevo.json')).toBe(false));
+    await vi.waitFor(() => expect(ids(service.sourceOf(a).players!('m'))).toEqual([1, 2]));
+    // La abierta sigue con lo suyo, y nadie avisa sobre sus dibujos.
+    expect(ids(service.players('m'))).toEqual([5]);
+    expect(service.lastDetection()).toBeNull();
+    expect(ids(JSON.parse(files.get('B/tracking/m.jugadores.json')!).tracks.tracks)).toEqual([5]);
+    // Exportar la primera con la otra abierta usa los jugadores de la primera.
+    await service.ensure(a);
+    expect([service.sourceOf(a).boxesAt('m', 0.2).length, service.sourceOf(b).boxesAt('m', 0.2).length, service.boxesAt('m', 0.2).length]).toEqual([2, 1, 1]);
+    await service.load(a);
+    expect(ids(service.players('m'))).toEqual([1, 2]);
   });
 });

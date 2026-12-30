@@ -121,8 +121,8 @@ export class VideoConversionService {
       if (result.status === 'canceled') throw new Error('Conversión cancelada');
       if (result.status !== 'finished') throw new Error(result.message ?? 'No se pudo convertir el video');
       const probe = await invoke<MediaProbe>('probe_media', { path: conversion.outputPath });
-      this._useConverted(target.workspace.id, inputPath, conversion.outputPath, probe);
-      this._notifications.addNotification({ type: NotificationType.Info, title: 'Video convertido', description: [conversion.outputPath] });
+      const used = this._useConverted(target.workspace, inputPath, conversion.outputPath, probe);
+      this._notifyDone('Video convertido', conversion.outputPath, used);
       return conversion.outputPath;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -160,8 +160,8 @@ export class VideoConversionService {
       if (result.status === 'canceled') throw new Error('Recorte cancelado');
       if (result.status !== 'finished') throw new Error(result.message ?? 'No se pudo recortar el video');
       const probe = await invoke<MediaProbe>('probe_media', { path: conversion.outputPath });
-      this._useTrimmed(target.workspace.id, timeline._id, conversion.outputPath, range, probe);
-      this._notifications.addNotification({ type: NotificationType.Info, title: 'Video recortado', description: [conversion.outputPath] });
+      const used = this._useTrimmed(target.workspace, timeline._id, conversion.outputPath, range, probe);
+      this._notifyDone('Video recortado', conversion.outputPath, used);
       return conversion.outputPath;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -218,10 +218,22 @@ export class VideoConversionService {
     return conversion ? this._processes.cancel(conversion.id) : Promise.resolve(false);
   }
 
-  /** Todos los timelines del proyecto que usaban el original pasan al convertido. */
-  private _useConverted(workspaceId: string, inputPath: string, outputPath: string, probe: MediaProbe): void {
-    const db = this._databases.get(workspaceId);
-    if (!db) return;
+  /** El proyecto donde se empezó, si sigue abierto: una copia puede tener el mismo identificador en otra carpeta. */
+  private _openDatabase(workspace: WorkspaceTimeline['workspace']) {
+    const db = this._databases.get(workspace.id);
+    return db && db.workspace.folderPath === workspace.folderPath ? db : null;
+  }
+
+  private _notifyDone(title: string, outputPath: string, used: boolean): void {
+    this._notifications.addNotification(used
+      ? { type: NotificationType.Info, title, description: [outputPath] }
+      : { type: NotificationType.Warning, title: `${title}, sin aplicar`, description: ['El proyecto ya no estaba abierto y sigue con el video de antes. El archivo nuevo quedó en:', outputPath] });
+  }
+
+  /** Todos los timelines del proyecto que usaban el original pasan al convertido. `false`: ya no está abierto. */
+  private _useConverted(workspace: WorkspaceTimeline['workspace'], inputPath: string, outputPath: string, probe: MediaProbe): boolean {
+    const db = this._openDatabase(workspace);
+    if (!db) return false;
     const changes = db
       .getAll(DatabaseType.Timeline)
       .filter((timeline) => timeline.medias.some((m) => m.video.filePath && getAbsolutePath(db.workspace, m.video) === inputPath))
@@ -245,14 +257,15 @@ export class VideoConversionService {
         }
         return next;
       });
-    this._save(workspaceId, changes);
+    this._save(workspace.id, changes);
+    return true;
   }
 
-  /** La secuencia recortada usa el archivo nuevo y su ventana pasa a ser exactamente el tramo. */
-  private _useTrimmed(workspaceId: string, timelineId: string, outputPath: string, range: { from: number; to: number }, probe: MediaProbe): void {
-    const db = this._databases.get(workspaceId);
+  /** La secuencia recortada usa el archivo nuevo y su ventana pasa a ser exactamente el tramo. `false`: ya no está abierta. */
+  private _useTrimmed(workspace: WorkspaceTimeline['workspace'], timelineId: string, outputPath: string, range: { from: number; to: number }, probe: MediaProbe): boolean {
+    const db = this._openDatabase(workspace);
     const timeline = db?.getById(DatabaseType.Timeline, timelineId);
-    if (!db || !timeline) return;
+    if (!db || !timeline) return false;
     const next = structuredClone(timeline);
     next.start = range.from;
     next.end = range.to;
@@ -269,7 +282,8 @@ export class VideoConversionService {
       fromTime: -range.from, fromFrame: -Math.round((range.from / 1000) * fps),
       dateUpdate: Date.now(),
     });
-    this._save(workspaceId, [next]);
+    this._save(workspace.id, [next]);
+    return true;
   }
 
   /**

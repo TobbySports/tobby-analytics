@@ -1,12 +1,16 @@
 import { TestBed } from '@angular/core/testing';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FieldCalibrationMarginMs, FieldTrackingService, LongFieldCalibrationMs, fieldCalibrationRange, fieldCalibrationSequenceMs,
   fieldCalibrationTimestamp,
 } from './field-tracking.service';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
+import { LocalFieldCalibrationQueue } from './rendering/binary-data/local-field-calibration-queue.class';
 import { FieldCalibrationPlayer } from './rendering/binary-data/field-calibration-player';
 import type { FieldCalibrationFrame, LocalFieldCalibration } from './rendering/binary-data/local-field-calibration.model';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 function frame(timestamp: number, source: FieldCalibrationFrame['source'], observations: FieldCalibrationFrame['observations'] = []): FieldCalibrationFrame {
   return {
@@ -50,6 +54,35 @@ describe('field calibration editing time', () => {
     expect(seen.frame?.source).toBe('propagated');
     expect(seen.suggested).toContainEqual({ landmark: 'halfway-bottom', x: 52.5, y: 68 });
     expect(service.editAt(target, 20_500)).toMatchObject({ sample: { index: 488 }, frame: null, suggested: [] });
+  });
+});
+
+describe('Dos copias del mismo proyecto', () => {
+  it('una calibración empezada en una no aparece en la otra; para exportar, cada una usa la suya', async () => {
+    const copy = (folderPath: string) => ({ workspace: { folderPath }, timeline: { start: 1_000, end: 21_000, medias: [{ id: 'm', field: {}, video: { filePath: 'v.mp4', length: 60_000 } }] } }) as unknown as WorkspaceTimeline;
+    const [a, b] = [copy('A'), copy('B')];
+    let finish!: (event: unknown) => void;
+    const running = new Set<string>();
+    const queue = {
+      job: (id: string) => (running.has(id) ? { status: 'running' } : null),
+      resume: async () => null,
+      start: (request: { id: string }) => { running.add(request.id); return new Promise((resolve) => (finish = (event) => { running.delete(request.id); resolve(event); })); },
+      read: async (path: string) => ({ ...calibration([]), videoPath: path }),
+    };
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({ providers: [{ provide: LocalFieldCalibrationQueue, useValue: queue }] });
+    const service = TestBed.inject(FieldTrackingService);
+    const has = new Set(['B']);
+    vi.mocked(invoke).mockImplementation(async (command, args) => command === 'path_exists' && has.has(((args as { path: string }).path)[0]) && (args as { path: string }).path.endsWith('.cancha.json'));
+    const work = service.start(a);
+    await vi.waitFor(() => expect(service.isRunning('m')).toBe(true));
+    await service.load(b);
+    expect([service.isRunning('m'), service.result('m')?.videoPath[0]]).toEqual([false, 'B']);
+    has.add('A');
+    finish({ status: 'finished' });
+    await work;
+    expect(service.result('m')?.videoPath[0]).toBe('B');
+    expect([service.playerOf(a)?.file.videoPath[0], service.playerOf(b)?.file.videoPath[0]]).toEqual(['A', 'B']);
   });
 });
 
