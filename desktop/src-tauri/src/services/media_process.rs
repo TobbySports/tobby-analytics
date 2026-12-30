@@ -79,7 +79,9 @@ impl MediaProcesses {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("no se pudo crear '{}': {e}", dir.display()))?;
         }
-        let mut command: Command = ffmpeg::command("ffmpeg");
+        // Exportar recibe los cuadros por la entrada y va a su ritmo; convertir y recortar, por detras.
+        let tool = if with_stdin { ffmpeg::command } else { ffmpeg::background_command };
+        let mut command: Command = tool("ffmpeg");
         command.args([
             "-hide_banner",
             "-loglevel",

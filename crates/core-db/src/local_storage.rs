@@ -42,8 +42,12 @@ impl LocalStore {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Self> {
+        // Como la base del proyecto: aqui se anota cada cambio antes de escribirlo, y con el modo
+        // de siempre cada nota esperaba varias veces al disco.
+        let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS local_storage (
+            "PRAGMA synchronous=NORMAL;
+            CREATE TABLE IF NOT EXISTS local_storage (
                 id TEXT PRIMARY KEY,
                 data TEXT NOT NULL
             );",
@@ -96,7 +100,8 @@ impl LocalStore {
     pub fn backup(&self, backup_path: Option<&Path>) -> Result<StorageBackup, String> {
         let backup = StorageBackup {
             db_name: STORAGE_DB_NAME.into(),
-            docs: self.all().map_err(|e| e.to_string())?,
+            docs: self.all().map_err(|e| e.to_string())?.into_iter()
+                .filter(|doc| !doc.id.starts_with("recovery-v1|")).collect(),
         };
         if let Some(path) = backup_path {
             let data = serde_json::to_string(&backup).map_err(|e| e.to_string())?;
@@ -122,9 +127,11 @@ impl LocalStore {
             ));
         }
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM local_storage", [])
+        // Recuperación de proyectos pertenece a esta instalación, no al respaldo de preferencias.
+        tx.execute("DELETE FROM local_storage WHERE id NOT LIKE 'recovery-v1|%'", [])
             .map_err(|e| e.to_string())?;
         for doc in &parsed.docs {
+            if doc.id.starts_with("recovery-v1|") { continue; }
             tx.execute(
                 "INSERT INTO local_storage (id, data) VALUES (?1, ?2)",
                 params![doc.id, doc.data.to_string()],
@@ -195,5 +202,19 @@ mod tests {
             store.restore(&path).unwrap_err(),
             "El respaldo no corresponde a 'storage': contiene 'otra'"
         );
+    }
+
+    #[test]
+    fn respaldo_de_preferencias_no_restaura_ni_borra_recuperacion_de_proyectos() {
+        let path = temp_file("sin-recuperacion.json");
+        let source = LocalStore::open_in_memory().unwrap();
+        source.put("app", &json!({"language": "es"})).unwrap();
+        source.put("recovery-v1|viejo", &json!([1])).unwrap();
+        assert_eq!(source.backup(Some(&path)).unwrap().docs.len(), 1);
+        let mut target = LocalStore::open_in_memory().unwrap();
+        target.put("recovery-v1|actual", &json!([2])).unwrap();
+        target.restore(&path).unwrap();
+        assert_eq!(target.get("recovery-v1|actual").unwrap(), Some(json!([2])));
+        assert_eq!(target.get("recovery-v1|viejo").unwrap(), None);
     }
 }

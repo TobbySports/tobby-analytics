@@ -8,8 +8,9 @@ use super::ffmpeg::seconds;
 use super::frame_socket::{self, FrameSocket};
 use super::media_process::MediaProcesses;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, State};
 
 /// Un tramo de un archivo de video (un timeline).
@@ -355,11 +356,65 @@ fn build_export_args_with_encoder(
     Ok(args)
 }
 
+/// Codificador para ese export: el que responde en este equipo y, además, acepta el tamaño, el
+/// ritmo y el formato pedidos (una tarjeta puede codificar 720p y no 4K a 60). Si ninguno de los
+/// de la tarjeta puede, la CPU.
+fn encoder_for(request: &ExportVideoRequest) -> &'static str {
+    use super::live_recorder::{H264_HARDWARE_ENCODERS, H265_HARDWARE_ENCODERS, video_encoder};
+    let hevc = request.codec == "hevc";
+    let found = video_encoder(if hevc { "h265" } else { "h264" }, request.hardware_acceleration);
+    let (candidates, software) = if hevc {
+        (H265_HARDWARE_ENCODERS, "libx265")
+    } else {
+        (H264_HARDWARE_ENCODERS, "libx264")
+    };
+    choose_encoder(found, &candidates, software, |name| accepts(name, request))
+}
+
+fn choose_encoder(
+    found: &'static str,
+    candidates: &[&'static str],
+    software: &'static str,
+    mut accepts: impl FnMut(&str) -> bool,
+) -> &'static str {
+    if found == software {
+        return software;
+    }
+    std::iter::once(found)
+        .chain(candidates.iter().copied().filter(|name| *name != found))
+        .find(|name| accepts(name))
+        .unwrap_or(software)
+}
+
+/// Codifica tres cuadros negros como los del export. Se prueba una vez por combinación.
+fn accepts(encoder: &str, request: &ExportVideoRequest) -> bool {
+    static KNOWN: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+    let format = if request.pixel_format == "nv12" { "nv12" } else { "yuv420p" };
+    let (width, height) = (even(request.width), even(request.height));
+    let fps = if request.fps > 0.0 { request.fps } else { 25.0 };
+    let source = format!("color=c=black:s={width}x{height}:r={fps}");
+    let key = format!("{encoder}|{source}|{format}");
+    if let Some(known) = KNOWN.lock().ok().and_then(|k| k.get(&key).copied()) {
+        return known;
+    }
+    let works = super::ffmpeg::command("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", &source])
+        .args(["-frames:v", "3", "-c:v", encoder, "-pix_fmt", format, "-f", "null", "-"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if let Ok(mut known) = KNOWN.lock() {
+        known.insert(key, works);
+    }
+    works
+}
+
 /// Empieza un export. Con `frames`, devuelve el canal local por el que el
 /// frontend manda los cuadros (ver `frame_socket`).
 #[tauri::command]
 pub async fn export_video_start(
     app: AppHandle,
+    webview: tauri::Webview,
     request: ExportVideoRequest,
     processes: State<'_, Arc<MediaProcesses>>,
 ) -> Result<Option<FrameSocket>, String> {
@@ -369,12 +424,10 @@ pub async fn export_video_start(
             request.output_path
         ));
     }
-    let codec = if request.codec == "hevc" {
-        "h265"
-    } else {
-        "h264"
-    };
-    let encoder = super::live_recorder::video_encoder(codec, request.hardware_acceleration);
+    let asked = request.clone();
+    let encoder = tokio::task::spawn_blocking(move || encoder_for(&asked))
+        .await
+        .map_err(|e| e.to_string())?;
     let args = build_export_args_with_encoder(&request, encoder)?;
     let processes = processes.inner().clone();
     processes.spawn(
@@ -390,7 +443,7 @@ pub async fn export_video_start(
     }
     let frame_bytes = request.frame_bytes();
     let shape = frame_socket::OutputShape { width: request.width, height: request.height, fps: request.fps };
-    match frame_socket::open(processes.clone(), request.id.clone(), frame_bytes, shape).await {
+    match frame_socket::open(processes.clone(), request.id.clone(), frame_bytes, shape, Some(webview)).await {
         Ok(socket) => Ok(Some(socket)),
         Err(error) => {
             let _ = processes.cancel(&request.id);
@@ -576,6 +629,25 @@ mod tests {
         r.segments[1].pad_before_ms = 1000.0;
         let joined = build_export_args(&r).unwrap().join(" ");
         assert!(joined.contains("adelay=1000:all=1,apad,atrim=duration=3.000[a1]"));
+    }
+
+    #[test]
+    fn el_codificador_tiene_que_aceptar_lo_pedido() {
+        let all = ["h264_nvenc", "h264_qsv", "h264_amf"];
+        let choose = |found, works: &[&str]| {
+            let mut tried = Vec::new();
+            let chosen = choose_encoder(found, &all, "libx264", |name| {
+                tried.push(name.to_string());
+                works.contains(&name)
+            });
+            (chosen, tried)
+        };
+        assert_eq!(choose("h264_qsv", &["h264_qsv"]), ("h264_qsv", vec!["h264_qsv".to_string()]));
+        // Con dos tarjetas, la otra puede aceptar lo que la primera no.
+        assert_eq!(choose("h264_nvenc", &["h264_amf"]).0, "h264_amf");
+        assert_eq!(choose("h264_amf", &[]).0, "libx264");
+        // Sin aceleración no se prueba nada.
+        assert_eq!(choose("libx264", &all), ("libx264", vec![]));
     }
 
     #[test]

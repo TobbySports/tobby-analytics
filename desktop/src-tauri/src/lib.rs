@@ -1,5 +1,6 @@
 // Shell de Tauri: solo arma el estado y registra los comandos. La logica vive
 // en `services/` (espejo de `core/services/` de Metrica Nexus).
+mod close_guard;
 mod services;
 mod state;
 
@@ -15,13 +16,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::Manager;
 
-// DIAGNOSTICO TEMPORAL: a veces la ventana ignora la orden de cierre y no se
-// sabe si el aviso llega a Tauri. Se anotan los pasos del cierre (con hora y
-// proceso) en `<registros de la app>/cierre.log`; `TOBBY_CLOSE_DEBUG=<archivo>`
-// cambia el destino. Solo eventos de ventana y salida, sin datos del usuario.
-// Quitar cuando se encuentre la causa.
+// Pasos del cierre (con hora y proceso) en `<registros de la app>/cierre.log`;
+// `TOBBY_CLOSE_DEBUG=<archivo>` cambia el destino. Solo eventos de ventana y salida, sin
+// datos del usuario. Con el se encontro por que a veces no cerraba (ver `close_guard`).
 const CLOSE_LOG_LIMIT: u64 = 256 * 1024;
 static EXIT_OBSERVED: AtomicBool = AtomicBool::new(false);
+
+/// Muestra u oculta la barra de menús de la ventana. Oculta, sus teclas siguen funcionando.
+#[tauri::command]
+fn show_menu_bar(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+    let changed = if visible {
+        window.show_menu()
+    } else {
+        window.hide_menu()
+    };
+    changed.map_err(|error| error.to_string())
+}
 
 fn close_debug<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: &str) {
     use std::io::Write;
@@ -92,6 +102,8 @@ pub fn run() {
                 )?;
             }
 
+            close_guard::protect_event_window(app.handle());
+
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -124,6 +136,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            show_menu_bar,
             tracking_event::add_event,
             // database/
             workspace_databases::open_workspace_databases,
@@ -173,6 +186,7 @@ pub fn run() {
             video_conversion::media_thumbnail,
             media_process::media_process_cancel,
             // seguimiento de jugadores (tracking-engine)
+            services::tracking::automated_tracking::analysis_give_way,
             services::tracking::automated_tracking::player_tracking_start,
             services::tracking::automated_tracking::player_tracking_cancel,
             services::tracking::automated_tracking::player_tracking_status,
@@ -186,6 +200,7 @@ pub fn run() {
             services::tracking::field_calibration::field_calibration_improve_frame,
             services::tracking::field_calibration::field_calibration_repropagate,
             services::tracking::surface::surface_import_json,
+            services::tracking::surface::surface_read,
             recording::recording_start,
             recording::recording_write,
             recording::recording_finish,
@@ -218,6 +233,7 @@ pub fn run() {
             container::write_container_file,
             container::import_container_file,
             container::make_temp_dir,
+            close_guard::quit_now,
             services::coding::read_coding_file,
             services::coding::sequences::merge_coding_sequences,
         ])

@@ -83,6 +83,7 @@ dependencies = [
  "base64 0.22.1",
  "core-db",
  "csv",
+ "frame-compose",
  "futures-util",
  "log",
  "quick-xml",
@@ -99,6 +100,8 @@ dependencies = [
  "tokio-tungstenite",
  "tracking-engine",
  "ttf-parser",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 
@@ -1017,6 +1020,10 @@ checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
 ]
+
+[[package]]
+name = "frame-compose"
+version = "0.1.0"
 
 [[package]]
 name = "futures-channel"

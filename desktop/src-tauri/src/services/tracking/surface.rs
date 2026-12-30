@@ -227,9 +227,45 @@ pub fn surface_import_json(json_path: String, output_path: String, target_fps: O
     import_surface_json(Path::new(&json_path), Path::new(&output_path), target_fps)
 }
 
+/// Una superficie de un partido entero (21 x 14 celdas a 50 cuadros por segundo) son unos 160 MB.
+const MAX_SURFACE_FILE: u64 = 512 * 1024 * 1024;
+
+/// Los bytes de un `.srf`, tal cual: sin pasar por base64 ni por el limite de las imagenes de los
+/// presets, que dejaba sin leer las superficies de mas de un cuarto de hora.
+fn read_surface(path: &Path) -> Result<Vec<u8>, String> {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srf")) {
+        return Err(format!("{} no es una superficie (.srf)", path.display()));
+    }
+    let failed = |e: std::io::Error| format!("No se pudo leer {}: {e}", path.display());
+    let size = std::fs::metadata(path).map_err(failed)?.len();
+    if size > MAX_SURFACE_FILE {
+        return Err(format!("La superficie {} pesa {} MB; el máximo es {} MB", path.display(), size >> 20, MAX_SURFACE_FILE >> 20));
+    }
+    std::fs::read(path).map_err(failed)
+}
+
+#[tauri::command(async)]
+pub fn surface_read(path: String) -> Result<tauri::ipc::Response, String> {
+    read_surface(Path::new(&path)).map(tauri::ipc::Response::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lee_superficies_grandes_y_solo_superficies() {
+        let dir = std::env::temp_dir().join(format!("tobby-srf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("grande.srf");
+        // Mas que el limite de las imagenes de los presets (24 MB).
+        std::fs::File::create(&big).unwrap().set_len(30 << 20).unwrap();
+        assert_eq!(read_surface(&big).unwrap().len(), 30 << 20);
+        std::fs::File::create(&big).unwrap().set_len(MAX_SURFACE_FILE + 1).unwrap();
+        assert!(read_surface(&big).unwrap_err().contains("máximo"));
+        assert!(read_surface(&dir.join("foto.png")).unwrap_err().contains("no es una superficie"));
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn f16_ida_y_vuelta() {

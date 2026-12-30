@@ -1,0 +1,7 @@
+[package]
+name = "frame-compose"
+version = "0.1.0"
+edition = "2024"
+description = "Pone la capa transparente de los dibujos sobre los cuadros del video, en la CPU"
+
+[dependencies]

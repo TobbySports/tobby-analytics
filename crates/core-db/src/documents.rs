@@ -492,6 +492,50 @@ mod tests {
         assert_eq!(DatabaseType::parse("otra"), None);
     }
 
+    /// SQLite avisa igual con el disco lleno que al llegar a su tope de paginas.
+    #[test]
+    fn con_el_disco_lleno_no_se_pierde_lo_guardado_y_se_puede_reintentar() {
+        let folder = temp_dir();
+        let mut db = DocumentStore::open_workspace(&folder).unwrap();
+        let old = serde_json::json!({"_id": "a", "name": "antes"});
+        db.put_many(DatabaseType::Annotation, std::slice::from_ref(&old)).unwrap();
+        let pages: i64 = db.conn.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
+        db.conn.query_row(&format!("PRAGMA max_page_count={}", pages + 2), [], |_| Ok(())).unwrap();
+        let big = "x".repeat(200_000);
+        let changes = [
+            (DatabaseType::Annotation, "a".to_string(), Some(serde_json::json!({"_id": "a", "name": "despues"}))),
+            (DatabaseType::Annotation, "b".to_string(), Some(serde_json::json!({"_id": "b", "name": big}))),
+        ];
+        let error = db.apply_changes(&changes).unwrap_err().to_string();
+        // La interfaz reconoce este texto y lo reintenta (ver `recovery-writer.ts`).
+        assert!(error.contains("full"), "{error}");
+        assert_eq!(db.get(DatabaseType::Annotation, "a").unwrap(), Some(old));
+        assert_eq!(db.count(DatabaseType::Annotation).unwrap(), 1);
+        db.conn.query_row("PRAGMA max_page_count=1000000", [], |_| Ok(())).unwrap();
+        db.apply_changes(&changes).unwrap();
+        assert_eq!(db.count(DatabaseType::Annotation).unwrap(), 2);
+    }
+
+    #[test]
+    fn un_proyecto_de_solo_lectura_avisa_al_escribir() {
+        let folder = temp_dir();
+        drop(DocumentStore::open_workspace(&folder).unwrap());
+        let file = folder.join(DATABASES_FOLDER).join(DOCUMENTS_FILE);
+        let protect = |on: bool| {
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(on);
+            std::fs::set_permissions(&file, permissions).unwrap();
+        };
+        protect(true);
+        let result = DocumentStore::open_file(&file)
+            .and_then(|mut db| db.put_many(DatabaseType::Annotation, &[serde_json::json!({"_id": "a"})]));
+        protect(false);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("readonly"), "{error}");
+        let mut db = DocumentStore::open_file(&file).unwrap();
+        db.put_many(DatabaseType::Annotation, &[serde_json::json!({"_id": "a"})]).unwrap();
+    }
+
     #[test]
     fn lote_invalido_no_guarda_documentos_parciales() {
         let mut db = DocumentStore::open_in_memory().unwrap();

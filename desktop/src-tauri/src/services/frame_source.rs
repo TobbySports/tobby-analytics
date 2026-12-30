@@ -8,7 +8,8 @@
 //!
 //! Protocolo (WebSocket en 127.0.0.1, como `frame_socket`): el primer mensaje es
 //! el token; después, cada mensaje de texto es un segundo del archivo de video y
-//! la respuesta es ese cuadro en RGBA (ancho × alto × 4, sin rotar), o un texto
+//! la respuesta es ese cuadro sin rotar, en RGBA (ancho × alto × 4) o en I420 (1,5 bytes
+//! por píxel, 2,7 veces menos por el canal; la GPU lo pasa a color), o un texto
 //! `error: ...`. Los tiempos deben avanzar de a un cuadro o repetirse (pausas);
 //! un salto hacia atrás o de más de 3 s reinicia FFmpeg en ese punto.
 use super::ffmpeg;
@@ -17,7 +18,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Stdio};
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver};
 use tokio::net::TcpListener;
 use tokio::time::{timeout, Duration};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -34,6 +36,9 @@ pub struct FrameSourceRequest {
     pub max_width: Option<u32>,
     #[serde(default)]
     pub max_height: Option<u32>,
+    /// `yuv420p` pide los cuadros en I420 BT.709 de rango limitado; si no, RGBA.
+    #[serde(default)]
+    pub format: String,
 }
 
 /// Tamaño de entrega: el del video, achicado (nunca agrandado) para caber en la
@@ -63,6 +68,8 @@ pub struct FrameSourceInfo {
     pub token: String,
     pub width: u32,
     pub height: u32,
+    /// Formato en que llegarán los cuadros (`rgba` o `yuv420p`).
+    pub format: &'static str,
 }
 
 fn random_token() -> String {
@@ -89,13 +96,20 @@ fn probe_size(video: &PathBuf) -> Result<(u32, u32), String> {
 /// Cómo abrir el video para que el primer cuadro sea el que se ve en `seconds`: se entra un
 /// poco antes y el filtro `fps` recorta. Con `-ss` justo en `seconds`, FFmpeg descarta el
 /// cuadro que empezó antes (videos a menos cps que la salida, o tiempos redondeados a ms) y
-/// todo quedaba un cuadro adelantado. `setpts` vuelve a contar desde cero: si no, en videos
-/// con audio FFmpeg rellena esa entrada repitiendo el primer cuadro (medio segundo de atraso).
+/// todo quedaba un cuadro adelantado. `setpts` cuenta desde `seconds`: si no, en videos con
+/// audio FFmpeg rellena esa entrada repitiendo el primer cuadro (medio segundo de atraso).
+/// `round=up`: en cada instante se ve el último cuadro que ya empezó, como en el reproductor.
+/// Con el redondeo normal salía el siguiente si faltaba menos de medio cuadro, y los dibujos,
+/// que siguen el instante exacto, quedaban atrás.
 fn exact_start(seconds: f64, fps: f64) -> (String, String) {
     let seconds = seconds.max(0.0);
     let entry = (seconds - 0.5).max(0.0);
-    (format!("{entry:.4}"), format!("fps={fps}:start_time={:.4},setpts=PTS-STARTPTS", seconds - entry))
+    let start = seconds - entry + CLOCK_SLACK;
+    (format!("{entry:.4}"), format!("setpts=PTS-{start:.4}/TB,fps={fps}:start_time=0:round=up"))
 }
+
+/// Algunos archivos guardan la hora de cada cuadro redondeada al milisegundo (s).
+const CLOCK_SLACK: f64 = 0.0008;
 
 /// Pasa `frames` cuadros del video, desde `seconds`, a `write` en I420 BT.709 del tamaño de
 /// salida, sin que lleguen a la interfaz (tramos de un export sin dibujos). `progress` recibe
@@ -156,7 +170,8 @@ impl Drop for KillOnDrop {
 /// FFmpeg leyendo desde `start` a `fps`, cuadro a cuadro.
 struct Decoder {
     child: Child,
-    stdout: ChildStdout,
+    /// Los cuadros que un hilo va leyendo por delante, mientras la interfaz dibuja los anteriores.
+    frames: Receiver<std::io::Result<Vec<u8>>>,
     start: f64,
     /// Índice del próximo cuadro que entregará FFmpeg.
     next: i64,
@@ -169,12 +184,22 @@ impl Drop for Decoder {
     }
 }
 
+/// Cuadros listos por delante para exportación secuencial.
+///
+/// El lector de FFmpeg trabaja en un hilo separado; mantener una cola algo
+/// mayor absorbe las pequeñas pausas del WebView y evita que cada petición
+/// tenga que esperar al decodificador. La entrega sigue siendo acotada para
+/// no convertir la precarga en un consumo descontrolado de memoria.
+const FRAMES_AHEAD: usize = 6;
+
 /// Estado de un pedido a otro: el decodificador en curso y el último cuadro.
 pub struct Source {
     video: PathBuf,
     fps: f64,
     /// Tamaño al que FFmpeg achica cada cuadro (None = el del archivo).
     scaled: Option<(u32, u32)>,
+    /// I420 BT.709 de rango limitado en vez de RGBA.
+    yuv: bool,
     frame_bytes: usize,
     decoder: Option<Decoder>,
     last: Vec<u8>,
@@ -192,7 +217,14 @@ impl Source {
     pub fn with_size(video: PathBuf, fps: f64, width: u32, height: u32, scaled: Option<(u32, u32)>) -> Self {
         let (w, h) = scaled.unwrap_or((width, height));
         let frame_bytes = w as usize * h as usize * 4;
-        Self { video, fps, scaled, frame_bytes, decoder: None, last: vec![0; frame_bytes], last_index: -1, has_last: false }
+        Self { video, fps, scaled, yuv: false, frame_bytes, decoder: None, last: Vec::new(), last_index: -1, has_last: false }
+    }
+
+    /// Entrega los cuadros en I420 (el ancho y el alto deben ser pares).
+    pub fn in_yuv(mut self) -> Self {
+        self.yuv = true;
+        self.frame_bytes = self.frame_bytes * 3 / 8;
+        self
     }
 
     fn spawn(&self, start: f64) -> Result<Decoder, String> {
@@ -200,17 +232,34 @@ impl Source {
         let mut child = ffmpeg::command("ffmpeg")
             .args(["-v", "error", "-nostdin", "-noautorotate", "-ss", &entry, "-i"])
             .arg(&self.video)
-            .args(["-an", "-sn", "-vf", &match self.scaled {
-                Some((w, h)) => format!("{rate},scale={w}:{h}:flags=bilinear"),
-                None => rate,
-            }, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .args(["-an", "-sn", "-vf", &match (self.scaled, self.yuv) {
+                (Some((w, h)), true) => format!("{rate},scale={w}:{h}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format=yuv420p"),
+                (None, true) => format!("{rate},scale=flags=bilinear:out_color_matrix=bt709:out_range=tv,format=yuv420p"),
+                (Some((w, h)), false) => format!("{rate},scale={w}:{h}:flags=bilinear"),
+                (None, false) => rate,
+            }, "-f", "rawvideo", "-pix_fmt", if self.yuv { "yuv420p" } else { "rgba" }, "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("no se pudo abrir FFmpeg: {e}"))?;
-        let stdout = child.stdout.take().ok_or("FFmpeg sin salida")?;
-        Ok(Decoder { child, stdout, start: start.max(0.0), next: 0 })
+        let mut stdout = child.stdout.take().ok_or("FFmpeg sin salida")?;
+        let (sent, frames) = sync_channel(FRAMES_AHEAD);
+        let frame_bytes = self.frame_bytes;
+        // Termina solo: al acabarse el video, o al soltar el decodificador (nadie recibe).
+        std::thread::spawn(move || loop {
+            let mut frame = vec![0u8; frame_bytes];
+            let read = match stdout.read_exact(&mut frame) {
+                Ok(()) => Ok(frame),
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => Err(e),
+            };
+            let failed = read.is_err();
+            if sent.send(read).is_err() || failed {
+                break;
+            }
+        });
+        Ok(Decoder { child, frames, start: start.max(0.0), next: 0 })
     }
 
     /// Cuadro del video en ese segundo (lee hacia adelante; repite el último si no avanzó).
@@ -231,20 +280,11 @@ impl Source {
         let decoder = self.decoder.as_mut().expect("decodificador abierto");
         let k = ((seconds - decoder.start) * self.fps).round().max(0.0) as i64;
         while decoder.next <= k {
-            let mut filled = 0;
-            while filled < self.frame_bytes {
-                let n = decoder.stdout.read(&mut self.last[filled..]).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                filled += n;
-            }
-            if filled < self.frame_bytes {
+            match decoder.frames.recv() {
+                Ok(frame) => self.last = frame.map_err(|e| e.to_string())?,
                 // Fin del archivo: se repite el último cuadro que hubo.
-                if self.has_last {
-                    return Ok(&self.last);
-                }
-                return Err("el video no tiene cuadros en ese momento".into());
+                Err(_) if self.has_last => return Ok(&self.last),
+                Err(_) => return Err("el video no tiene cuadros en ese momento".into()),
             }
             self.last_index = decoder.next;
             self.has_last = true;
@@ -268,6 +308,8 @@ pub async fn export_frames_open(request: FrameSourceRequest) -> Result<FrameSour
     let (file_width, file_height) = tokio::task::spawn_blocking(move || probe_size(&probe_video)).await.map_err(|e| e.to_string())??;
     let (width, height) = delivery_size(file_width, file_height, request.max_width, request.max_height);
     let scaled = ((width, height) != (file_width, file_height)).then_some((width, height));
+    // I420 guarda el color a media resolución: con un lado impar se queda en RGBA.
+    let yuv = request.format == "yuv420p" && width % 2 == 0 && height % 2 == 0;
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("no se pudo abrir el canal de cuadros: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let token = random_token();
@@ -287,7 +329,8 @@ pub async fn export_frames_open(request: FrameSourceRequest) -> Result<FrameSour
             let _ = writer.send(Message::Close(None)).await;
             return;
         }
-        let mut source = Some(Source::with_size(video, fps, file_width, file_height, scaled));
+        let source = Source::with_size(video, fps, file_width, file_height, scaled);
+        let mut source = Some(if yuv { source.in_yuv() } else { source });
         while let Some(Ok(message)) = reader.next().await {
             let seconds = match message {
                 Message::Text(text) => text.trim().parse::<f64>().ok(),
@@ -324,7 +367,7 @@ pub async fn export_frames_open(request: FrameSourceRequest) -> Result<FrameSour
         }
         let _ = writer.close().await;
     });
-    Ok(FrameSourceInfo { port, token, width, height })
+    Ok(FrameSourceInfo { port, token, width, height, format: if yuv { "yuv420p" } else { "rgba" } })
 }
 
 #[cfg(test)]
@@ -401,12 +444,23 @@ mod tests {
         // El cuadro N vale N*10: 0,7 s a 10 cps es el 7.
         near(&copied(0.7, 3, 10.0), &[70, 80, 90]);
         near(&copied(0.2, 2, 10.0), &[20, 30]);
+        // A 25 ms del siguiente todavía se ve el 6, también en los dos cuadros que vienen.
+        near(&copied(0.675, 3, 10.0), &[60, 70, 80]);
+        // A la mitad de cps: 0,65 s, 0,85 s y 1,05 s.
+        near(&copied(0.65, 3, 5.0), &[60, 80, 100]);
+        let mut late = Source::new(video.clone(), 10.0, 16, 8);
+        let first = late.frame_at(0.675).unwrap()[0];
+        assert_eq!(first, Source::new(video.clone(), 10.0, 16, 8).frame_at(0.6).unwrap()[0]);
         // Salida al doble de cps, entrando a mitad de un cuadro: primero el que ya se veía.
         let mut source = Source::new(video.clone(), 20.0, 16, 8);
         let whole = copied(0.0, 20, 20.0);
         near(&copied(0.65, 4, 20.0), &whole[13..17]);
         let shown: Vec<i32> = (0..4).map(|i| source.frame_at(0.65 + i as f64 / 20.0).unwrap()[0] as i32).collect();
         assert!(shown.windows(2).filter(|w| w[0] == w[1]).count() == whole[13..17].windows(2).filter(|w| w[0] == w[1]).count(), "{shown:?} / {whole:?}");
+        // En I420 la fuente da lo mismo que el tramo directo.
+        let mut planar = Source::new(video.clone(), 10.0, 16, 8).in_yuv();
+        let planar: Vec<i32> = (0..3).map(|i| { let f = planar.frame_at(0.7 + i as f64 / 10.0).unwrap(); assert_eq!(f.len(), 16 * 8 * 3 / 2); f[0] as i32 }).collect();
+        assert_eq!(planar, copied(0.7, 3, 10.0));
         // Pasado el final se repite el último cuadro.
         near(&copied(1.8, 4, 10.0), &[180, 190, 190, 190]);
         // Un error al escribir (exportación cancelada) corta la copia.

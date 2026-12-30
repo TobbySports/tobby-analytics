@@ -250,8 +250,8 @@ pub fn audio_producer_args(device: &str) -> Vec<String> {
 }
 
 /// Códecs de video por hardware que se prueban antes del codificador por CPU.
-const H264_HARDWARE_ENCODERS: [&str; 3] = ["h264_nvenc", "h264_qsv", "h264_amf"];
-const H265_HARDWARE_ENCODERS: [&str; 3] = ["hevc_nvenc", "hevc_qsv", "hevc_amf"];
+pub const H264_HARDWARE_ENCODERS: [&str; 3] = ["h264_nvenc", "h264_qsv", "h264_amf"];
+pub const H265_HARDWARE_ENCODERS: [&str; 3] = ["hevc_nvenc", "hevc_qsv", "hevc_amf"];
 
 /// Codificador que responde en este equipo. Se prueba una vez por ejecución de la app:
 /// x264 `veryfast` no alcanza el tiempo real con cuadros de cámara (0.8× aquí), así que se

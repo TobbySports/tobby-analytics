@@ -49,9 +49,26 @@ pub fn read_workspace_file(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
-/// Metrica: `writeWorkspaceFile`.
+/// Metrica: `writeWorkspaceFile`. Se escribe al lado y se cambia de golpe: con el disco lleno o
+/// un corte a mitad de camino queda el archivo anterior entero, y el proyecto se sigue abriendo.
 pub fn write_workspace_file(path: &Path, workspace: &Value) -> Result<(), String> {
-    std::fs::write(path, workspace.to_string()).map_err(|e| e.to_string())
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".nuevo");
+    let temporary = path.with_file_name(name);
+    write_whole(&temporary, workspace.to_string().as_bytes())
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            e.to_string()
+        })
+}
+
+/// Vuelve cuando los bytes ya estan en el disco.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Metrica: `DatabaseService.getId` -- el id del archivo, o `None` si no es un
@@ -96,6 +113,23 @@ mod tests {
             json!({"id": "ws1", "name": "Partido", "version": "1"})
         );
         assert_eq!(workspace_id(&path).as_deref(), Some("ws1"));
+    }
+
+    #[test]
+    fn si_no_se_puede_escribir_queda_el_archivo_anterior() {
+        let dir = temp_dir();
+        let path = dir.join("partido.tobbyworkspace");
+        write_workspace_file(&path, &json!({"id": "ws1", "version": "1"})).unwrap();
+        // No se puede crear el archivo de al lado: una carpeta ocupa su nombre.
+        let temporary = dir.join("partido.tobbyworkspace.nuevo");
+        std::fs::create_dir(&temporary).unwrap();
+        assert!(write_workspace_file(&path, &json!({"id": "ws1", "version": "2"})).is_err());
+        assert_eq!(read_workspace_file(&path).unwrap()["version"], "1");
+        std::fs::remove_dir(&temporary).unwrap();
+        // Al poder escribir, reemplaza el anterior y no deja restos.
+        write_workspace_file(&path, &json!({"id": "ws1", "version": "2"})).unwrap();
+        assert_eq!(read_workspace_file(&path).unwrap()["version"], "2");
+        assert!(!temporary.exists());
     }
 
     #[test]
