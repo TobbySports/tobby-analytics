@@ -4,7 +4,7 @@ import { TrackRoleColors } from '../../../constants/tracking-data.constants';
 import { withTrackRoleColors } from '../../../factories/rendering/field-options.factory';
 import type { AnnotationDocument } from '../../database/annotation-database';
 import { BuiltinDesigns } from '../../visualization-designs';
-import { TobbyYellow, teamColorChanges, teamColorEdits } from './team-color';
+import { TobbyYellow, teamColorChanges, teamColorEdits, withChosenColors } from './team-color';
 
 const [home, away] = Object.values(TrackRoleColors);
 const solid = (color: string) => colorToCss({ color: color.toLowerCase(), opacity: 100 });
@@ -73,4 +73,13 @@ describe('proyectos guardados antes', () => {
     const chosen = colors('#112233', '#445566');
     expect(withTrackRoleColors('field-radar', chosen)).toBe(chosen);
   });
+});
+
+it('un color elegido por el usuario no cambia al elegir jugador, aunque sea uno de los de Tobby', () => {
+  const item = { _id: 'a', options: { color: { color: TobbyYellow }, teamColor: { fields: ['color'] } } } as unknown as AnnotationDocument;
+  const other = Object.values(TrackRoleColors)[0];
+  const [own] = withChosenColors([item], [{ id: 'a', path: 'color', value: { color: other } }]).slice(1);
+  expect(own).toEqual({ id: 'a', path: 'teamColor', value: { fields: [] } });
+  // Cambiar solo la transparencia no es elegir otro color.
+  expect(withChosenColors([item], [{ id: 'a', path: 'color', value: { color: `${TobbyYellow}80` } }])).toHaveLength(1);
 });

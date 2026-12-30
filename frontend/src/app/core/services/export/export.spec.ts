@@ -125,3 +125,25 @@ describe('procesos de FFmpeg', () => {
     expect(invoke).toHaveBeenCalledWith('media_process_cancel', { id: 'p2' });
   });
 });
+
+it('cancelar mientras arranca corta el proceso en cuanto existe', async () => {
+  const { MediaProcessService } = await import('./media-process.service');
+  const service = new MediaProcessService();
+  let alive = false;
+  let ready!: () => void;
+  invoke.mockImplementation(async (command: unknown) => {
+    if (command !== 'media_process_cancel') return undefined;
+    if (alive) queueMicrotask(() => listeners.forEach((l) => l({ payload: { id: 'p3', status: 'canceled', progress: 0, outputPath: '', message: null } })));
+    return alive;
+  });
+  const done = service.run('p3', () => new Promise<void>((resolve) => (ready = () => { alive = true; resolve(); })));
+  await Promise.resolve();
+  expect(await service.cancel('p3')).toBe(false);
+  ready();
+  await expect(done).resolves.toMatchObject({ status: 'canceled' });
+});
+
+it('un video grabado de lado se exporta con la forma en que se ve', () => {
+  const t = timeline('a', {}, { width: 1080, height: 1920, rotation: -90 });
+  expect(outputSize(settings(), [item(t)])).toEqual({ width: 1920, height: 1080 });
+});

@@ -4,7 +4,7 @@ import { DatabaseType } from '../../models/database/database-type.model';
 import { generateObjectId } from '../../utils/object-id.utils';
 import { getAbsolutePath } from '../../utils/workspace.utils';
 import { DatabaseService } from '../database/database-service/database.service';
-import type { WorkspaceTimeline } from '../organizer/organizer-bridges';
+import { ORGANIZER_ANNOTATION_BRIDGE, type WorkspaceTimeline } from '../organizer/organizer-bridges';
 import { MediaProcessService } from './media-process.service';
 import { NotificationType } from '../../components/notifications-center/notification-center.model';
 import { NotificationsCenterService } from '../notifications-center.service';
@@ -16,6 +16,12 @@ import { FileDialogService } from '../file-dialog.service';
 import { OrganizerService } from '../organizer/organizer.service';
 import type { OrganizerElement } from '../../utils/organizer/organizer-item.utils';
 import { trimEndChars } from '../../utils/trim-chars.utils';
+import { joinPath } from '../../libs/path';
+import type { TimelineMedia } from '../../models/database/media.model';
+import { trimAnalysis } from '../../utils/analysis-files';
+import { messageOf } from '../../utils/describe-error';
+import { getUndoRedoId } from '../../utils/undo-redo.utils';
+import { pitchSizeFileName } from '../pitch-size';
 
 /** Una conversión en curso. */
 export interface VideoConversion {
@@ -94,6 +100,7 @@ export class VideoConversionService {
   private readonly _popups = inject(BlockingPopupService);
   private readonly _dialogs = inject(FileDialogService);
   private readonly _organizer = inject(OrganizerService);
+  private readonly _annotations = inject(ORGANIZER_ANNOTATION_BRIDGE, { optional: true });
   private readonly _active = signal<readonly VideoConversion[]>([]);
 
   readonly active = this._active.asReadonly();
@@ -160,7 +167,10 @@ export class VideoConversionService {
       if (result.status === 'canceled') throw new Error('Recorte cancelado');
       if (result.status !== 'finished') throw new Error(result.message ?? 'No se pudo recortar el video');
       const probe = await invoke<MediaProbe>('probe_media', { path: conversion.outputPath });
-      const used = this._useTrimmed(target.workspace, timeline._id, conversion.outputPath, range, probe);
+      // Otro medio: deshacer vuelve al video de antes con su análisis intacto.
+      const mediaId = generateObjectId();
+      if (this._openDatabase(target.workspace)) await this._carryAnalysis(target.workspace.folderPath, media, mediaId, conversion.outputPath, range.fileFrom, probe.durationMs);
+      const used = this._useTrimmed(target.workspace, timeline._id, conversion.outputPath, range, probe, mediaId);
       this._notifyDone('Video recortado', conversion.outputPath, used);
       return conversion.outputPath;
     } catch (error) {
@@ -251,7 +261,8 @@ export class VideoConversionService {
             hasAudio: probe.hasAudio,
             width: probe.width || media.video.width,
             height: probe.height || media.video.height,
-            rotation: 0,
+            // Al copiar sin recodificar, el archivo nuevo conserva el giro.
+            rotation: probe.rotation ?? 0,
             dateUpdate: Date.now(),
           });
         }
@@ -261,8 +272,24 @@ export class VideoConversionService {
     return true;
   }
 
+  /** Cancha y jugadores pasan al video recortado, con sus horas. Si no se puede, el recorte sigue y se avisa. */
+  private async _carryAnalysis(folderPath: string, media: TimelineMedia, mediaId: string, outputPath: string, shiftMs: number, lengthMs: number): Promise<void> {
+    try {
+      await trimAnalysis({ folderPath, mediaId: media.id }, { folderPath, mediaId }, { path: outputPath, shiftMs, lengthMs });
+      const size = (path: string) => joinPath(joinPath(folderPath, 'tracking'), pitchSizeFileName(path));
+      await invoke('copy_file', { from: size(media.video.filePath), to: size(outputPath) });
+    } catch (error) {
+      this._notifications.addNotification({ type: NotificationType.Warning, title: 'El recorte quedó sin análisis', description: [`Vuelve a calibrar la cancha y a detectar los jugadores: ${messageOf(error)}`] });
+    }
+  }
+
+  /** Cancela lo que esté en curso (al cerrar la app). */
+  async cancelAll(): Promise<void> {
+    await Promise.all(this._active().map(({ id }) => this._processes.cancel(id).catch(() => false)));
+  }
+
   /** La secuencia recortada usa el archivo nuevo y su ventana pasa a ser exactamente el tramo. `false`: ya no está abierta. */
-  private _useTrimmed(workspace: WorkspaceTimeline['workspace'], timelineId: string, outputPath: string, range: { from: number; to: number }, probe: MediaProbe): boolean {
+  private _useTrimmed(workspace: WorkspaceTimeline['workspace'], timelineId: string, outputPath: string, range: { from: number; to: number }, probe: MediaProbe, mediaId: string): boolean {
     const db = this._openDatabase(workspace);
     const timeline = db?.getById(DatabaseType.Timeline, timelineId);
     if (!db || !timeline) return false;
@@ -271,18 +298,21 @@ export class VideoConversionService {
     next.end = range.to;
     next.startOffset = 0;
     next.endOffset = 0;
+    next.medias[0].id = mediaId;
     const video = next.medias[0].video;
     const fps = probe.fps || video.fps;
     Object.assign(video, {
       filePath: `${VideosPath}/${outputPath.slice(outputPath.lastIndexOf('/') + 1)}`,
       exists: true, isChecked: true, needsConversion: false, warnConversion: false, isConverted: true,
-      hasVideo: probe.hasVideo, hasAudio: probe.hasAudio, width: probe.width || video.width, height: probe.height || video.height, rotation: 0,
+      hasVideo: probe.hasVideo, hasAudio: probe.hasAudio, width: probe.width || video.width, height: probe.height || video.height, rotation: probe.rotation ?? 0,
       fps, length: probe.durationMs, frames: Math.round((probe.durationMs / 1000) * fps),
       // Tiempo del archivo = tiempo de la secuencia + fromTime: el archivo empieza en el tramo.
       fromTime: -range.from, fromFrame: -Math.round((range.from / 1000) * fps),
       dateUpdate: Date.now(),
     });
-    this._save(workspace.id, [next]);
+    const undoRedoId = getUndoRedoId('trim-video');
+    this._save(workspace.id, [next], undoRedoId);
+    this._annotations?.changeMedia?.(workspace.id, timelineId, mediaId, undoRedoId);
     return true;
   }
 
@@ -291,12 +321,12 @@ export class VideoConversionService {
    * el reproductor y deshacer/rehacer se enteren (un solo paso de deshacer).
    * Si el organizador no tiene cargado el proyecto, se escribe directo.
    */
-  private _save(workspaceId: string, timelines: readonly TimelineDocument[]): void {
+  private _save(workspaceId: string, timelines: readonly TimelineDocument[], undoRedoId = getUndoRedoId('change-video')): void {
     if (!timelines.length) return;
     const inMemory = new Map(this._organizer.getElementsByWorkspaceId(workspaceId).map((e) => [e._id, e]));
     const previous = timelines.map((t) => inMemory.get(t._id));
     if (previous.every((e): e is OrganizerElement => !!e)) {
-      this._organizer.updateElements(previous, timelines.map(({ medias, start, end, startOffset, endOffset }) => ({ medias, start, end, startOffset, endOffset }) as Partial<OrganizerElement>));
+      this._organizer.updateElements(previous, timelines.map(({ medias, start, end, startOffset, endOffset }) => ({ medias, start, end, startOffset, endOffset }) as Partial<OrganizerElement>), true, undoRedoId);
       return;
     }
     this._databases.get(workspaceId)?.applyChanges(timelines.map((t) => ({ dbType: DatabaseType.Timeline, id: t._id, document: t })));

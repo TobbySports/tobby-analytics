@@ -309,7 +309,11 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   }
 
   /** Deshace la última corrección del media. */
-  async undo(target: WorkspaceTimeline): Promise<void> {
+  undo(target: WorkspaceTimeline): Promise<void> {
+    return this._inTurn(target, () => this._undoNow(target));
+  }
+
+  private async _undoNow(target: WorkspaceTimeline): Promise<void> {
     const media = target.timeline.medias[0];
     const stack = media ? this._undo.get(this._key(target, media)) : undefined;
     const previous = stack?.pop();
@@ -319,7 +323,24 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     this._setEdited(this._key(target, media), file);
   }
 
-  private async _edit(target: WorkspaceTimeline, what: string, change: (file: PlayerTrackingFile) => void, create?: { width: number; height: number }): Promise<void> {
+  /** Las correcciones de un video van de a una: cada una parte de lo que dejó la anterior. */
+  private readonly _turns = new Map<string, Promise<unknown>>();
+
+  private _inTurn(target: WorkspaceTimeline, job: () => Promise<void>): Promise<void> {
+    const media = target.timeline.medias[0];
+    if (!media) return job();
+    const key = this._key(target, media);
+    const turn = (this._turns.get(key) ?? Promise.resolve()).then(job);
+    const settled = turn.catch(() => undefined).finally(() => { if (this._turns.get(key) === settled) this._turns.delete(key); });
+    this._turns.set(key, settled);
+    return turn;
+  }
+
+  private _edit(target: WorkspaceTimeline, what: string, change: (file: PlayerTrackingFile) => void, create?: { width: number; height: number }): Promise<void> {
+    return this._inTurn(target, () => this._editNow(target, what, change, create));
+  }
+
+  private async _editNow(target: WorkspaceTimeline, what: string, change: (file: PlayerTrackingFile) => void, create?: { width: number; height: number }): Promise<void> {
     const media = target.timeline.medias[0];
     const loaded = media ? this._results().get(this._key(target, media)) : undefined;
     const range = this.mediaRange(target);
@@ -585,6 +606,7 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
         await this._applyDetected(target, media).catch((error) => this._reportUnsaved(key, 'Se detectaron los jugadores, pero no se pudo guardar el resultado', error));
         await this._mergePendingSegment(target, media).catch((error) => this._reportUnsaved(key, 'Se detectó el tramo, pero no se pudo sumar al resultado', error));
       }
+      if (!this.isFollowing(key)) await this._mergePendingFollow(target, media).catch((error) => this._reportUnsaved(key, 'Se siguió a los jugadores, pero no se pudo sumar al resultado', error));
       const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
       return exists ? (JSON.parse(await invoke<string>('read_text_file', { path })) as PlayerTrackingFile) : null;
     }, (file) => this._setResult(key, file && loadedOf(file)));
@@ -629,7 +651,9 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     await Promise.allSettled([this._applying.get(key), this._merging.get(key)]);
     // Primero lo que quedó sin sumar (si no, los jugadores reaparecerían al abrir) y al final el
     // resultado: si algo falla, los jugadores siguen en pantalla y en el disco.
-    for (const path of [this.segmentPath(target, media), this.detectedPath(target, media), this.trackingPath(target, media)]) {
+    const files = [this.segmentPath(target, media), this.detectedPath(target, media), this.followPath(target, media), this.trackingPath(target, media)];
+    // También los errores guardados: si no, el de antes volvería a salir al abrir.
+    for (const path of [...files.map((file) => `${file}.error.txt`), ...files]) {
       await invoke('remove_path', { path }).catch((error) => { throw new Error(`No se pudieron borrar los jugadores: ${messageOf(error)}`); });
     }
     this._reads.discard(key);
@@ -795,13 +819,41 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     return joinPath(joinPath(target.workspace.folderPath, 'tracking'), `${media.id}.seguir.json`);
   }
 
+  /**
+   * Lo seguido que no llegó a sumarse porque la ventana se recargó. Si Rust sigue en ello, al
+   * terminar avisa y se suma como siempre.
+   */
+  private async _mergePendingFollow(target: WorkspaceTimeline, media: TimelineMedia): Promise<void> {
+    const key = this._key(target, media);
+    if (!this._followPending.has(key)) {
+      this._followPending.set(key, target);
+      await this._listenFollow();
+    }
+    const [path, followPath] = [this.trackingPath(target, media), this.followPath(target, media)];
+    if (!(await invoke<boolean>('path_exists', { path: followPath }).catch(() => false))) return;
+    if (!(await invoke<boolean>('path_exists', { path }).catch(() => false))) return;
+    const before = await invoke<string>('read_text_file', { path });
+    const file = JSON.parse(before) as PlayerTrackingFile;
+    const follow = JSON.parse(await invoke<string>('read_text_file', { path: followPath })) as PlayerFollowFile;
+    applyFollow(file, follow);
+    file.corrections = [...(file.corrections ?? []), { what: `Tracking de jugadores ${follow.players.map((p) => p.id).join(', ')}`, when: new Date().toISOString() }];
+    recomputeStats(file);
+    await writeInOrder('write_text_file', { path, content: JSON.stringify(file) });
+    await invoke('remove_path', { path: followPath }).catch(() => undefined);
+    this._pushUndo(key, before);
+  }
+
   private _listenFollow(): Promise<UnlistenFn> {
     this._followListening ??= listen<FollowEvent>(FollowEventName, ({ payload }) => void this._onFollowEvent(payload));
     return this._followListening;
   }
 
   private async _onFollowEvent(event: FollowEvent): Promise<void> {
-    const job = this._follows().get(event.id);
+    let job = this._follows().get(event.id);
+    // Empezó antes de recargar la ventana: se retoma con lo que avisa Rust.
+    if (!job && this._followPending.has(event.id)) {
+      job = { status: 'running', itemId: null, trackIds: [], startSeconds: event.seconds, endSeconds: event.seconds, seconds: event.seconds, message: event.message };
+    }
     if (!job || job.status !== 'running') return;
     if (event.status === 'running') {
       this._setFollow(event.id, { ...job, seconds: event.seconds, message: event.message });

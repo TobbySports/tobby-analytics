@@ -13,6 +13,7 @@ import { DatabaseConsumerId } from '../../../core/services/database/database-ser
 import { DatabaseService } from '../../../core/services/database/database-service/database.service';
 import { LOCAL_STORAGE_WINDOW_CHANNEL, LocalStorageService } from '../../../core/services/local-storage/local-storage.service';
 import { ExplorerService, ExplorerView } from './explorer.service';
+import { SearchBarTokenKind, tokensToExpression, type SearchBarToken } from './search-bar-tokens';
 
 let fake: FakeTauri;
 
@@ -101,5 +102,33 @@ describe('Nexus Explorer de Tobby (como la referencia)', () => {
     await explorer.open(null);
     await explorer.close();
     expect(storage.sessions.length).toBe(before);
+  });
+
+  it('cerrarlo mientras abre un proyecto no lo deja ocupado', async () => {
+    await project('C:/p/a.tobbyworkspace', 'a');
+    const explorer = TestBed.inject(ExplorerService);
+    await explorer.open(null);
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => (release = resolve));
+    tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'open_workspace_databases') await wait;
+      return fake.invoke(command, args);
+    });
+    const opening = explorer.openWorkspace('C:/p/a.tobbyworkspace');
+    await explorer.close();
+    release();
+    expect(await opening).toBeNull();
+    expect([explorer.loadedWorkspaces().length, fake.openWorkspaces.size]).toEqual([0, 0]);
+  });
+
+  it('un grupo nuevo no repite el nombre de los restaurados', () => {
+    const query = TestBed.inject(ExplorerService).query;
+    const set = (name: string) => ({ kind: SearchBarTokenKind.Set, operator: SetOperator.All, terms: [{ type: SearchTermType.Code, name }] }) as unknown as SearchBarToken;
+    const and = { kind: SearchBarTokenKind.InterOp, operator: InterSetOperator.And } as SearchBarToken;
+    const group = { groupId: 'g0', colorIdx: 0 };
+    query.replaceExpression(tokensToExpression([{ kind: SearchBarTokenKind.GroupStart, ...group }, set('a'), and, set('b'), { kind: SearchBarTokenKind.GroupEnd, ...group }, and, set('c'), and, set('d')]));
+    query.createGroup();
+    const starts = query.tokens().flatMap((token) => (token.kind === SearchBarTokenKind.GroupStart ? [token.groupId] : []));
+    expect(new Set(starts).size).toBe(starts.length);
   });
 });

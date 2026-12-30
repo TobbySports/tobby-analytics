@@ -1,3 +1,4 @@
+import { displaySize } from '../utils/video-rotation';
 import { parsePath } from '../libs/path-parser';
 import { DatabaseType } from '../models/database/database-type.model';
 import { MediaType, TimelineMedia } from '../models/database/media.model';
@@ -38,14 +39,13 @@ export function createTimeline(name: string, type: TimelineType, timelineId: str
     startOffset: 0.0,
     endOffset: 0.0,
     fps: media.video.fps,
-    width: media.video.width,
-    height: media.video.height,
+    ...displaySize(media.video),
     game: null,
     medias: [media],
     backgroundColor: DefaultBackground,
     codingPadBackgroundColor: DefaultBackground,
     codingPadZoom: 1,
-    cameraCenter: { x: (media.video.width / media.video.height) * 0.5, y: 0.5 },
+    cameraCenter: { x: (displaySize(media.video).width / displaySize(media.video).height) * 0.5, y: 0.5 },
     cameraZoom: 1.0,
     cameraLockScale: false,
     mute: false,

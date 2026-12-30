@@ -390,7 +390,7 @@ describe('VideoRenderer', () => {
     expect(video.texture).toBeInstanceOf(THREE.VideoTexture);
   });
 
-  it('entra centrado en el lienzo y respeta la rotacion del archivo', () => {
+  it('entra centrado en el lienzo y con la forma en que se ve, sin girarlo otra vez', () => {
     const { video, engine } = createVideo(media(1440, 1080), null);
     const mesh = video.mesh;
     const root = video.rootGroupObject.position;
@@ -401,10 +401,11 @@ describe('VideoRenderer', () => {
     expect(mesh.position.y + root.y).toBeCloseTo(0.5);
 
     const rotated = createVideo(media(1920, 1080, 90), null).video.mesh;
-    expect(rotated.rotation.z).toBeCloseTo(Math.PI / 2);
-    // Rotado queda vertical (9:16): alto completo.
-    expect(rotated.scale.y).toBeCloseTo(9 / 16);
-    expect(rotated.scale.x).toBeCloseTo(1);
+    // La imagen llega ya derecha: girarla aquí la dejaría de lado.
+    expect(rotated.rotation.z).toBe(0);
+    // Queda vertical (9:16): alto completo.
+    expect(rotated.scale.x).toBeCloseTo(9 / 16);
+    expect(rotated.scale.y).toBeCloseTo(1);
   });
 
   it.each([0, 90, 180, 270])('convierte puntos del lienzo a la imagen con rotacion %s', (rotation) => {
@@ -685,6 +686,27 @@ describe('conexion con el reproductor', () => {
     (controller as any)._dragAnchor = new THREE.Vector3(0.5, 0.5, 0);
     moved = (controller as any)._translateForDrag(tracked, 0.2, 0);
     expect(moved.options.position.x.value).toBeCloseTo(0.11);
+    controller.tearDown();
+  });
+
+  it('un punto y una copia con Alt de un dibujo 3D quedan bajo el ratón, no corridos', () => {
+    const duplicate = vi.fn();
+    const { controller, save, emit } = canvasFor({ duplicateAnnotation: duplicate });
+    (controller as any)._hasActiveFieldCalibration = () => true;
+    // El césped se ve al doble en el lienzo.
+    vi.spyOn(controller.engine, 'canvasPointOfGround').mockImplementation((x, y) => ({ x: x * 2, y: y * 2 }));
+    vi.spyOn(controller.engine, 'groundPointAtCanvas').mockImplementation((x, y) => ({ x: x / 2, y: y / 2 }));
+    const at = (x: number, y: number) => ({ x: { value: x }, y: { value: y } });
+    const line = doc('annotation|puntos', VideoComponentType.Line, createLineOptions({ is3d: { checked: true }, position: { ...at(0.3, 0.2), z: { value: 0 } }, points: [at(-0.1, 0), at(0.1, 0)] } as any, null, null, null, null));
+    controller.setAnnotations([line]);
+    const hit = { rendererId: line._id, object: { userData: { annotationPointIndex: 1 } } };
+    emit('dragstart', { x: 0.8, y: 0.4 }, hit);
+    emit('dragend', { x: 1, y: 0.4 }, hit, { x: 0.2, y: 0 });
+    expect(save.mock.calls[0][0].options.points[1].x.value).toBeCloseTo(0.2);
+    const alt = (kind: string, delta: { x: number; y: number }) => (controller.input as any).events.next({ kind, hit: { rendererId: line._id }, delta, world: delta, additive: false, originalEvent: new MouseEvent('pointermove', { altKey: true }) });
+    alt('dragstart', { x: 0, y: 0 });
+    alt('dragend', { x: 0.2, y: 0 });
+    expect(duplicate.mock.calls[0][1]).toBeCloseTo(0.1);
     controller.tearDown();
   });
 

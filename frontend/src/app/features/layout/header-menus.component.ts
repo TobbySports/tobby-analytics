@@ -113,7 +113,7 @@ export class HeaderMenusComponent {
       item('Restaurar preferencias…', () => a.restorePreferences()),
       line,
       item('Cerrar proyecto', () => a.closeWorkspace()),
-      item('Cerrar pestaña', () => a.closeTab(), { shortcutLabel: 'Ctrl+W', disabled: this.tabs() < 2 }),
+      item('Cerrar pestaña', () => a.closeTab(), { disabled: this.tabs() < 2 }),
     ];
   }
 

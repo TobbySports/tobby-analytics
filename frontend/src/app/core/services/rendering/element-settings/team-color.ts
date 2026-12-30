@@ -1,6 +1,6 @@
 import { colorToCss } from '../../../components/controls/edit-event';
 import { TrackRoleColors } from '../../../constants/tracking-data.constants';
-import { parseCssColor } from '../../../utils/color.utils';
+import { parseCssColor } from '../../../utils/css-color';
 import type { AnnotationDocument } from '../../database/annotation-database';
 
 /** Color de Tobby: el de las marcas que no siguen a nadie, o a jugadores de equipos distintos. */
@@ -20,6 +20,25 @@ export function teamColorChanges(options: Record<string, any> | null | undefined
     if (!now?.a || !color || !Automatic.has(color) || color === next) return [];
     return [{ path, value: { ...options![path], color: colorToCss({ color: next, opacity: Math.round(now.a * 100) }) } }];
   });
+}
+
+const sameColor = (a: string, b: string): boolean => {
+  const [x, y] = [parseCssColor(a), parseCssColor(b)];
+  return !!x && !!y && x.r === y.r && x.g === y.g && x.b === y.b;
+};
+
+/**
+ * Añade a esos cambios hechos por el usuario que los colores elegidos dejan de ser del equipo:
+ * aunque elija uno de los que pone Tobby, no cambian al elegir jugador. La transparencia no cuenta.
+ */
+export function withChosenColors<T extends { id: string; path: string; value: unknown }>(items: readonly AnnotationDocument[], changes: readonly T[]): (T | { id: string; path: string; value: unknown })[] {
+  const kept = [...new Set(changes.map(({ id }) => id))].flatMap((id) => {
+    const options = items.find((item) => item._id === id)?.options;
+    const fields: string[] = options?.['teamColor']?.fields ?? [];
+    const chosen = changes.filter((change) => change.id === id && fields.includes(change.path) && !sameColor(options![change.path]?.color ?? '', (change.value as { color?: string } | null)?.color ?? '')).map(({ path }) => path);
+    return chosen.length ? [{ id, path: 'teamColor', value: { ...options!['teamColor'], fields: fields.filter((path) => !chosen.includes(path)) } }] : [];
+  });
+  return [...changes, ...kept];
 }
 
 /** Los mismos cambios para el dibujo y todas las piezas que lleva dentro. */

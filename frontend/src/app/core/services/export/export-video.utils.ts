@@ -1,3 +1,4 @@
+import { displaySize } from '../../utils/video-rotation';
 import { ExportFileNamePartType, ExportFileNameSeparatorType } from '../../models/export/export-file-name.model';
 import { MediaType } from '../../models/database/media.model';
 import { getAbsolutePath, type WorkspaceInfo } from '../../utils/workspace.utils';
@@ -98,7 +99,7 @@ export function outputSize(settings: Pick<ExportVideoSettings, 'videoSizeType' |
   if (settings.videoSizeType.selected !== 'most-repeated') {
     return { width: even(settings.videoResolution.x.value, 7680), height: even(settings.videoResolution.y.value, 4320) };
   }
-  const sizes = items.map((item) => item.timeline.medias[0]?.video).filter((v) => v && v.width > 0 && v.height > 0).map((v) => ({ width: v!.width, height: v!.height }));
+  const sizes = items.map((item) => item.timeline.medias[0]?.video).filter((v) => v && v.width > 0 && v.height > 0).map((v) => displaySize(v!));
   const size = mostRepeated(sizes, (s) => `${s.width}x${s.height}`) ?? { width: 1920, height: 1080 };
   return { width: even(size.width, 7680), height: even(size.height, 4320) };
 }

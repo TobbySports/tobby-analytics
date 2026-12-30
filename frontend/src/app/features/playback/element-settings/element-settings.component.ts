@@ -14,6 +14,8 @@ import { FlexibleLayoutService } from '../../../core/services/flexible-layout.se
 import type { RendererAnimation } from '../../../core/services/rendering/animations/renderer-animation-engine';
 import { AnnotationEditorService } from '../../../core/services/rendering/annotation-editor.service';
 import { DrawingSessionService } from '../../../core/services/rendering/drawing-session.service';
+import { FieldTrackingService } from '../../../core/services/field-tracking.service';
+import { withChosenColors } from '../../../core/services/rendering/element-settings/team-color';
 import { AutomatedTrackingDataService } from '../../../core/services/automated-tracking-data.service';
 import { buildSettingsTabs, readControl, settingsHierarchy, writeControl, type BuiltControl, type BuiltGroup, type BuiltTab } from '../../../core/services/rendering/element-settings/element-settings';
 import { getAt, type SettingsControl, type SettingsMenuItem, type SettingsTabType } from '../../../core/services/rendering/element-settings/element-settings.model';
@@ -54,6 +56,7 @@ import { BlockingPopupService } from '../../../core/services/blocking-popup.serv
 })
 export class ElementSettingsComponent implements OnDestroy {
   protected readonly session = inject(DrawingSessionService);
+  private readonly _fieldTracking = inject(FieldTrackingService);
   private readonly _playerTracking = inject(AutomatedTrackingDataService);
   private readonly _mediaId = computed(() => this.session.target()?.timeline.medias[0]?.id ?? null);
   private readonly _coding = inject(CodingService);
@@ -111,12 +114,18 @@ export class ElementSettingsComponent implements OnDestroy {
   });
 
   private readonly _scene = this._visualizations.observeScene(this.session);
+  private readonly _fieldRatio = computed(() => {
+    const file = this._fieldTracking.result(this._mediaId());
+    return file ? file.fieldWidthM / file.fieldLengthM : undefined;
+  });
   private readonly _env = computed(() => ({
     ...this._scene(),
     // Con tracking de jugadores del video, los dibujos se pueden anclar a ellos.
     hasTracking: !!this._playerTracking.result(this._mediaId()),
     hasBall: false,
     aspect: this.session.aspect(),
+    tracks: this._playerTracking.players(this._mediaId()).map(({ id, label }) => ({ id: `track-${id}`, label })),
+    fieldRatio: this._fieldRatio(),
     surfaces: this.session.target()?.timeline.medias[0]?.surfaces ?? [],
     favorites: (item: AnnotationDocument) => this._visualizations.favoritesOf(this.session.items(), item),
   }));
@@ -430,7 +439,9 @@ export class ElementSettingsComponent implements OnDestroy {
   }
 
   protected onEdit(control: BuiltControl, event: EditEvent<unknown>): void {
-    this._apply(control.dataId, control.key, event.phase, () => [{ path: control.path, value: writeControl(control.def, getAt(this._saved(control.dataId)?.options, control.path), event.value) }]);
+    this._apply(control.dataId, control.key, event.phase, () => withChosenColors(this.session.items(), [
+      { id: control.dataId, path: control.path, value: writeControl(control.def, getAt(this._saved(control.dataId)?.options, control.path), event.value) },
+    ]));
   }
 
   protected toggleGroup(group: BuiltGroup, checked: boolean): void {
@@ -673,6 +684,8 @@ export class ElementSettingsComponent implements OnDestroy {
       const value = getAt(original, path);
       return value === undefined ? [] : [{ path, value: structuredClone(value) }];
     });
+    // El color que se reinicia vuelve a ser el del equipo.
+    if (original['teamColor']?.fields?.some((path: string) => paths.includes(path))) changes.push({ path: 'teamColor', value: structuredClone(original['teamColor']) });
     if (changes.length) this._apply(dataId, `${dataId}|reset`, 'end', () => changes);
   }
 

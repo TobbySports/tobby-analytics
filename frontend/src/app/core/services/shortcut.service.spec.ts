@@ -167,3 +167,21 @@ describe('ShortcutService', () => {
     expect(service.isActive).toBe(true);
   });
 });
+
+it('un atajo global quitado mientras otro lo tapaba no vuelve a responder', async () => {
+  tauri.invoke.mockImplementation(createFakeTauri().invoke);
+  TestBed.resetTestingModule();
+  TestBed.configureTestingModule({ providers: [{ provide: LOCAL_STORAGE_WINDOW_CHANNEL, useValue: null }] });
+  await TestBed.inject(LocalStorageService).setup(true);
+  const service = TestBed.inject(ShortcutService);
+  service.setup();
+  const handler = vi.fn();
+  const added = service.addByScopes([Scope.Global], [{ shortcut: GeneralShortcutAction.CloseSelectedModule, handler }]);
+  service.addByComponentId('panel', [{ shortcut: GeneralShortcutAction.CloseSelectedModule, handler: vi.fn() }]);
+  service.enableComponentId('panel', false);
+  service.removeByScopes(added);
+  service.disableComponentId('panel');
+  service.handleKeydown(key('w', { ctrlKey: true }));
+  expect(handler).not.toHaveBeenCalled();
+  service.tearDown();
+});

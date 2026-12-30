@@ -23,6 +23,10 @@ export interface SettingsContext {
   aspect: number;
   /** Superficies del video (para elegir cuál dibuja una «Superficie»). */
   surfaces?: readonly { id: string; name: string }[];
+  /** Jugadores del video, para poner sus datos en un texto. */
+  tracks?: readonly { id: string; label: string }[];
+  /** Ancho / largo de la cancha calibrada. */
+  fieldRatio?: number;
   /** Ajustes ★ de un dibujo (los de su visualización si los comparte, como la referencia). */
   favorites?: (item: AnnotationDocument) => readonly string[];
 }
@@ -199,7 +203,7 @@ const MenuFillers: Readonly<Record<string, MenuFiller>> = {
   },
   // Sin datos de seguimiento no hay jugadores para elegir ni medidas de equipo.
   fillMenuText: (menu, ctx) => {
-    const tracks: { id: string; label: string }[] = [];
+    const tracks = ctx.tracks ?? [];
     const teamDimensions = ['home-length', 'home-width', 'away-length', 'away-width'];
     return menu.map((v) => {
       if (v.id && teamDimensions.includes(v.id)) return { ...v, hide: !(ctx.hasTracking && ctx.hasCalibration) };
@@ -239,7 +243,7 @@ export const TextVariableInserts: Readonly<Record<string, string>> = {
 };
 
 function trackVariable(id: string): string | null {
-  const tracks = [...id.matchAll(/track-([0-9]+)/g)].map((m) => m[1]).slice(1);
+  const tracks = [...id.matchAll(/track-([0-9]+)/g)].map((m) => m[1]);
   if (id.startsWith('track-name.')) return `%name.track-${tracks[0]}%`;
   if (id.startsWith('track-speed.')) return `%speed.default-kmh.track-${tracks[0]}.1%`;
   if (id.startsWith('track-distance-covered.')) return `%distance-covered.default-m.track-${tracks[0]}.0%`;
@@ -272,9 +276,10 @@ const MenuClicks: Readonly<Record<string, MenuClick>> = {
   onClickMenuSize: (id, ctx, current) => {
     const o = options(ctx);
     const imageAspect = (o['imageSize']?.x?.value ?? 1) / (o['imageSize']?.y?.value || 1);
-    // En 2D el video mide «aspecto × 1»; en 3D la cancha (Tobby todavía no la calibra).
-    const fullWidth = ctx.aspect;
-    const fullHeight = 1;
+    // En 2D el video mide «aspecto × 1»; en 3D, la cancha: su largo es 1.
+    const onField = ctx.hasCalibration && checked(o['is3d']);
+    const fullWidth = onField ? 1 : ctx.aspect;
+    const fullHeight = onField ? (ctx.fieldRatio ?? 68 / 105) : 1;
     let width = current?.x?.value ?? 0.1;
     let height = current?.y?.value ?? 0.1;
     switch (id) {

@@ -28,6 +28,8 @@ export interface OrganizerAnnotationBridge {
   removeGroupKeysData(workspaceId: string, timelineIds: string[], undoRedoId: string | null): unknown[];
   copyGroupKeysData(fromWorkspaceId: string, fromTimelineIds: string[], toWorkspaceId: string, toTimelineIds: string[], undoRedoId: string | null): Promise<unknown>;
   getItemsByTimelineId(timelineId: string): readonly any[];
+  /** Los dibujos de esa secuencia pasan a otro medio (su video cambió). */
+  changeMedia?(workspaceId: string, timelineId: string, mediaId: string, undoRedoId: string | null): void;
   /** Ajusta el fin de las anotaciones de video de un media cuya duracion cambio. */
   updateVideoAnnotationsLength(workspaceId: string, mediaId: string, length: number, saveInDatabase: boolean, undoRedoId: string | null): void;
 }

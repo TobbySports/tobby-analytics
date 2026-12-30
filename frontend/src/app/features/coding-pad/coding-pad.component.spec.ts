@@ -611,3 +611,21 @@ it('descartar un intervalo abierto no deja ningún evento', () => {
   expect(coding.recordingEvent()).toBeNull();
   expect(coding.events()).toHaveLength(before);
 });
+
+it('con «Solo las etiquetas», la tecla de un código tampoco lo registra', () => {
+  const code = coding.codes()[0];
+  const { component } = mount();
+  const activate = vi.spyOn(pad, 'activate').mockImplementation((() => undefined) as never);
+  vi.spyOn(component, 'shortcutView').mockReturnValue({ item: code });
+  const press = () => {
+    const event = new KeyboardEvent('keydown', { key: 'p' });
+    Object.defineProperty(event, 'target', { value: document.createElement('div') });
+    component.key(event);
+  };
+  component.padMode.set('tags');
+  press();
+  expect(activate).not.toHaveBeenCalled();
+  component.padMode.set('all');
+  press();
+  expect(activate).toHaveBeenCalledTimes(1);
+});

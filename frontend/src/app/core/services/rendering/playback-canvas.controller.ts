@@ -537,21 +537,33 @@ export class PlaybackCanvasController {
    * de otro dibujo (el texto de un rótulo), en el espacio de ese dibujo.
    */
   private _translateForDrag(original: AnnotationDocument, dx: number, dy: number): AnnotationDocument {
-    const options = original.options;
-    if (!this._onlyInGroups(original) || original.innerType === VideoComponentType.Shape3d || !options?.['is3d']?.checked || !this._hasActiveFieldCalibration()) {
-      const local = this._parentDelta(original, dx, dy);
-      return translateAnnotation(original, local.x, local.y);
-    }
-    const position = options['position'] as { x: { value: number }; y: { value: number }; z?: { value: number } } | undefined;
+    const delta = this._dragDelta(original, dx, dy);
+    if (!this._dragsOnGround(original)) return translateAnnotation(original, delta.x, delta.y);
+    const position = original.options!['position'] as { x: { value: number }; y: { value: number }; z?: { value: number } } | undefined;
     if (!position) return original;
-    const anchor = this._dragAnchor ?? new THREE.Vector3(position.x.value, position.y.value, 0);
-    const onScreen = this.engine.canvasPointOfGround(anchor.x, anchor.y);
-    const moved = onScreen ? this.engine.groundPointAtCanvas(onScreen.x + dx, onScreen.y + dy) : null;
-    if (!moved) return original;
-    const local = this._parentDelta(original, moved.x - anchor.x, moved.y - anchor.y);
     const next = structuredClone(original);
-    next.options!['position'] = { ...position, x: { value: position.x.value + local.x }, y: { value: position.y.value + local.y } };
+    next.options!['position'] = { ...position, x: { value: position.x.value + delta.x }, y: { value: position.y.value + delta.y } };
     return next;
+  }
+
+  /** Se arrastra sobre el césped: es de cancha, no cuelga de otro dibujo y hay cancha calibrada. */
+  private _dragsOnGround(item: AnnotationDocument): boolean {
+    return this._onlyInGroups(item) && item.innerType !== VideoComponentType.Shape3d && !!item.options?.['is3d']?.checked && this._hasActiveFieldCalibration();
+  }
+
+  /** Lo que se mueve un dibujo, en el espacio donde está guardada su posición, al correr el ratón `dx`, `dy` del lienzo. */
+  private _dragDelta(original: AnnotationDocument, dx: number, dy: number): { x: number; y: number } {
+    if (!this._dragsOnGround(original)) return this._parentDelta(original, dx, dy);
+    const position = original.options!['position'] as { x: { value: number }; y: { value: number } } | undefined;
+    const anchor = this._dragAnchor ?? new THREE.Vector3(position?.x.value ?? 0, position?.y.value ?? 0, 0);
+    const moved = this._movedOnGround(anchor, dx, dy);
+    return moved ? this._parentDelta(original, moved.x - anchor.x, moved.y - anchor.y) : { x: 0, y: 0 };
+  }
+
+  /** Punto del césped que queda bajo el ratón al correr `from` esa distancia en el lienzo. */
+  private _movedOnGround(from: { x: number; y: number }, dx: number, dy: number): { x: number; y: number } | null {
+    const onScreen = this.engine.canvasPointOfGround(from.x, from.y);
+    return onScreen ? this.engine.groundPointAtCanvas(onScreen.x + dx, onScreen.y + dy) : null;
   }
 
   /** No cuelga de otro dibujo: está suelto o sólo dentro de grupos (con `standard`, de los que no mueven a sus piezas). */
@@ -759,13 +771,17 @@ export class PlaybackCanvasController {
       next = structuredClone(original);
       const renderer = this._drawing.getRenderer(next._id, next.innerType)!;
       renderer.rootGroupObject.updateWorldMatrix(true, false);
-      const worldDelta = new THREE.Vector3(event.delta.x, event.delta.y, 0);
-      const localDelta = renderer.rootGroupObject.worldToLocal(worldDelta.clone()).sub(renderer.rootGroupObject.worldToLocal(new THREE.Vector3()));
       const point = next.options!['points'][this._pointIndex];
-      point.x.value += localDelta.x;
-      point.y.value += localDelta.y;
+      const from = renderer.rootGroupObject.localToWorld(new THREE.Vector3(point.x.value, point.y.value, point.z?.value ?? 0));
+      const onField = !!next.options!['is3d']?.checked && this._hasActiveFieldCalibration();
+      const moved = onField ? this._movedOnGround(from, event.delta.x, event.delta.y) : { x: from.x + event.delta.x, y: from.y + event.delta.y };
+      if (moved) {
+        const local = renderer.rootGroupObject.worldToLocal(new THREE.Vector3(moved.x, moved.y, from.z));
+        point.x.value = local.x;
+        point.y.value = local.y;
+      }
     } else {
-      const delta = this._parentDelta(original, event.delta.x, event.delta.y);
+      const delta = this._dragDelta(original, event.delta.x, event.delta.y);
       // Alt (como la referencia): el original no se mueve; al soltar aparece una copia corrida.
       if ((event.originalEvent as MouseEvent | undefined)?.altKey) {
         this.input.setGestureCursor('copy');

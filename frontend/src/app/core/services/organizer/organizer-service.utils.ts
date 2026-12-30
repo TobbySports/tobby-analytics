@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { createMediaFromMetadata } from '../../factories/media.factory';
-import { joinPath } from '../../libs/path';
+import { isAbsolutePath, joinPath } from '../../libs/path';
 import type { MediaDataFile, TimelineMedia } from '../../models/database/media.model';
+import { copyAnalysis } from '../../utils/analysis-files';
 import { getByPath, isEqual, mergeButArrays, setByPath } from '../../utils/object.utils';
 import { isContainerElement, isTimelineElement, OrganizerElement } from '../../utils/organizer/organizer-item.utils';
+import { pitchSizeFileName } from '../pitch-size';
 import type { ContainerDocument } from '../database/container-database';
 import type { TimelineDocument } from '../database/timeline-database';
 
@@ -93,8 +95,23 @@ async function planDataFile(file: MediaDataFile, fromFolder: string, isDifferent
   };
 }
 
-/** Copia los medias de un timeline a otro workspace (o al mismo), con sus archivos de datos. */
-export async function copyMedias(timeline: TimelineDocument, from: WorkspaceLocation, to: WorkspaceLocation, copyFiles = true): Promise<TimelineMedia[]> {
+/**
+ * Copia un video (o una imagen) guardado dentro de un proyecto a otro. `copied` recuerda los ya
+ * llevados: varias secuencias del mismo video lo comparten. Devuelve la ruta en el destino.
+ */
+async function copyOwnVideo(filePath: string, from: WorkspaceLocation, to: WorkspaceLocation, copied: Map<string, string>): Promise<string> {
+  const known = copied.get(filePath);
+  if (known) return known;
+  let next = filePath;
+  for (let n = 2; await pathExists(joinPath(to.folderPath, next)); n++) next = filePath.replace(/(\.[^./\\]+)?$/, `-${n}$1`);
+  // Si el original no está (disco sin conectar), la secuencia queda para volver a enlazarla.
+  if (!(await copyFile(joinPath(from.folderPath, filePath), joinPath(to.folderPath, next)))) return filePath;
+  copied.set(filePath, next);
+  return next;
+}
+
+/** Copia los medias de un timeline a otro workspace (o al mismo), con sus archivos de datos y su análisis. */
+export async function copyMedias(timeline: TimelineDocument, from: WorkspaceLocation, to: WorkspaceLocation, copyFiles = true, copiedVideos = new Map<string, string>()): Promise<TimelineMedia[]> {
   const isDifferentWorkspace = from.folderPath !== to.folderPath;
   const toMedias: TimelineMedia[] = [];
   for (const fromMedia of timeline.medias) {
@@ -126,25 +143,16 @@ export async function copyMedias(timeline: TimelineDocument, from: WorkspaceLoca
         await copyFile(joinPath(from.folderPath, surface.filePath), joinPath(to.folderPath, surface.filePath));
       }
     }
+    const video = fromMedia.video.filePath;
+    if (isDifferentWorkspace && video && !isAbsolutePath(video)) toMedia.video.filePath = await copyOwnVideo(video, from, to, copiedVideos);
+    await copyAnalysis({ folderPath: from.folderPath, mediaId: fromMedia.id }, { folderPath: to.folderPath, mediaId: toMedia.id });
+    if (isDifferentWorkspace && video) {
+      const size = (folder: string, path: string) => joinPath(joinPath(folder, 'tracking'), pitchSizeFileName(path));
+      await copyFile(size(from.folderPath, video), size(to.folderPath, toMedia.video.filePath));
+    }
     toMedias.push(toMedia);
   }
   return toMedias;
-}
-
-/** Mueve los archivos de datos de los medias a la carpeta de otro workspace. */
-export async function moveMedias(timeline: TimelineDocument, from: WorkspaceLocation, to: WorkspaceLocation): Promise<void> {
-  for (const media of timeline.medias) {
-    for (const key of DataFileKeys) {
-      const filePath = media[key].filePath;
-      if (!filePath) {
-        continue;
-      }
-      const fromPath = joinPath(from.folderPath, filePath);
-      if (await pathExists(fromPath)) {
-        await invoke('move_path', { from: fromPath, to: joinPath(to.folderPath, filePath) });
-      }
-    }
-  }
 }
 
 /**

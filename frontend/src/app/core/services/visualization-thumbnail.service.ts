@@ -1,4 +1,6 @@
 import { Injectable, signal } from '@angular/core';
+import type { TimelineMedia } from '../models/database/media.model';
+import type { SurfaceFrames } from './rendering/effects/surface.renderer';
 import * as THREE from 'three';
 import { TimeCode } from '../classes/time-code.class';
 import type { BaseRendererOptions } from '../factories/rendering/base-renderer-options.factory';
@@ -155,7 +157,9 @@ export class VisualizationThumbnailService {
       canvasType: RenderingCanvasType.Annotation,
       allowEdition: false,
       timeCode,
-      getMedia: () => null,
+      // Una «Superficie» sale de los datos del usuario: se muestra con unos de ejemplo.
+      getMedia: (id) => (id === SampleSurfaceMedia.id ? SampleSurfaceMedia : null),
+      surfaceSource: { getSurface: () => SampleSurface },
       createTextMesh: createTroikaText,
       loadImageTexture: async (path) => (path.startsWith(AppAssetPrefix) ? loadStaticTexture(path.slice(AppAssetPrefix.length)) : null),
       loadImageFrames: async (path) => (path.startsWith(AppAssetPrefix) ? loadAnimatedFrames(path.slice(AppAssetPrefix.length), path) : null),
@@ -183,6 +187,7 @@ export class VisualizationThumbnailService {
           ? builtinItemOptions(item as BuiltinPresetItem, parent, false, { x: Aspect / 2, y: 0.5 }, true)!
           : structuredClone(item.options)) as BaseRendererOptions & Record<string, any>;
         if (builtin) withSampleShape(item.innerType, options);
+        if (item.innerType === 'surface') options['mediaId'] = SampleSurfaceMedia.id;
         const isSpotlight = (preset as { categories?: readonly string[] }).categories?.includes('spotlight-vizs');
         if (builtin && item.options['is3d']?.checked && item.options['is3dLocked']?.checked && options['rotation3d']) {
           // Lo que va fijo en la cancha (tamaño de equipo, fuera de juego, rastro) se gira como en 3D
@@ -277,6 +282,18 @@ function withSampleShape(type: string, options: Record<string, any>): void {
 
 /** Largo de las líneas de muestra (la punta de flecha y los guiones miden lo mismo que en la referencia). */
 const SampleLineLength = 0.16;
+
+/** Zonas de dos equipos, como un control del campo. */
+const SampleSurface: SurfaceFrames = (() => {
+  const [width, height] = [42, 27];
+  const bump = (x: number, y: number, cx: number, cy: number, size: number) => Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / size);
+  const data = Float32Array.from({ length: width * height }, (_, i) => {
+    const [x, y] = [(i % width) / (width - 1), Math.floor(i / width) / (height - 1)];
+    return Math.min(1, Math.max(0, 0.5 + 0.5 * (bump(x, y, 0.72, 0.35, 0.05) + bump(x, y, 0.55, 0.8, 0.02) - bump(x, y, 0.28, 0.55, 0.06) - bump(x, y, 0.45, 0.15, 0.02))));
+  });
+  return { header: { width, height }, isValid: () => true, getFrameData: () => data };
+})();
+const SampleSurfaceMedia = { id: 'surface-sample', video: { fps: 25, fromTime: 0 } } as TimelineMedia;
 
 /**
  * Datos de seguimiento de muestra para las miniaturas (las de la referencia son

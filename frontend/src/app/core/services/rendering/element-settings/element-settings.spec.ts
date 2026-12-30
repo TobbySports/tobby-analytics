@@ -22,7 +22,7 @@ import { DrawingSessionService } from '../drawing-session.service';
 import { buildSettingsTabs, readControl, writeControl, type BuiltGroup, type BuiltTab } from './element-settings';
 import { SettingsPanels } from './settings-panel';
 import { fromDisplay, getAt, setAt, toDisplay, unitFactor } from './element-settings.model';
-import { fillMenu, hasRule } from './element-settings.rules';
+import { fillMenu, hasRule, menuClick, type SettingsContext } from './element-settings.rules';
 import { EntranceControls, RepeatControls, TransitionControls, Transitions } from './transition-catalog';
 import { textVariableGroups, updateTextVariable } from './text-variable-settings';
 import { newTransition, readTransitionRaw, transitionChoices, transitionControls, writeTransitionRaw } from './transition-settings';
@@ -510,4 +510,14 @@ describe('componente del panel', () => {
     expect(editor.items(target)[0].options!['transitionsIn'].values.find((v: { id: string }) => v.id === 'fade').duration).toBe(1200);
     fixture.destroy();
   });
+});
+
+it('el menú del texto ofrece los jugadores, y «Ajustar» en 3D usa la medida de la cancha', () => {
+  const item = { options: { is3d: { checked: true } } };
+  const ctx = { item, items: [], hasCalibration: true, hasTracking: true, hasBall: false, aspect: 16 / 9, fieldRatio: 0.65, tracks: [{ id: 'track-7', label: 'Siete' }, { id: 'track-9', label: 'Nueve' }] } as unknown as SettingsContext;
+  const [name, distance] = fillMenu('fillMenuText', [{ id: 'track-name', label: 'Nombre' }, { id: 'track-distance', label: 'Distancia' }], ctx, {} as never);
+  expect([name.hide, name.children?.map((v) => v.id)]).toEqual([false, ['track-name.track-7', 'track-name.track-9']]);
+  expect(menuClick('onClickMenuText', 'track-name.track-7', ctx, { text: '' })).toMatchObject({ value: { text: '%name.track-7%' } });
+  expect(menuClick('onClickMenuText', distance.children![0].children![0].id!, ctx, { text: '' })).toMatchObject({ value: { text: '%distance.default-m.track-7.track-9.0%' } });
+  expect(menuClick('onClickMenuSize', 'fit-to-full', ctx, {})).toMatchObject({ value: { x: { value: 1 }, y: { value: 0.65 } } });
 });

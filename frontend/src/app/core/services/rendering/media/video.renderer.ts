@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { displaySize, isTurned } from '../../../utils/video-rotation';
 import type { AnnotationBaseRendererOptions } from '../../../factories/rendering/annotation-base-options.factory';
 import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import { BaseObjectRenderer, RenderingContext, type VideoFrameSourceLike } from '../base-object.renderer';
@@ -326,6 +327,8 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
     const element = this._element;
     const url = element?.currentSrc || null;
     if (!element || !url || !this._directGpu || this._external || !this.context.openVideoFrameSource) return;
+    // WebCodecs entrega los cuadros sin girar.
+    if (isTurned(this.media?.video)) return;
     if (url === this._frameSourceUrl || this._frameSourceOpening) return;
     this._dropFrameSource();
     this._frameSourceUrl = url;
@@ -475,17 +478,15 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
       this.markRenderAsDirty();
       return;
     }
-    const rotation = video.rotation ?? 0;
-    const isRotated = Math.abs(rotation) % 180 === 90;
-    const mediaAspectRatio = isRotated ? video.height / video.width : video.width / video.height;
+    // Los cuadros llegan ya derechos (el navegador y FFmpeg aplican el giro del archivo): solo cambia la forma.
+    const { width, height } = displaySize(video);
+    const mediaAspectRatio = width / height;
     const fit = fitMediaInCanvas(this.renderEngine.getAspectRatio(), mediaAspectRatio);
     const root = this.rootGroupObject.position;
     const anchor = this.groupObject.position;
     this._mesh.position.x = fit.x - root.x - anchor.x;
     this._mesh.position.y = fit.y - root.y - anchor.y;
-    // Rotado 90/270 el plano se dibuja con los lados del archivo y se gira.
-    this._mesh.scale.set(isRotated ? fit.scaleY : fit.scaleX, isRotated ? fit.scaleX : fit.scaleY, 1);
-    this._mesh.rotation.z = degreesToRadians(rotation);
+    this._mesh.scale.set(fit.scaleX, fit.scaleY, 1);
     this._mesh.visible = true;
     this.markRenderAsDirty();
   }

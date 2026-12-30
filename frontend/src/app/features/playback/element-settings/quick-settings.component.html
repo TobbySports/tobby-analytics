@@ -24,7 +24,7 @@
             <div class="row">
               <span class="label"><tb-icon name="drop"/>{{ color.label }}</span>
               <span class="value">
-                <app-color-field [ariaLabel]="color.label" [value]="color" [showHex]="true" [showOpacity]="false" [caret]="true" (edit)="onColor($index, $event)"/>
+                <app-color-field [ariaLabel]="color.label" [value]="color" [showHex]="true" [showOpacity]="false" [caret]="!(view.single && view.colors.length > 1)" (edit)="onColor($index, $event)"/>
                 @if (view.single && view.colors.length > 1) {
                   <app-number-field class="tiny" [ariaLabel]="'Opacidad de ' + color.label" [value]="color.opacity" [min]="0" [max]="100" unit="%" (edit)="onColorOpacity($index, $event)"/>
                 }

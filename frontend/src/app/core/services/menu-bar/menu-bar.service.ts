@@ -121,7 +121,7 @@ export class MenuBarService {
             { id: 'tobby-restore-preferences', text: 'Importar preferencias…', action: actions.restorePreferences },
             { item: 'Separator' },
             { id: 'tobby-close-workspace', text: 'Cerrar proyecto activo', action: actions.closeWorkspace },
-            { id: 'tobby-close-tab', text: 'Cerrar pestaña', accelerator: 'CmdOrCtrl+W', action: actions.closeTab },
+            { id: 'tobby-close-tab', text: 'Cerrar pestaña', action: actions.closeTab },
             { item: 'Separator' },
             { item: 'CloseWindow', text: 'Cerrar ventana' },
           ],

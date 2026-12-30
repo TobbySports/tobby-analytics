@@ -183,6 +183,11 @@ export class ExplorerService {
     try {
       const opened = await this._databases.open(path, DatabaseConsumerId.Explorer);
       if (!opened) return null;
+      // Se cerró el Explorador mientras abría: se suelta para no dejar el proyecto ocupado.
+      if (!this.isOpen()) {
+        await this._databases.release(opened.token);
+        return null;
+      }
       const workspace: LoadedExplorerWorkspace = { id: opened.dbs.id, name: opened.dbs.name, path, db: opened.dbs, token: opened.token };
       this._loaded.update((map) => new Map(map).set(workspace.id, workspace));
       this._expanded.update((set) => new Set([...set, workspace.id]));

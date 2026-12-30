@@ -39,12 +39,12 @@ import { ExplorerWorkspacesComponent } from './explorer-workspaces.component';
               @switch (dialog.kind) {
                 @case ('create-session') {
                   <h3>Crear una sesión</h3>
-                  <label>Nombre de la sesión <input #name type="text" [value]="dialog.name" (keydown.enter)="dialog.resolve({ name: name.value, copySettings: copy.checked }); dialogs.done()"></label>
+                  <label>Nombre de la sesión <input #name type="text" [value]="dialog.name" (input)="0" (keydown.enter)="createSession(name.value, copy.checked)"></label>
                   <label class="check"><input #copy type="checkbox"> Copiar la configuración de la sesión actual</label>
                   <p class="hint">Incluye los proyectos seleccionados, las secuencias de codificación, los criterios de búsqueda, los filtros y las selecciones actuales.</p>
                   <div class="buttons">
                     <button type="button" class="ghost" (click)="dialog.resolve(null); dialogs.done()">Cancelar</button>
-                    <button type="button" class="primary" [disabled]="!name.value.trim()" (click)="dialog.resolve({ name: name.value.trim(), copySettings: copy.checked }); dialogs.done()">Crear</button>
+                    <button type="button" class="primary" [disabled]="!name.value.trim()" (click)="createSession(name.value, copy.checked)">Crear</button>
                   </div>
                 }
                 @case ('rename-session') {
@@ -104,6 +104,14 @@ export class ExplorerComponent {
       const modal = this.modal()?.nativeElement;
       if (this.dialogs.current() && modal) setTimeout(() => modal.querySelector<HTMLElement>('input[type=text], .primary')?.focus());
     });
+  }
+
+  /** Sin nombre no se crea, ni con el botón ni con Intro. */
+  protected createSession(name: string, copySettings: boolean): void {
+    const dialog = this.dialogs.current();
+    if (dialog?.kind !== 'create-session' || !name.trim()) return;
+    dialog.resolve({ name: name.trim(), copySettings });
+    this.dialogs.done();
   }
 
   protected cancelDialog(modal: HTMLFormElement): void {
