@@ -612,7 +612,7 @@ it('descartar un intervalo abierto no deja ningún evento', () => {
   expect(coding.events()).toHaveLength(before);
 });
 
-it('con «Solo las etiquetas», la tecla de un código tampoco lo registra', () => {
+it('«Responden a los clics: solo las etiquetas» apaga el clic de un código, no su tecla', () => {
   const code = coding.codes()[0];
   const { component } = mount();
   const activate = vi.spyOn(pad, 'activate').mockImplementation((() => undefined) as never);
@@ -623,9 +623,8 @@ it('con «Solo las etiquetas», la tecla de un código tampoco lo registra', () 
     component.key(event);
   };
   component.padMode.set('tags');
-  press();
+  component.activate(new MouseEvent('click', { detail: 1 }), code._id);
   expect(activate).not.toHaveBeenCalled();
-  component.padMode.set('all');
   press();
   expect(activate).toHaveBeenCalledTimes(1);
 });

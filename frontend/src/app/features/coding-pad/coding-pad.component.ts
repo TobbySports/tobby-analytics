@@ -520,7 +520,7 @@ export class CodingPadComponent implements OnDestroy {
     if (this.editing() && event.target === event.currentTarget && !event.shiftKey) this.selected.set([]);
   }
 
-  /** Lo que se puede registrar con lo que muestra el tablero (con el ratón y con el teclado). */
+  /** «Responden a los clics»: qué botones registran con el ratón. Los atajos de teclado registran siempre. */
   private allowedByMode(type: DatabaseType | undefined): boolean {
     const mode = this.padMode();
     if (mode === 'events') return type !== this.tagType;
@@ -769,7 +769,6 @@ export class CodingPadComponent implements OnDestroy {
 
     event.preventDefault();
     event.stopPropagation();
-    if (!this.allowedByMode(view.item.type)) return;
 
     void this.act(() =>
       this.pad.activate(view.item._id, Math.round(this.playback().time), this.intervals()),

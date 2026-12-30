@@ -104,7 +104,7 @@ describe('Nexus Explorer de Tobby (como la referencia)', () => {
     expect(storage.sessions.length).toBe(before);
   });
 
-  it('cerrarlo mientras abre un proyecto no lo deja ocupado', async () => {
+  it.each([false, true])('cerrarlo mientras abre un proyecto no lo deja ocupado (se vuelve a abrir: %s)', async (again) => {
     await project('C:/p/a.tobbyworkspace', 'a');
     const explorer = TestBed.inject(ExplorerService);
     await explorer.open(null);
@@ -116,6 +116,7 @@ describe('Nexus Explorer de Tobby (como la referencia)', () => {
     });
     const opening = explorer.openWorkspace('C:/p/a.tobbyworkspace');
     await explorer.close();
+    if (again) await explorer.open(null);
     release();
     expect(await opening).toBeNull();
     expect([explorer.loadedWorkspaces().length, fake.openWorkspaces.size]).toEqual([0, 0]);
