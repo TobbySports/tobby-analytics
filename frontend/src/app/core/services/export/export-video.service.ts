@@ -8,7 +8,7 @@ import type { ExportVideoSettings } from '../local-storage/settings-local-storag
 import { MediaSourceService } from '../playback/media-source.service';
 import { AnnotationEditorService } from '../rendering/annotation-editor.service';
 import { CanvasService } from '../canvas.service';
-import { frameCount, layersBlockedBy, layersRequest, renderTimelineFrames } from './export-frame-renderer';
+import { MissingImage, frameCount, layersBlockedBy, layersRequest, renderTimelineFrames } from './export-frame-renderer';
 import { linkPoses } from './link-clip';
 import { annotationsInRange } from './plain-frames';
 import { FrameSocketSender, type FrameSocketInfo } from './frame-socket-sender';
@@ -81,7 +81,7 @@ const EncoderError = /nvenc|qsv|_amf|\bamf\b|mfx|cuda|encoder|codificador/i;
 
 /** Si vale la pena repetir de esa otra forma: con el disco lleno o sin permiso saldría igual. */
 export function worthRetrying(error: string, failed: ExportAttempt, next: ExportAttempt): boolean {
-  if (classifyDiskError(error) || /ya existe|no existe el video|no such file|os error 3\b/i.test(error)) return false;
+  if (error.includes(MissingImage) || classifyDiskError(error) || /ya existe|no existe el video|no such file|os error 3\b/i.test(error)) return false;
   const encoder = EncoderError.test(error);
   return failed.hardware && !next.hardware ? encoder : !encoder && failed.fast && !next.fast;
 }

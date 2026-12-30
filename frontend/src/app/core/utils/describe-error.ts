@@ -17,7 +17,8 @@ const known: readonly [RegExp, string][] = [
 /** Fallos de programación: su texto no le sirve a quien usa la app. */
 const internal = /(?:^(?:Type|Reference|Range|Syntax)Error\b)|is not a function|cannot read propert|undefined|\bnull\b|\[object |invalid args|command .* not found|failed to send message|panicked/i;
 
-const raw = (error: unknown): string => {
+/** El texto de un error tal como vino, sin traducir. */
+export const messageOf = (error: unknown): string => {
   if (error instanceof Error) return (error.name && error.name !== 'Error' ? `${error.name}: ` : '') + error.message;
   const message = (error as { message?: unknown } | null)?.message;
   return typeof message === 'string' ? message : String(error ?? '');
@@ -27,7 +28,7 @@ const raw = (error: unknown): string => {
 const attempt = /^(?:Error: )?(No se (?:pudo|pudieron|puede|pueden)[^:\n]{3,160}): ([\s\S]+)$/;
 
 export function describeError(error: unknown): DescribedError {
-  const original = raw(error).trim();
+  const original = messageOf(error).trim();
   const [, tried, reason] = attempt.exec(original) ?? [];
   if (tried) {
     const why = describeError(reason);

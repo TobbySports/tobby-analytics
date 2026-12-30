@@ -2,6 +2,8 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { joinPath } from '../libs/path';
 import type { TimelineMedia } from '../models/database/media.model';
+import { messageOf } from '../utils/describe-error';
+import { LatestRead } from '../utils/latest-read';
 import { OpenCopies, mediaIdOf } from '../utils/open-copies';
 import { ResultHolds } from '../utils/result-holds';
 import { getAbsolutePath } from '../utils/workspace.utils';
@@ -46,6 +48,7 @@ export class FieldTrackingService {
   /** Medidas de la cancha de cada video, por el archivo donde se guardan. */
   private readonly _pitchSizes = signal<ReadonlyMap<string, PitchSize>>(new Map());
   private readonly _copies = new OpenCopies();
+  private readonly _reads = new LatestRead<LocalFieldCalibration>((key) => this.result(key));
   private readonly _holds = new ResultHolds((id) => this._dropResults(id), (id) => this.isRunning(id) || this._manualEdit()?.target.timeline.medias[0]?.id === id);
   private readonly _manualEdit = signal<FieldManualEdit | null>(null);
   private readonly _linesVisible = signal(readLinesVisible());
@@ -189,16 +192,13 @@ export class FieldTrackingService {
     const media = target.timeline.medias[0];
     if (!media) return null;
     const path = this.calibrationPath(target, media);
-    void this._resume(target, this._key(target, media));
-    await this._loadPitchSize(target, media);
-    const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
-    if (!exists) {
-      this._setResult(this._key(target, media), null);
-      return null;
-    }
-    const file = await this.queue.read(path);
-    this._setResult(this._key(target, media), { file, player: new FieldCalibrationPlayer(file) });
-    return file;
+    const key = this._key(target, media);
+    void this._resume(target, key);
+    return this._reads.run(key, async () => {
+      await this._loadPitchSize(target, media);
+      const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
+      return exists ? this.queue.read(path) : null;
+    }, (file) => this._setResult(key, file && { file, player: new FieldCalibrationPlayer(file) }));
   }
 
   /** Si la calibración sigue corriendo en Rust, vuelve a seguirla y carga el resultado al terminar. */
@@ -211,9 +211,16 @@ export class FieldTrackingService {
     const media = target.timeline.medias[0];
     if (!media) return;
     const path = this.calibrationPath(target, media);
-    await invoke('remove_path', { path }).catch(() => undefined);
-    await invoke('remove_path', { path: `${path}.cache.json` }).catch(() => undefined);
-    this._setResult(this._key(target, media), null);
+    const key = this._key(target, media);
+    if (this.queue.job(this.jobId(key))?.status === 'running') throw new Error('No se pudo borrar la calibración: todavía se está calibrando. Cancélala antes');
+    this._reads.discard(key);
+    // La calibración va al final: si algo falla, sigue entera en pantalla y en el disco.
+    for (const file of [`${path}.cache.json`, path]) {
+      await invoke('remove_path', { path: file }).catch((error) => { throw new Error(`No se pudo borrar la calibración: ${messageOf(error)}`); });
+    }
+    // Otra pudo empezar mientras se borraba.
+    this._reads.discard(key);
+    this._setResult(key, null);
   }
 
   async saveManual(

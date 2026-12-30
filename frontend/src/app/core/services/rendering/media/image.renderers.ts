@@ -35,6 +35,7 @@ class ImagePlane {
   readonly mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ transparent: true, side: THREE.DoubleSide, depthWrite: false }));
   private _path = '';
   private _loading = 0;
+  private _failed = false;
 
   constructor(private readonly _owner: BaseObjectRenderer<any>) {
     this.mesh.visible = false;
@@ -44,25 +45,28 @@ class ImagePlane {
     return this.mesh.material;
   }
 
-  /** Carga la imagen (vacio = sin imagen); `onReady` cuando termina. */
-  async setPath(path: string, onReady: () => void): Promise<void> {
+  /** Carga la imagen (vacio = sin imagen); `onReady` cuando termina, con `false` si no se pudo. */
+  async setPath(path: string, onReady: (loaded: boolean) => void): Promise<void> {
     if (path === this._path) {
-      onReady();
+      onReady(!this._failed);
       return;
     }
     this._path = path;
+    this._failed = false;
     const id = ++this._loading;
     this.material.map?.dispose();
     this.material.map = null;
     this.mesh.visible = false;
     if (!path || !this._owner.context.loadImageTexture) {
-      onReady();
+      onReady(true);
       return;
     }
     let texture: THREE.Texture | null = null;
+    let failed = false;
     try {
       texture = await this._owner.context.loadImageTexture(path);
     } catch (error) {
+      failed = true;
       console.warn(`No se pudo cargar la imagen '${path}'`, error);
     }
     if (id !== this._loading) {
@@ -74,12 +78,13 @@ class ImagePlane {
       this.material.needsUpdate = true;
       this.mesh.visible = true;
     }
-    onReady();
+    this._failed = failed;
+    onReady(!failed);
     this._owner.markRenderAsDirty();
   }
 
   /** Carga otra vez la misma imagen (cambió en el disco). */
-  reload(onReady: () => void): Promise<void> {
+  reload(onReady: (loaded: boolean) => void): Promise<void> {
     const path = this._path;
     this._path = '';
     return this.setPath(path, onReady);
@@ -135,15 +140,18 @@ export class SlideRenderer extends BaseObjectRenderer<SlideOptions> {
 
   async setImagePath(path: string): Promise<void> {
     this._imageReady = false;
-    await this.image.setPath(path, () => {
-      this._imageReady = true;
-      this._updateSize();
-      this.markResourcesAsReady();
-    });
+    await this.image.setPath(path, (loaded) => this._onImage(loaded));
+  }
+
+  private _onImage(loaded: boolean): void {
+    this._imageReady = loaded;
+    this.setResourcesFailed(!loaded);
+    this._updateSize();
+    this.markResourcesAsReady();
   }
 
   override reloadImages(changed: ReadonlySet<string>): void {
-    if (changed.has(this.options.image.path)) void this.image.reload(() => this._updateSize());
+    if (changed.has(this.options.image.path)) void this.image.reload((loaded) => this._onImage(loaded));
   }
 
   /** Recursos listos recien con la imagen cargada (o sin imagen). */
@@ -333,6 +341,7 @@ export class SpriteRenderer extends BaseObjectRenderer<SpriteOptions> {
     this._loaded = false;
     this._disposeFrames();
     let frames: THREE.Texture[] = [];
+    let failed = false;
     if (path) {
       try {
         frames = (await this.context.loadImageFrames?.(path)) ?? [];
@@ -341,6 +350,7 @@ export class SpriteRenderer extends BaseObjectRenderer<SpriteOptions> {
           frames = single ? [single] : [];
         }
       } catch (error) {
+        failed = true;
         console.warn(`No se pudo cargar el sprite '${path}'`, error);
       }
     }
@@ -349,7 +359,8 @@ export class SpriteRenderer extends BaseObjectRenderer<SpriteOptions> {
       return;
     }
     this._frames = frames.map(prepareTexture);
-    this._loaded = true;
+    this._loaded = !failed;
+    this.setResourcesFailed(failed);
     this.setProgress(0);
     this.updateColor();
     this.updateOrientation();

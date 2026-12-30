@@ -15,6 +15,7 @@ import type { ClipDescriptionSettings } from '../local-storage/settings-local-st
 import { getAbsolutePath } from '../../utils/workspace.utils';
 import { timelineRange } from './export-video.utils';
 import { annotationsInRange, plainFrameRuns } from './plain-frames';
+import type { ImageLoads } from '../rendering/media/image-loading';
 import { PendingTexts } from '../rendering/text/text-mesh';
 import { BaseObjectRenderer } from '../rendering/base-object.renderer';
 import type { FieldCalibrationPlayer } from '../rendering/binary-data/field-calibration-player';
@@ -131,8 +132,45 @@ function once(element: HTMLElement, event: string, ms: number): Promise<void> {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Con esto empieza el error de una imagen que falta: repetir con otro motor no la encuentra. */
+export const MissingImage = 'No se pudo cargar la imagen';
+
 /** Lo que tardan como mucho los textos e imágenes en estar listos antes del primer cuadro. */
 const FirstFrameTimeoutMs = 5000;
+
+/** Lo que se espera a una imagen de un dibujo antes de dar la exportación por fallida (como las superficies). */
+const ImageTimeoutMs = 15000;
+
+/** Rutas de imagen de los dibujos que se van a ver; los ocultos, o dentro de un grupo oculto, no cuentan. */
+export function imagePathsOf(items: readonly AnnotationDocument[]): Set<string> {
+  const byId = new Map(items.map((item) => [item._id, item]));
+  const hidden = (item: AnnotationDocument): boolean => {
+    let current: AnnotationDocument | undefined = item;
+    for (let depth = 0; current && depth < 32; depth++) {
+      if (current.options?.['isVisible']?.checked === false) return true;
+      current = current.parentId ? byId.get(current.parentId) : undefined;
+    }
+    return false;
+  };
+  const paths = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    for (const [key, inner] of Object.entries(value)) {
+      if (key === 'path' && typeof inner === 'string' && inner) paths.add(inner);
+      else collect(inner);
+    }
+  };
+  for (const item of items) if (!hidden(item)) collect(item.options);
+  return paths;
+}
+
+/** Espera las imágenes que hacen falta; si una no carga, lo dice en vez de exportar sin ella. */
+export async function requireImages(loads: ImageLoads, paths: ReadonlySet<string>, isCanceled: () => boolean, timeoutMs = ImageTimeoutMs): Promise<void> {
+  await waitUntil(() => isCanceled() || !!loads.failed(paths) || !loads.loading(paths), timeoutMs);
+  if (isCanceled()) return;
+  const path = loads.failed(paths) ?? loads.loading(paths);
+  if (path) throw new Error(`${MissingImage} «${path.split(/[\\/]/).pop()}» de un dibujo. Vuelve a elegirla o quita ese dibujo, y exporta otra vez.`);
+}
 
 /** Espera hasta que `ready` se cumpla; `false` si se rinde pasado `ms`. */
 async function waitUntil(ready: () => boolean, ms: number): Promise<boolean> {
@@ -500,7 +538,8 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
     const texts = new TextWaiter();
     /** Una imagen que no terminó de cargar no se vuelve a esperar en cada cuadro. */
     let waitImages = true;
-    const imagesReady = () => controller.engine.renderers.every((r) => !(r instanceof BaseObjectRenderer) || !r.isReady || r.areResourcesReady);
+    const imagesReady = () => controller.engine.renderers.every((r) => !(r instanceof BaseObjectRenderer) || !r.isReady || r.areResourcesReady || r.resourcesFailed);
+    const needed = imagePathsOf(annotationsInRange(options.annotations, start, end, fps));
     try {
       for (let i = 0; i < total; i++) {
         if (options.isCanceled()) break;
@@ -588,6 +627,11 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
           waitImages = waitImages && await waitUntil(imagesReady, FirstFrameTimeoutMs);
           await texts.ready(600);
           playback.seekTime(time, false, false, true);
+        }
+        if (!controller.imageLoads.settled) {
+          const waited = !!controller.imageLoads.loading(needed);
+          await requireImages(controller.imageLoads, needed, options.isCanceled);
+          if (waited) playback.seekTime(time, false, false, true);
         }
         jumped = false;
         if (layers) {

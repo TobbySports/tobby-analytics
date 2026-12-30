@@ -15,7 +15,7 @@ import type { PlaybackTimelineBridge } from '../playback/playback-timeline-bridg
 import { AnimationPlaybackState, RendererAnimationEngine } from './animations/renderer-animation-engine';
 import { BaseObjectRenderer, type PlayerFoot, type RenderingContext, type VideoFrameSourceLike } from './base-object.renderer';
 import { CanvasRenderer } from './media/canvas.renderer';
-import { loadAnimatedFrames, loadStaticTexture } from './media/image-loading';
+import { ImageLoads, loadAnimatedFrames, loadStaticTexture } from './media/image-loading';
 import { createAnimationSprite } from './media/image.renderers';
 import { FieldRadarRenderer, type RadarTrackSource } from './fields/field-radar.renderer';
 import { VideoRenderer } from './media/video.renderer';
@@ -231,6 +231,7 @@ export class PlaybackCanvasController {
   /** Desde cuándo se puede volver a intentar con las que no se pudieron leer. */
   private readonly _surfaceRetries = new Map<string, number>();
   private readonly _surfaceLoads = new Set<Promise<void>>();
+  readonly imageLoads = new ImageLoads();
 
   get surfacesPending(): boolean { return this._surfaceLoads.size > 0; }
 
@@ -295,12 +296,16 @@ export class PlaybackCanvasController {
       createTextMesh: createTroikaText,
       getMediaElement: (mediaId) => elements.get(mediaId) ?? null,
       loadImageTexture: async (path) => {
-        const url = await resolveImageUrl(path, _options);
-        return url ? loadStaticTexture(url) : null;
+        return this.imageLoads.track(path, async () => {
+          const url = await resolveImageUrl(path, _options);
+          return url ? loadStaticTexture(url) : null;
+        });
       },
       loadImageFrames: async (path) => {
-        const url = await resolveImageUrl(path, _options);
-        return url ? loadAnimatedFrames(url, path) : null;
+        return this.imageLoads.track(path, async () => {
+          const url = await resolveImageUrl(path, _options);
+          return url ? loadAnimatedFrames(url, path) : null;
+        });
       },
       createAnimationSprite: (owner, spriteId, options) => createAnimationSprite(owner, spriteId, options),
       playerPosition: (trackId) => this._playerPosition(trackId),

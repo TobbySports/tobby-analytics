@@ -154,6 +154,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   private _opacityIsDirty = false;
   private _media: TimelineMedia | null;
   private readonly _areResourcesReady$ = new BehaviorSubject(false);
+  private _resourcesFailed = false;
   private readonly _animationDatas: Record<string, AnimationData | undefined> = {};
   private readonly _animationSprites = new Map<string, AnimationSprite>();
   private readonly _onResizeListener = (width: number, height: number) => this.onResize(width, height);
@@ -327,6 +328,15 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   updateMedia(): void {
     this._media = this._lookupMedia();
     this.onMedia();
+  }
+
+  /** Una imagen suya no se pudo cargar: ni está lista ni va a estarlo. */
+  get resourcesFailed(): boolean {
+    return this._resourcesFailed;
+  }
+
+  protected setResourcesFailed(failed: boolean): void {
+    this._resourcesFailed = failed;
   }
 
   markResourcesAsReady(): void {
