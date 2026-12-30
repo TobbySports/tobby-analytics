@@ -220,6 +220,16 @@ export class CodingPadComponent implements OnDestroy {
       onCleanup(() => subscriptions.forEach((subscription) => subscription.unsubscribe()));
     });
 
+    // Una imagen reemplazada en el disco se vuelve a pedir.
+    effect(() => {
+      const changed = this.sources.changedImages();
+      for (const path of changed) if (this.requestedImages.has(path)) {
+        void this.sources.getFileUrl(path).then((url) => {
+          if (!this.destroyed) this.imageUrls.update((urls) => ({ ...urls, [path]: url }));
+        }).catch(() => undefined);
+      }
+    });
+
     effect(() => {
       for (const view of this.pad.items()) {
         const path = view.item.options?.['image']?.path;

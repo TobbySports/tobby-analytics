@@ -24,8 +24,15 @@ Fuentes: `auditoria-estatica-b1-2026-12-28.md` (A), `cierre-bloques-estabilidad-
 | Perspectiva y oclusión | Sí | Parcial | Zona 14 y Enlace + Anillo en *Recording 9*: siguen la cancha con la cámara en movimiento y los jugadores quedan delante, igual en los tres (M). Televisión (Real Madrid–Villarreal, 20 s con dos cortes y 15 s sin cancha): Zona 14, Tercios y Círculo siguen la cancha, se esconden en los planos cerrados y vuelven a su sitio, en el reproductor y en las dos exportaciones (M) | Un acercamiento fuerte dentro del mismo plano |
 | Dibujos compuestos | Sí | Sí | Enlace + Anillo en *Recording 9*. Los textos viejos de «Distancia» ya duran lo que su línea, y uno recortado a propósito se respeta (simulador, M). Entrada, centro y salida de 74 de las 76 visualizaciones en *Recording 9*: ninguna deja restos al terminar (M). «Nueva Imagen…» y Superficie, con archivos de prueba: también aparecen y se van en medio segundo (simulador, M) | Repetir esas dos en Tobby |
 | Línea de tiempo: elegir, mover y recortar varios | Sí | Sí | Sí, con ratón y teclado (A). Las piezas de un grupo se acomodan mientras se recorta, se guardan y un deshacer las devuelve (M) | Eventos de código |
+| Imágenes reemplazadas en el disco | Sí. Con el mismo nombre seguía saliendo la vieja; ahora se renueva al volver a la ventana | Sí | Un logo reemplazado: cambia en el video y en las dos exportaciones (M) | Un botón con imagen en Codificación |
+| Exportación rápida con una imagen como único dibujo | Corregida: salía un cuadro blanco | Sí | Igual que la normal desde el primer cuadro (M) | NVIDIA e Intel |
+| Lectura de videos con el equipo muy cargado | Corregida: 3 de cada 700 veces un video bueno se daba por incompleto | Sí | No | Importar con el equipo cargado |
+| Cambiar de proyecto con un análisis en marcha | Corregido: con dos copias del mismo proyecto, el resultado aparecía en la que no era | Sí: detección, calibración y exportación | Detección empezada en una copia, con la otra abierta a mitad: se guarda y se ve solo en la suya (M) | Calibrar y exportar así, en Tobby |
+| Convertir o recortar un video y cerrar el proyecto antes | Corregido: decía que estaba listo y el proyecto seguía con el viejo. Ahora avisa | Sí | No | Verlo en Tobby |
+| Límites de los dibujos | Sí. Al cortar uno, las dos mitades se veían a la vez en ese cuadro; a 30 y 60 cuadros por segundo podía entrar un cuadro tarde | Sí, a 25, 29,97, 30, 50, 59,94 y 60 | *Recording 9*: aparece y desaparece en el mismo cuadro en el reproductor, la exportación normal y la rápida, y el corte no se nota (M) | Un video real de 30 o 60 |
 | Jugadores: pies en los cruces | Sí | Sí | Medido en 5 clips (M) | Confirmarlo en Tobby volviendo a detectar |
 | Jugadores: número que pasa a un rival | Sí | Sí | Medido en 5 clips: 3 de 5 corregidos (M) | Nacional por televisión, portero, árbitro y compañeros |
+| Volver a detectar conserva los números | Sí. Antes los números cambiaban y los dibujos pasaban a seguir a otro | Sí | *Recording 6*: de 24 jugadores, 23 siguen siendo el mismo (antes, 9). *VideoCut 10*: 24 de 24 (antes, 12). *Recording 9*: 25 de 25. El botón, en Tobby con el detector real y una copia de *Recording 6*: 23 de 24, y los dos anillos siguen a los mismos (M) | Borrar los jugadores y detectar de cero sí numera de nuevo |
 | Calibración: alineación | Sí | Sí | 15 clips de 13 partidos, media 0,22 px (M) | Puntos marcados a mano, independientes de la pintura |
 | Calibraciones antiguas | Sí: la pista avisa y un clic las rehace. Antes se usaban sin decirlo | Sí | Sí, en una copia de *Recording 6* (M) | *Recording 6* y *VideoCut 10* del proyecto real siguen con la del 30 de noviembre |
 | Calibración: movimiento | Sí | Parcial | 15 clips (M) | Salto en Colombia Sub-17, segundos 9,9 a 10,5. Se probó un arreglo el 29 de diciembre, no mejoró y se retiró |
@@ -38,7 +45,7 @@ Fuentes: `auditoria-estatica-b1-2026-12-28.md` (A), `cierre-bloques-estabilidad-
 
 ## Pruebas automáticas del 29 de diciembre
 
-- **Interfaz, todas:** 1.269 de 1.269 correctas, en 127 archivos, con todos los cambios del día. Las 15 que fallaban el 28 de diciembre estaban desactualizadas; ninguna escondía un fallo.
+- **Interfaz, todas:** 1.292 de 1.292 correctas, en 130 archivos, con todos los cambios del día. Las 15 que fallaban el 28 de diciembre estaban desactualizadas; ninguna escondía un fallo.
 - **Rust, todas:** 284 correctas: 20 de la base del proyecto, 135 del motor y 129 de la aplicación. Se omiten 9, que necesitan un video, un modelo o una cámara.
 
 ## Antes de entregar un instalador

@@ -430,6 +430,23 @@ describe('imagenes', () => {
     expect(loadImageTexture).toHaveBeenCalledTimes(1);
   });
 
+  it('una imagen reemplazada en el disco se vuelve a cargar, solo en los dibujos que la usan', async () => {
+    let version = 1;
+    const loadImageTexture = vi.fn(async (path: string) => Object.assign(fakeTexture(200, 100), { name: `${path}#${version}` }));
+    const { context } = setup(0, { loadImageTexture });
+    const shape = new ShapePlanarRenderer(context, 'img', createShapePlanarAnnotationOptions({ size: { x: { value: 0.2 }, y: { value: 0.1 } }, image: { path: 'C:/logo.png' } }, media, 'img', 'db', null) as any);
+    const watermark = new WatermarkRenderer(context, 'wm', createAnnotationBaseRendererOptions({}, media, 'wm', 'db'), 'C:/logo.png');
+    const other = new WatermarkRenderer(context, 'o', createAnnotationBaseRendererOptions({}, media, 'o', 'db'), 'C:/otra.png');
+    const all = [shape, watermark, other];
+    for (const renderer of all) { renderer.create(); renderer.markAsReady(); }
+    const shown = () => [(shape.fillMesh.material as THREE.ShaderMaterial).uniforms['frame'].value?.name, watermark.image.material.map?.name, other.image.material.map?.name];
+    await vi.waitFor(() => expect(shown()).toEqual(['C:/logo.png#1', 'C:/logo.png#1', 'C:/otra.png#1']));
+    version = 2;
+    for (const renderer of all) renderer.reloadImages(new Set(['C:/logo.png']));
+    await vi.waitFor(() => expect(shown()).toEqual(['C:/logo.png#2', 'C:/logo.png#2', 'C:/otra.png#1']));
+    expect(loadImageTexture).toHaveBeenCalledTimes(5);
+  });
+
   it('el grupo atenua a sus hijos', () => {
     const { rendering, context } = setup();
     const options = createGroupVideoAnnotationOptions({ opacity: { value: 0.5 } }, media, 'g', 'db');

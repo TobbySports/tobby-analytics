@@ -112,6 +112,9 @@ export class LayerReader {
     this.vao = gl.createVertexArray()!;
     this.mapTexture = this.texture(this.columns, this.rows);
     this.mapFramebuffer = this.framebuffer(this.mapTexture);
+    // Preparar esto ya cambió el programa y las texturas: sin avisar, three.js mandaba los datos del
+    // primer dibujo a ningún lado y no los repetía (una imagen sola salía blanca en todo el video).
+    this.onStateChanged();
   }
 
   /** Los espacios se crean al hacer falta: cada uno ocupa una imagen entera en la GPU. */

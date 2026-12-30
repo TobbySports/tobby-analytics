@@ -1337,7 +1337,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   private async processClipTracking(target: WorkspaceTimeline, replaces: boolean): Promise<void> {
     if (replaces) {
       const answer = await this.popups.showActionPopup(ActionPopupType.ConfirmDeleteElement, { title: 'Volver a procesar',
-        descriptions: ['El tracking de jugadores de este video se reemplazará por el nuevo. ¿Continuar?'],
+        descriptions: ['Los jugadores de este video se detectarán otra vez y se perderá lo corregido a mano. Cada uno conserva su número, y tus dibujos lo siguen.'],
         buttons: [{ id: 'cancel', label: 'Cancelar' }, { id: 'ok', label: 'Volver a procesar', isDefault: true }] });
       if (answer.actionType !== 'ok') return;
     }

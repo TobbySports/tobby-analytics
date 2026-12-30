@@ -2,6 +2,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { joinPath } from '../libs/path';
 import type { TimelineMedia } from '../models/database/media.model';
+import { OpenCopies, mediaIdOf } from '../utils/open-copies';
 import { ResultHolds } from '../utils/result-holds';
 import { getAbsolutePath } from '../utils/workspace.utils';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
@@ -44,7 +45,8 @@ export class FieldTrackingService {
   private readonly _results = signal<ReadonlyMap<string, LoadedFieldCalibration>>(new Map());
   /** Medidas de la cancha de cada video, por el archivo donde se guardan. */
   private readonly _pitchSizes = signal<ReadonlyMap<string, PitchSize>>(new Map());
-  private readonly _holds = new ResultHolds((id) => this._setResult(id, null), (id) => this.isRunning(id) || this._manualEdit()?.target.timeline.medias[0]?.id === id);
+  private readonly _copies = new OpenCopies();
+  private readonly _holds = new ResultHolds((id) => this._dropResults(id), (id) => this.isRunning(id) || this._manualEdit()?.target.timeline.medias[0]?.id === id);
   private readonly _manualEdit = signal<FieldManualEdit | null>(null);
   private readonly _linesVisible = signal(readLinesVisible());
 
@@ -86,11 +88,11 @@ export class FieldTrackingService {
   }
 
   result(mediaId: string | null | undefined): LocalFieldCalibration | null {
-    return mediaId ? (this._results().get(mediaId)?.file ?? null) : null;
+    return mediaId ? (this._results().get(this._copies.resolve(mediaId))?.file ?? null) : null;
   }
 
   player(mediaId: string | null | undefined): FieldCalibrationPlayer | null {
-    return mediaId ? (this._results().get(mediaId)?.player ?? null) : null;
+    return mediaId ? (this._results().get(this._copies.resolve(mediaId))?.player ?? null) : null;
   }
 
   isRunning(mediaId: string | null | undefined): boolean {
@@ -125,7 +127,7 @@ export class FieldTrackingService {
     const path = this.pitchSizePath(target, media);
     await invoke('write_text_file', { path, content: JSON.stringify(size) });
     this._setPitchSize(path, size);
-    const file = this.result(media.id);
+    const file = this.result(this._key(target, media));
     if (!file) return false;
     const [length, width] = file.requestedSize ?? [file.fieldLengthM, file.fieldWidthM];
     return length !== lengthM || width !== widthM;
@@ -148,53 +150,61 @@ export class FieldTrackingService {
   async start(target: WorkspaceTimeline, remeasure = false): Promise<LocalFieldCalibration | null> {
     const media = target.timeline.medias[0];
     if (!media) throw new Error('La secuencia no tiene video');
+    this._copies.openFirst(target.workspace.folderPath, media.id);
     const { startMs, endMs } = fieldCalibrationRange(target);
     const dimensions = fieldDimensions(media);
     const outputPath = this.calibrationPath(target, media);
     const interruptedCache = await invoke<boolean>('path_exists', { path: `${outputPath}.cache.json` }).catch(() => false);
     const event = await this.queue.start({
-      id: this.jobId(media.id),
+      id: this.jobId(this._key(target, media)),
       videoPath: getAbsolutePath(target.workspace, media.video),
       startMs,
       endMs,
       fieldLengthM: dimensions.lengthM,
       fieldWidthM: dimensions.widthM,
       outputPath,
-      force: !!this.result(media.id) && !interruptedCache,
+      force: !!this.result(this._key(target, media)) && !interruptedCache,
       pitchSizePath: this.pitchSizePath(target, media),
       remeasure,
     });
     // Aunque se cancele la calibración, la cancha pudo quedar medida.
     await this._loadPitchSize(target, media);
     if (event.status !== 'finished') return null;
-    return this.load(target);
+    return this._load(target);
   }
 
   async cancel(target: WorkspaceTimeline): Promise<boolean> {
     const media = target.timeline.medias[0];
-    return media ? this.queue.cancel(this.jobId(media.id)) : false;
+    return media ? this.queue.cancel(this.jobId(this._key(target, media))) : false;
   }
 
+  /** Carga la calibración guardada (si existe). Es la de la copia que se está usando. */
   async load(target: WorkspaceTimeline): Promise<LocalFieldCalibration | null> {
+    const media = target.timeline.medias[0];
+    if (media) this._copies.open(target.workspace.folderPath, media.id);
+    return this._load(target);
+  }
+
+  private async _load(target: WorkspaceTimeline): Promise<LocalFieldCalibration | null> {
     const media = target.timeline.medias[0];
     if (!media) return null;
     const path = this.calibrationPath(target, media);
-    void this._resume(target, media.id);
+    void this._resume(target, this._key(target, media));
     await this._loadPitchSize(target, media);
     const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
     if (!exists) {
-      this._setResult(media.id, null);
+      this._setResult(this._key(target, media), null);
       return null;
     }
     const file = await this.queue.read(path);
-    this._setResult(media.id, { file, player: new FieldCalibrationPlayer(file) });
+    this._setResult(this._key(target, media), { file, player: new FieldCalibrationPlayer(file) });
     return file;
   }
 
   /** Si la calibración sigue corriendo en Rust, vuelve a seguirla y carga el resultado al terminar. */
   private async _resume(target: WorkspaceTimeline, mediaId: string): Promise<void> {
     const event = await this.queue.resume(this.jobId(mediaId));
-    if (event?.status === 'finished') await this.load(target).catch(() => null);
+    if (event?.status === 'finished') await this._load(target).catch(() => null);
   }
 
   async remove(target: WorkspaceTimeline): Promise<void> {
@@ -203,7 +213,7 @@ export class FieldTrackingService {
     const path = this.calibrationPath(target, media);
     await invoke('remove_path', { path }).catch(() => undefined);
     await invoke('remove_path', { path: `${path}.cache.json` }).catch(() => undefined);
-    this._setResult(media.id, null);
+    this._setResult(this._key(target, media), null);
   }
 
   async saveManual(
@@ -218,7 +228,7 @@ export class FieldTrackingService {
     const frame = await this.queue.saveManual({
       outputPath: this.calibrationPath(target, media), frameIndex, timestampMs, sceneId, points,
     });
-    await this.load(target);
+    await this._load(target);
     return frame;
   }
 
@@ -258,7 +268,7 @@ export class FieldTrackingService {
       timestampMs: Math.round(sample.timeMs),
       sceneId: sceneOf(file, sample),
     });
-    await this.load(target);
+    await this._load(target);
     if (frame.state === 'confirmed') {
       void this._propagateCorrection(target, media, sample.index).catch((error) => console.warn('No se pudo propagar la mejora W18', error));
     }
@@ -279,11 +289,30 @@ export class FieldTrackingService {
       await this.start(target);
       return;
     }
-    await this.load(target);
+    await this._load(target);
   }
 
   private jobId(mediaId: string): string {
-    return `field-${mediaId}`;
+    return `field-${this._copies.resolve(mediaId)}`;
+  }
+
+  private _key(target: WorkspaceTimeline, media: TimelineMedia): string {
+    return this._copies.key(target.workspace.folderPath, media.id);
+  }
+
+  private _dropResults(mediaId: string): void {
+    for (const key of this._results().keys()) if (mediaIdOf(key) === mediaId) this._setResult(key, null);
+  }
+
+  /** La cancha de esa copia del proyecto, aunque la abierta sea otra (para exportar). */
+  playerOf(target: WorkspaceTimeline): FieldCalibrationPlayer | null {
+    const media = target.timeline.medias[0];
+    return media ? this.player(this._key(target, media)) : null;
+  }
+
+  /** Carga la cancha de esa copia si falta, sin cambiar cuál es la abierta. */
+  async ensure(target: WorkspaceTimeline): Promise<void> {
+    if (!this.playerOf(target)) await this._load(target);
   }
 
   private _setResult(mediaId: string, value: LoadedFieldCalibration | null): void {

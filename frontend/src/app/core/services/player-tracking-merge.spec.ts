@@ -2,7 +2,8 @@ import { VideoComponentType } from '../models/rendering/video-component-type.mod
 import { describe, expect, it } from 'vitest';
 import type { AnnotationDocument } from './database/annotation-database';
 import type { PlayerTrackingFile } from './automated-tracking-data.service';
-import { mergeSegment } from './player-tracking-merge';
+import { keepPlayerNumbers, mergeSegment } from './player-tracking-merge';
+import { describeLostPlayers } from '../../features/playback/playback-panel.component';
 import { AnnotationType } from '../models/rendering/annotation-type.model';
 import { detachPieces, expandTrackCopies, looseRadarGroups, trackCopyIndex, trackCopySource } from './rendering/playback-canvas.controller';
 import { toFeetChanges, toggleTrack, trackListChanges } from './rendering/element-settings/track-list';
@@ -23,6 +24,45 @@ function file(startMs: number, tracks: Track[]): PlayerTrackingFile {
     tracks: { fps: 25, width: 1280, height: 720, tracks, stats: { tracks: tracks.length, team0: 0, team1: 0, referees: 0, others: 0, sceneCuts: 0, doubtfulLinks: 0 } },
   };
 }
+
+describe('keepPlayerNumbers', () => {
+  const at = (tracks: Track[]) => tracks.map((t) => [t.id, t.frames[0].bbox.x1]);
+
+  it('aunque la detección nueva los numere distinto, cada jugador conserva su número y su nombre', () => {
+    const before = file(1000, [track(1, 10, 0, 40), { ...track(7, 200, 0, 40), name: 'Pedri' }, track(8, 400, 0, 40)]);
+    const { file: after, lost } = keepPlayerNumbers(before, file(1000, [track(1, 401, 0, 40), track(2, 11, 0, 40), track(3, 201, 0, 40)]));
+    expect(at(after.tracks.tracks)).toEqual([[1, 11], [7, 201], [8, 401]]);
+    expect(after.tracks.tracks[1].name).toBe('Pedri');
+    expect(lost).toEqual([]);
+  });
+
+  it('un jugador nuevo no hereda el número del que desapareció', () => {
+    const { file: after, lost } = keepPlayerNumbers(file(1000, [track(1, 10, 0, 40), track(8, 400, 0, 40)]), file(1000, [track(1, 10, 0, 40), track(2, 900, 0, 40)]));
+    expect(at(after.tracks.tracks)).toEqual([[1, 10], [9, 900]]);
+    expect(lost).toEqual([8]);
+  });
+
+  it('si uno de antes se partió en dos, el número es del trozo más largo', () => {
+    const { file: after } = keepPlayerNumbers(file(1000, [track(4, 10, 0, 40)]), file(1000, [track(1, 10, 0, 9), track(2, 10, 12, 40)]));
+    expect(after.tracks.tracks.map((t) => [t.id, t.frames.length])).toEqual([[4, 29], [5, 10]]);
+  });
+
+  it('empareja aunque la nueva empiece en otro momento, a otro ritmo y a otro tamaño', () => {
+    const before = file(1000, [track(3, 10, 0, 100), track(5, 300, 0, 100)]);
+    // Empieza 1 s después, a 12,5 cuadros por segundo y a la mitad de tamaño.
+    const half = (id: number, x: number): Track => ({ id, role: 'team0', review: [], frames: Array.from({ length: 30 }, (_, frame) => ({ frame, bbox: { x1: x / 2, y1: 50, x2: (x + 20) / 2, y2: 80 }, interpolated: false })) });
+    const now = file(2000, [half(1, 300), half(2, 10)]);
+    now.tracks.fps = 12.5; now.tracks.width = 640; now.tracks.height = 360;
+    expect(at(keepPlayerNumbers(before, now).file.tracks.tracks)).toEqual([[3, 5], [5, 150]]);
+  });
+
+  it('avisa del dibujo que se quedó sin jugador, una vez por grupo', () => {
+    const item = (_id: string, name: string, values: string[], parentId: string | null = null) => ({ _id, name, parentId, options: { trackIds: { values } } }) as unknown as AnnotationDocument;
+    const items = [item('g', 'Anillo 06', ['8']), item('p', 'Anillo', ['8'], 'g'), item('x', 'Foco', ['1'])];
+    expect(describeLostPlayers(items, [8])).toBe('Sin su jugador en la detección nueva: «Anillo 06» (Jugador 8). Elige otro en Propiedades.');
+    expect(describeLostPlayers(items, [5])).toBeNull();
+  });
+});
 
 describe('mergeSegment', () => {
   it('sin resultado previo, el tramo es el resultado', () => {

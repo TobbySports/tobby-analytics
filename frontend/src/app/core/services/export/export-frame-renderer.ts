@@ -231,6 +231,8 @@ class PixelReader {
   /** `onStateChanged`: tras tocar WebGL directo (three.js debe volver a leer su estado). */
   constructor(private readonly gl: WebGL2RenderingContext, width: number, height: number, asynchronous = true, format: ExportFrameFormat = 'rgba', private readonly onStateChanged: () => void = () => undefined, triple = false, private readonly profile?: GpuProfile) {
     this.converter = format === 'yuv420p' ? new YuvFrameConverter(gl, width, height) : null;
+    // El conversor deja otro programa puesto: si three.js no lo sabe, pierde los datos de su primer dibujo.
+    if (this.converter) onStateChanged();
     this.readWidth = this.converter?.target.width ?? width;
     this.readHeight = this.converter?.target.height ?? height;
     this.frameBytes = this.converter?.frameBytes ?? width * height * 4;

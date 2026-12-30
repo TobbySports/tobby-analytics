@@ -333,11 +333,11 @@ export class ExportVideoService {
     const { encodeClip } = await import('./canvas-encoder');
     const media = workspaceTimeline.timeline.medias[0];
     if (!media || workspaceTimeline.timeline.medias.length !== 1) throw new Error('Se requiere un único vídeo');
-    if (!this._playerTracking.result(media.id)) await this._playerTracking.load(workspaceTimeline);
-    if (!this._fieldTracking.player(media.id)) await this._fieldTracking.load(workspaceTimeline);
+    await this._playerTracking.ensure(workspaceTimeline);
+    await this._fieldTracking.ensure(workspaceTimeline);
     return encodeClip({
       workspaceTimeline, annotations: this._editor.items(workspaceTimeline),
-      playerPositions: this._playerTracking, fieldCalibration: this._fieldTracking.player(media.id),
+      playerPositions: this._playerTracking.sourceOf(workspaceTimeline), fieldCalibration: this._fieldTracking.playerOf(workspaceTimeline),
       getUnits: () => ({ speedUnit: this._canvas.speedUnit(), distanceUnit: this._canvas.distanceUnit() }),
       width: media.video.width, height: media.video.height, fps: workspaceTimeline.timeline.fps,
       resolveFileUrl: path => this._sources.getFileUrl(path), isCanceled: () => signal.aborted,
@@ -367,8 +367,8 @@ export class ExportVideoService {
         // Los dibujos que siguen a jugadores necesitan el tracking de ese video.
         const media = item.timeline.medias[0];
         releases.push(this._playerTracking.hold(media?.id), this._fieldTracking.hold(media?.id));
-        if (media && !this._playerTracking.result(media.id)) await this._playerTracking.load(workspaceTimeline).catch(() => null);
-        if (media && !this._fieldTracking.player(media.id)) await this._fieldTracking.load(workspaceTimeline).catch(() => null);
+        await this._playerTracking.ensure(workspaceTimeline).catch(() => null);
+        await this._fieldTracking.ensure(workspaceTimeline).catch(() => null);
         const previous = drawn;
         const annotations = this._editor.items(drawingsOf);
         if (fast && !settings.hasClipDescription.checked) {
@@ -393,8 +393,8 @@ export class ExportVideoService {
           tripleReadback: profileMode === '3',
           doublePrefetch: sessionStorage.getItem('tobby.export.prefetch') !== '1',
           gpuProfile,
-          playerPositions: this._playerTracking,
-          fieldCalibration: this._fieldTracking.player(media?.id),
+          playerPositions: this._playerTracking.sourceOf(workspaceTimeline),
+          fieldCalibration: this._fieldTracking.playerOf(workspaceTimeline),
           // Con el tamaño de salida, Rust entrega el video ya achicado (menos datos por el canal y al subir la textura).
           openFrameSource: async (videoPath, fps) => FrameSourceClient.open(await invoke<FrameSourceInfo>('export_frames_open', { request: { videoPath, fps, maxWidth: plan.width, maxHeight: plan.height, format: 'yuv420p' } })),
           getUnits: () => ({ speedUnit: this._canvas.speedUnit(), distanceUnit: this._canvas.distanceUnit() }),
@@ -450,14 +450,14 @@ export class ExportVideoService {
   /** Un enlace de jugadores lo dibuja Rust entero, sin navegador. `0` si esa secuencia no es solo eso. */
   private async _drawLink(sender: FrameSocketSender, item: ExportItem, target: { workspace: WorkspaceInfo; timeline: ExportItem['timeline'] }, annotations: readonly AnnotationDocument[], plan: ExportFilePlan, onDrawn: (frames: number) => void): Promise<number> {
     const media = item.timeline.medias[0];
-    const field = this._fieldTracking.player(media?.id);
+    const field = this._fieldTracking.playerOf(target);
     const { start, end } = timelineRange(item.timeline);
     // Lo que está en otros momentos de la secuencia no cuenta.
     const inRange = annotationsInRange(annotations, start, end, plan.fps);
     if (item.pauses?.length || !field || layersBlockedBy({ workspaceTimeline: target, width: plan.width, height: plan.height, frameFormat: ExportFrameFormatUsed }, inRange)) return 0;
     const offset = media.video.fromTime ?? 0;
     const frames = frameCount(end - start, plan.fps);
-    const poses = linkPoses({ mediaId: media.id, start, end, offset, frames, fps: plan.fps, width: plan.width, height: plan.height }, inRange, field, this._playerTracking);
+    const poses = linkPoses({ mediaId: media.id, start, end, offset, frames, fps: plan.fps, width: plan.width, height: plan.height }, inRange, field, this._playerTracking.sourceOf(target));
     if (typeof poses === 'string') return 0;
     await sender.setLayers(null);
     await sender.drawLink({ ...layersRequest(target), seconds: (start + offset) / 1000, frames }, poses, onDrawn);

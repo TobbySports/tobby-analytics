@@ -13,7 +13,7 @@ import type { WorkspaceTimeline } from '../organizer/organizer-bridges';
 import type { Playback } from '../playback/playback.class';
 import type { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.class';
 import { AnimationPlaybackState, RendererAnimationEngine } from './animations/renderer-animation-engine';
-import type { BaseObjectRenderer, PlayerFoot, RenderingContext, VideoFrameSourceLike } from './base-object.renderer';
+import { BaseObjectRenderer, type PlayerFoot, type RenderingContext, type VideoFrameSourceLike } from './base-object.renderer';
 import { CanvasRenderer } from './media/canvas.renderer';
 import { loadAnimatedFrames, loadStaticTexture } from './media/image-loading';
 import { createAnimationSprite } from './media/image.renderers';
@@ -40,7 +40,7 @@ import { TrailRenderer, type TeamBounds, type TrackingOverlaySource, type TrailS
 import { SurfaceRenderer, type SurfaceFrames, type SurfaceSource } from './effects/surface.renderer';
 import { readSurfaceFile, SurfaceHandler, SurfaceLibrary } from './binary-data/surface-player';
 import { getAbsolutePath } from '../../utils/workspace.utils';
-import { awakeRanges } from './awake-range';
+import { awakeRanges, isShownAt } from './awake-range';
 import { mediaTimeAt, type SequencePause } from '../playback/pauses';
 
 /**
@@ -1345,6 +1345,12 @@ export class PlaybackCanvasController {
     this.engine.markRenderAsDirty('field-calibration-points');
   }
 
+  /** Esas imágenes cambiaron en el disco: los dibujos que las usan las cargan otra vez. */
+  reloadImages(changed: ReadonlySet<string>): void {
+    for (const renderer of this.engine.renderers) if (renderer instanceof BaseObjectRenderer) renderer.reloadImages(changed);
+    this.engine.markRenderAsDirty();
+  }
+
   setFieldCalibrationPlayer(player: FieldCalibrationPlayer | null, showOverlay = true): void {
     this._fieldCalibrationPlayer = player;
     this._trackingMetricCache.clear();
@@ -1699,7 +1705,7 @@ export class PlaybackCanvasController {
   private _updateAnnotationVisibility(): void {
     for (const item of this._rendered.values()) {
       const renderer = this._drawing.getRenderer(item._id, item.innerType);
-      const visible = item.options?.['isVisible']?.checked !== false && this._playback.time >= item.startTime && this._playback.time <= item.endTime;
+      const visible = item.options?.['isVisible']?.checked !== false && isShownAt(item, this._playback.time);
       if (renderer && renderer.shown !== visible) renderer.setVisible(visible);
     }
   }

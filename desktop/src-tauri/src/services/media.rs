@@ -218,7 +218,31 @@ pub fn verify_video_tail(path: &Path, media: &MediaProbe) -> Result<(), String> 
         return Ok(());
     }
     let expected = media.duration_ms / 1000.0;
-    let start = (expected - 3.0).max(0.0);
+    let last = retry_until_some(3, || last_packet_time(path, (expected - 3.0).max(0.0)))?;
+    let tolerance = (expected * 0.05).clamp(0.5, 3.0);
+    if last.is_none_or(|time| time + tolerance < expected) {
+        return Err(format!(
+            "el video '{}' parece incompleto: declara {expected:.1} s, pero los cuadros terminan cerca de {:.1} s",
+            path.display(),
+            last.unwrap_or(0.0)
+        ));
+    }
+    Ok(())
+}
+
+/// Con el equipo muy cargado, ffprobe termina bien pero sin ningun paquete (3 de cada 700 veces):
+/// se pregunta otra vez antes de dar por cortado un video bueno.
+fn retry_until_some<T>(attempts: usize, mut read: impl FnMut() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
+    for _ in 1..attempts {
+        if let Some(value) = read()? {
+            return Ok(Some(value));
+        }
+    }
+    read()
+}
+
+/// Tiempo (s) del ultimo paquete de video a partir de `start`; `None` si no llego ninguno.
+fn last_packet_time(path: &Path, start: f64) -> Result<Option<f64>, String> {
     let output = super::ffmpeg::command("ffprobe")
         .args([
             "-v",
@@ -244,7 +268,7 @@ pub fn verify_video_tail(path: &Path, media: &MediaProbe) -> Result<(), String> 
         ));
     }
     let json: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-    let last = json
+    Ok(json
         .get("packets")
         .and_then(Value::as_array)
         .into_iter()
@@ -254,16 +278,7 @@ pub fn verify_video_tail(path: &Path, media: &MediaProbe) -> Result<(), String> 
         })
         .fold(None::<f64>, |last, time| {
             Some(last.map_or(time, |v| v.max(time)))
-        });
-    let tolerance = (expected * 0.05).clamp(0.5, 3.0);
-    if last.is_none_or(|time| time + tolerance < expected) {
-        return Err(format!(
-            "el video '{}' parece incompleto: declara {expected:.1} s, pero los cuadros terminan cerca de {:.1} s",
-            path.display(),
-            last.unwrap_or(0.0)
-        ));
-    }
-    Ok(())
+        }))
 }
 
 /// Metadatos de un video o imagen.
@@ -294,12 +309,13 @@ pub fn is_playable_media(path: &Path) -> bool {
 
 /// Deja que la vista lea ese archivo por el protocolo de assets (para el
 /// `<video>`). Se habilita archivo por archivo, solo medias que existen:
-/// la vista nunca tiene acceso libre al disco.
+/// la vista nunca tiene acceso libre al disco. Devuelve cuándo se modificó
+/// (ms): con eso la vista nota que reemplazaron una imagen.
 #[tauri::command]
 pub fn allow_media_file<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     path: String,
-) -> Result<(), String> {
+) -> Result<Option<u64>, String> {
     use tauri::Manager;
     let path = PathBuf::from(path);
     if !is_playable_media(&path) {
@@ -313,7 +329,14 @@ pub fn allow_media_file<R: tauri::Runtime>(
     }
     app.asset_protocol_scope()
         .allow_file(&path)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(modified_ms(&path))
+}
+
+fn modified_ms(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
 }
 
 #[cfg(test)]
@@ -417,6 +440,22 @@ mod tests {
             .unwrap_err()
             .contains("no existe"));
         verify_video_tail(&video, &result).unwrap();
+    }
+
+    #[test]
+    fn una_lectura_vacia_se_repite_y_un_error_no() {
+        let mut calls = 0;
+        let read = retry_until_some(3, || {
+            calls += 1;
+            Ok((calls == 3).then_some(9.5))
+        });
+        assert_eq!((read, calls), (Ok(Some(9.5)), 3));
+        let mut calls = 0;
+        assert_eq!(retry_until_some(3, || { calls += 1; Ok(None::<f64>) }), Ok(None));
+        assert_eq!(calls, 3);
+        let mut calls = 0;
+        assert!(retry_until_some(3, || { calls += 1; Err::<Option<f64>, _>("roto".into()) }).is_err());
+        assert_eq!(calls, 1);
     }
 
     #[test]

@@ -307,6 +307,14 @@ const RulerParts: Readonly<Record<number, number>> = { 1: 5, 2: 4, 5: 5, 10: 5, 
 const WheelZoomStep = 0.1;
 
 /** Carriles de tiempo reutilizables; las decisiones de guardado quedan en el panel que lo usa. */
+/**
+ * Al cuadro más cercano (el cuadro 0 es el inicio del video), en milisegundos y hacia abajo como el
+ * reproductor: a 30 o 60 cuadros por segundo, redondeando, un dibujo entraba un cuadro tarde.
+ */
+export function snapToFrame(time: number, frameMs: number): number {
+  return Math.floor(Math.round(time / frameMs) * frameMs);
+}
+
 @Component({
   selector: 'app-timeline',
   host: { '[style.--row.px]': 'rowPx()', '[style.--strip.px]': 'stripPx()' },
@@ -1818,10 +1826,8 @@ export class TimelineComponent implements AfterViewInit, OnDestroy {
     const time = this.timeAtX(event.clientX - rect.left);
     this.seek.emit(this.clamp(this.snap(time), this.start(), this.end()));
   }
-  /** Al cuadro más cercano (el cuadro 0 es el inicio del video). */
   private snap(time: number): number {
-    const frame = this.frameMs();
-    return Math.round(Math.round(time / frame) * frame);
+    return snapToFrame(time, this.frameMs());
   }
   /** Línea vertical donde se pegó el borde que se arrastra. */
   protected readonly guide = signal<number | null>(null);
