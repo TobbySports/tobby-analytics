@@ -6,7 +6,7 @@ import { keepPlayerNumbers, mergeSegment } from './player-tracking-merge';
 import { describeLostPlayers } from '../../features/playback/playback-panel.component';
 import { AnnotationType } from '../models/rendering/annotation-type.model';
 import { detachPieces, expandTrackCopies, looseRadarGroups, trackCopyIndex, trackCopySource } from './rendering/playback-canvas.controller';
-import { toFeetChanges, toggleTrack, trackListChanges } from './rendering/element-settings/track-list';
+import { describeHidden, toFeetChanges, toggleTrack, trackListChanges } from './rendering/element-settings/track-list';
 
 type Track = PlayerTrackingFile['tracks']['tracks'][number];
 
@@ -61,6 +61,19 @@ describe('keepPlayerNumbers', () => {
     const items = [item('g', 'Anillo 06', ['8']), item('p', 'Anillo', ['8'], 'g'), item('x', 'Foco', ['1'])];
     expect(describeLostPlayers(items, [8])).toBe('Sin su jugador en la detección nueva: «Anillo 06» (Jugador 8). Elige otro en Propiedades.');
     expect(describeLostPlayers(items, [5])).toBeNull();
+  });
+});
+
+describe('aviso al borrar la calibración o los jugadores', () => {
+  const item = (_id: string, name: string, options: object, parentId: string | null = null) => ({ _id, name, parentId, options }) as unknown as AnnotationDocument;
+  const field = { is3d: { checked: true } };
+
+  it('nombra los dibujos que dejarán de verse, sin repetir las piezas de un grupo', () => {
+    const items = [item('z', 'Zona 14', field), item('p', 'Línea', field, 'z'), item('t', 'Tercios', field), item('x', 'Título', { is3d: { checked: false } })];
+    expect(describeHidden(items, 'field')).toBe('Hasta entonces no se verán: «Zona 14» y «Tercios».');
+    expect(describeHidden(items, 'players')).toBeNull();
+    const rings = ['A', 'B', 'C', 'D', 'E'].map((name) => item(name, name, { trackIds: { values: ['8'] } }));
+    expect(describeHidden(rings, 'players')).toContain('No se verán: «A», «B», «C» y 2 más.');
   });
 });
 

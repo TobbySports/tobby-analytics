@@ -16,7 +16,7 @@ import { ComponentType } from '../../models/flexible-layout/component-type.model
 import { MediaDataPlayerService } from '../media-data-player.service';
 import { PlaybackKind } from '../organizer/organizer-bridges';
 import { OrganizerService } from '../organizer/organizer.service';
-import { MediaElementSync, SyncableMediaElement } from './media-element-sync.class';
+import { frameInstantMs, MediaElementSync, SyncableMediaElement } from './media-element-sync.class';
 import { MediaSourceService } from './media-source.service';
 import { MetaPlaybackService, PLAYBACK_ANIMATION_FRAME, PLAYBACK_FULL_SCREEN, PLAYBACK_NOW, PLAYBACK_SYNC_CHANNEL } from './meta-playback.service';
 import { Playback } from './playback.class';
@@ -785,5 +785,23 @@ describe('MetaPlaybackService', () => {
     expect(fullScreen.toggle).toHaveBeenCalledTimes(1);
     meta.tearDown();
     expect(meta.getInstances()).toEqual([]);
+  });
+});
+
+describe('El cuadro que muestra el video parado', () => {
+  for (const [name, fps] of [['25', 25], ['29,97', 30000 / 1001], ['30', 30], ['50', 50], ['59,94', 60000 / 1001], ['60', 60], ['variable, 32,1 de media', 9600 / 299]] as const) {
+    it(`a ${name} por segundo es el mismo que se exporta`, () => {
+      const frameMs = 1000 / fps;
+      for (let frame = 0; frame < 2000; frame++) {
+        const asked = frameInstantMs(Math.floor(frame * frameMs), fps);
+        // El navegador enseña el último cuadro que ya empezó; algunos archivos guardan su hora al milisegundo.
+        for (const start of [frame * frameMs, Math.round(frame * frameMs)]) expect(asked).toBeGreaterThanOrEqual(start - 1e-6);
+        expect(asked).toBeLessThan((frame + 1) * frameMs - 1);
+      }
+    });
+  }
+
+  it('fuera de los cuadros no se toca el tiempo', () => {
+    expect([frameInstantMs(1000, 25), frameInstantMs(1013, 25), frameInstantMs(33.9, 30)]).toEqual([1000, 1013, 33.9]);
   });
 });
