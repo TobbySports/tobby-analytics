@@ -30,7 +30,7 @@ Fuentes: `auditoria-estatica-b1-2026-12-28.md` (A), `cierre-bloques-estabilidad-
 | Calibraciones antiguas | Sí: la pista avisa y un clic las rehace. Antes se usaban sin decirlo | Sí | Sí, en una copia de *Recording 6* (M) | *Recording 6* y *VideoCut 10* del proyecto real siguen con la del 30 de noviembre |
 | Calibración: movimiento | Sí | Parcial | 15 clips (M) | Salto en Colombia Sub-17, segundos 9,9 a 10,5. Se probó un arreglo el 29 de diciembre, no mejoró y se retiró |
 | Calibración: después de un corte | Sí | Parcial | 7 de 7 planos abiertos, desde la primera imagen (M) | Fundidos lentos |
-| Rendimiento | Sí | Parcial | Reposo, reproducción y exportación (A). Doce cambios de proyecto: de 949 a 869 MB, sin fuga (M) | Proyectos grandes, sesiones largas y equipo de 4 GB |
+| Rendimiento | Sí | Parcial | Proyecto de 20.000 eventos: 31 MB (simulador, M). Reposo, reproducción y exportación (A). Doce cambios de proyecto: de 949 a 869 MB, sin fuga (M) | Sesiones largas y equipo de 4 GB |
 | Presentación | Sí | Parcial | Una pantalla: 46 cuadros por segundo sin retrasos, cambio de clips, pantalla completa ocho veces, dibujos temporales y cuatro aperturas sin acumular memoria (M) | Segunda pantalla real |
 | Interfaz | Sí | Sí | 1280×672 y 900×560 (A) | Táctil real, «Paneles libres» y captura con cámara |
 | Codificación | Sí | Sí | Simulador, con 3.001 eventos: buscar, elegir y editar en menos de 0,2 s; marcar uno, unos 25 ms. Alejar la línea de tiempo llega a 0,25 s por cuadro (M) | Uso en Tobby |
@@ -43,8 +43,22 @@ Fuentes: `auditoria-estatica-b1-2026-12-28.md` (A), `cierre-bloques-estabilidad-
 
 ## Antes de entregar un instalador
 
-1. **Guardar el trabajo en git.** Hay más de 360 archivos sin guardar desde el 24 de diciembre: hoy no se puede reconstruir la versión que se entregue.
+1. **Subir la rama.** El trabajo ya está guardado en `interfaz-nueva-y-estabilidad`, pero solo en este equipo.
 2. **Cambiar el identificador `com.tauri.dev`**, que es el de ejemplo. Los ajustes viven en esa carpeta: cambiarlo exige trasladarlos.
 3. **Reentrenar el detector de jugadores** con datos aptos para vender. El actual usa imágenes que no lo permiten.
 4. **Revisar la licencia de FFmpeg:** el que se incluye está compilado con GPL v3, que pone condiciones al distribuirlo.
 5. Probarlo en un equipo sin herramientas de desarrollo.
+
+## Los nueve hallazgos de la auditoría B1, comprobados el 29 de diciembre
+
+| Hallazgo | Estado | Con qué se comprobó |
+|---|---|---|
+| B1-01 Errores de guardado | Cerrado | Lo que no se escribe queda marcado y se reintenta; el cierre espera y avisa. Pruebas, y base bloqueada en la app (A) |
+| B1-02 Animaciones incompletas en AMD | Cerrado | Ese compositor ya no existe. El motor rápido usa el mismo cálculo de animaciones que el lienzo |
+| B1-03 Fidelidad del compositor | Cerrado en AMD | 73 de 76 visualizaciones (A), y Superficie y Zona 14 cuadro a cuadro (M). Faltan NVIDIA e Intel |
+| B1-04 Motivo del cambio de motor | Cerrado | El historial dice por qué se usó otro |
+| B1-05 Compositor fuera del paquete | Cerrado | No hay ejecutable extra |
+| B1-06 Caché de superficies | Cerrado | Solo quedan las de la secuencia abierta y un fallo se reintenta. Probado con un archivo real (M) |
+| B1-07 Memoria de proyectos grandes | Medido, no es un problema | Con 0, 5.000 y 20.000 eventos la interfaz ocupa 18, 21 y 31 MB y tarda lo mismo en abrir (simulador, M). Falta un equipo real de 4 GB |
+| B1-08 Trabajo sin guardar en git | Cerrado en local | Rama `interfaz-nueva-y-estabilidad`. Falta subirla |
+| B1-09 La integración continua no prueba los recursos | Abierto | `ci.yml` sigue creando archivos vacíos. Va con el instalador |
