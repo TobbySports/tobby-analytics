@@ -47,6 +47,13 @@ describe('VideoConversionService: cambiar de proyecto a mitad', () => {
     expect(title()).toBe('Video convertido');
   });
 
+  it('un video grabado de lado que se copia sin recodificar conserva su giro y las medidas con que se ve', async () => {
+    open = 'C:/a';
+    vi.mocked(invoke).mockImplementation(async (command) => (command === 'probe_media' ? { ...probe, width: 720, height: 1280, rotation: 270 } : null));
+    await service.convertTimelineVideo(target);
+    expect(applyChanges.mock.calls[0][0][0].document.medias[0].video).toMatchObject({ width: 1280, height: 720, rotation: 270 });
+  });
+
   it.each([['cerrado', null], ['con una copia abierta que tiene el mismo identificador', 'C:/b']])('con el proyecto %s no toca nada, y lo dice', async (_, folder) => {
     open = folder;
     await service.convertTimelineVideo(target);

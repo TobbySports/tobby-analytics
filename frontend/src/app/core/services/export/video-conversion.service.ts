@@ -15,6 +15,7 @@ import { BlockingPopupService } from '../blocking-popup.service';
 import { FileDialogService } from '../file-dialog.service';
 import { OrganizerService } from '../organizer/organizer.service';
 import type { OrganizerElement } from '../../utils/organizer/organizer-item.utils';
+import { probedSize } from '../../utils/video-media.utils';
 import { trimEndChars } from '../../utils/trim-chars.utils';
 import { joinPath } from '../../libs/path';
 import type { TimelineMedia } from '../../models/database/media.model';
@@ -168,7 +169,7 @@ export class VideoConversionService {
       if (result.status !== 'finished') throw new Error(result.message ?? 'No se pudo recortar el video');
       const probe = await invoke<MediaProbe>('probe_media', { path: conversion.outputPath });
       // Otro medio: deshacer vuelve al video de antes con su análisis intacto.
-      const mediaId = generateObjectId();
+      const mediaId = `media-${generateObjectId()}`;
       if (this._openDatabase(target.workspace)) await this._carryAnalysis(target.workspace.folderPath, media, mediaId, conversion.outputPath, range.fileFrom, probe.durationMs);
       const used = this._useTrimmed(target.workspace, timeline._id, conversion.outputPath, range, probe, mediaId);
       this._notifyDone('Video recortado', conversion.outputPath, used);
@@ -212,8 +213,8 @@ export class VideoConversionService {
         const length = probe.durationMs || m.video.length;
         Object.assign(m.video, {
           filePath: path, exists: true, isChecked: false, needsConversion: false, warnConversion: false, isConverted: false,
-          hasVideo: probe.hasVideo, hasAudio: probe.hasAudio, width: probe.width || m.video.width, height: probe.height || m.video.height,
-          rotation: probe.rotation ?? 0, fps, length, frames: Math.round((length / 1000) * fps), dateUpdate: Date.now(),
+          hasVideo: probe.hasVideo, hasAudio: probe.hasAudio, ...probedSize(probe, m.video),
+          fps, length, frames: Math.round((length / 1000) * fps), dateUpdate: Date.now(),
         });
       });
       return next;
@@ -259,10 +260,8 @@ export class VideoConversionService {
             isConverted: true,
             hasVideo: probe.hasVideo,
             hasAudio: probe.hasAudio,
-            width: probe.width || media.video.width,
-            height: probe.height || media.video.height,
             // Al copiar sin recodificar, el archivo nuevo conserva el giro.
-            rotation: probe.rotation ?? 0,
+            ...probedSize(probe, media.video),
             dateUpdate: Date.now(),
           });
         }
@@ -304,7 +303,7 @@ export class VideoConversionService {
     Object.assign(video, {
       filePath: `${VideosPath}/${outputPath.slice(outputPath.lastIndexOf('/') + 1)}`,
       exists: true, isChecked: true, needsConversion: false, warnConversion: false, isConverted: true,
-      hasVideo: probe.hasVideo, hasAudio: probe.hasAudio, width: probe.width || video.width, height: probe.height || video.height, rotation: probe.rotation ?? 0,
+      hasVideo: probe.hasVideo, hasAudio: probe.hasAudio, ...probedSize(probe, video),
       fps, length: probe.durationMs, frames: Math.round((probe.durationMs / 1000) * fps),
       // Tiempo del archivo = tiempo de la secuencia + fromTime: el archivo empieza en el tramo.
       fromTime: -range.from, fromFrame: -Math.round((range.from / 1000) * fps),

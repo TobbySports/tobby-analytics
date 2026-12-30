@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { displaySize, isTurned } from '../../../utils/video-rotation';
+import { isTurned } from '../../../utils/video-rotation';
 import type { AnnotationBaseRendererOptions } from '../../../factories/rendering/annotation-base-options.factory';
 import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import { BaseObjectRenderer, RenderingContext, type VideoFrameSourceLike } from '../base-object.renderer';
@@ -478,9 +478,8 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
       this.markRenderAsDirty();
       return;
     }
-    // Los cuadros llegan ya derechos (el navegador y FFmpeg aplican el giro del archivo): solo cambia la forma.
-    const { width, height } = displaySize(video);
-    const mediaAspectRatio = width / height;
+    // Los cuadros llegan ya derechos (el navegador y FFmpeg aplican el giro del archivo) y las medidas son las que se ven.
+    const mediaAspectRatio = video.width / video.height;
     const fit = fitMediaInCanvas(this.renderEngine.getAspectRatio(), mediaAspectRatio);
     const root = this.rootGroupObject.position;
     const anchor = this.groupObject.position;

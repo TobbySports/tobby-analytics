@@ -144,6 +144,6 @@ it('cancelar mientras arranca corta el proceso en cuanto existe', async () => {
 });
 
 it('un video grabado de lado se exporta con la forma en que se ve', () => {
-  const t = timeline('a', {}, { width: 1080, height: 1920, rotation: -90 });
+  const t = timeline('a', {}, { width: 1920, height: 1080, rotation: 270 });
   expect(outputSize(settings(), [item(t)])).toEqual({ width: 1920, height: 1080 });
 });

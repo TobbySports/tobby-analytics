@@ -65,7 +65,7 @@ export class PlayerTracksOverlay {
   /** Cajas dibujadas en el último cuadro (para saber qué jugador hay bajo el puntero). */
   private _last: readonly PlayerTrackBox[] = [];
 
-  constructor(private readonly _source: PlayerTrackSource, private readonly _textFactory: TextMeshFactory) {
+  constructor(private readonly _source: PlayerTrackSource, private readonly _textFactory: TextMeshFactory, private readonly _onReady: () => void = () => {}) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(this._positions, 3).setUsage(THREE.DynamicDrawUsage));
     geometry.setAttribute('color', new THREE.BufferAttribute(this._colors, 3).setUsage(THREE.DynamicDrawUsage));
@@ -150,6 +150,8 @@ export class PlayerTracksOverlay {
         (label.material as THREE.Material).depthTest = false;
         this._labels.set(box.id, label);
         this._group.add(label);
+        // Los números se preparan aparte: en pausa no saldrían hasta el siguiente repintado.
+        label.sync(() => this._onReady());
       }
       if (label.text !== box.label) label.text = box.label;
       if (label.color !== box.color) label.color = box.color;

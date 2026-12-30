@@ -403,8 +403,8 @@ describe('VideoRenderer', () => {
     const rotated = createVideo(media(1920, 1080, 90), null).video.mesh;
     // La imagen llega ya derecha: girarla aquí la dejaría de lado.
     expect(rotated.rotation.z).toBe(0);
-    // Queda vertical (9:16): alto completo.
-    expect(rotated.scale.x).toBeCloseTo(9 / 16);
+    // Las medidas del medio ya son las que se ven.
+    expect(rotated.scale.x).toBeCloseTo(16 / 9);
     expect(rotated.scale.y).toBeCloseTo(1);
   });
 
@@ -707,6 +707,17 @@ describe('conexion con el reproductor', () => {
     alt('dragstart', { x: 0, y: 0 });
     alt('dragend', { x: 0.2, y: 0 });
     expect(duplicate.mock.calls[0][1]).toBeCloseTo(0.1);
+    controller.tearDown();
+  });
+
+  it('si la misma secuencia pasa a otro medio (video recortado), se muestra el nuevo', () => {
+    const { controller, timelines } = canvasFor();
+    const next = timeline('t1');
+    next.timeline.medias[0].id = 'm-recortado';
+    timelines.next(next);
+    const video = document.createElement('video');
+    controller.setMediaElement('m-recortado', video);
+    expect(controller.videoRenderers.map((renderer) => [renderer.mediaId, (renderer as any)._element === video])).toEqual([['m-recortado', true]]);
     controller.tearDown();
   });
 

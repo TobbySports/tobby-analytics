@@ -979,7 +979,10 @@ export class PlaybackCanvasController {
   /** Muestra (con una fuente) u oculta (null) las cajas del tracking de jugadores sobre el video. */
   setPlayerTrackSource(source: PlayerTrackSource | null): void {
     this._playerTracks?.destroy();
-    this._playerTracks = source ? new PlayerTracksOverlay(source, this._context.createTextMesh ?? createTroikaText) : null;
+    this._playerTracks = source ? new PlayerTracksOverlay(source, this._context.createTextMesh ?? createTroikaText, () => {
+      this.engine.markRenderAsDirty();
+      this.engine.render();
+    }) : null;
     this._updatePlayerTracks();
     this.engine.markRenderAsDirty();
     this.engine.render();
@@ -1804,7 +1807,8 @@ export class PlaybackCanvasController {
 
   private _onWorkspaceTimeline(workspaceTimeline: WorkspaceTimeline | null): void {
     const timeline = workspaceTimeline?.timeline ?? null;
-    const key = workspaceTimeline ? `${workspaceTimeline.workspace.id}|${timeline?._id}` : null;
+    // Al recortar el video, la misma secuencia pasa a otro medio: también se rehace.
+    const key = workspaceTimeline ? [workspaceTimeline.workspace.id, timeline?._id, ...(timeline?.medias ?? []).map((media) => media.id)].join('|') : null;
     this.engine.setBackgroundColor(timeline?.backgroundColor ?? '#000000');
     if (key === this._timelineId) {
       this.engine.updateMedias();
