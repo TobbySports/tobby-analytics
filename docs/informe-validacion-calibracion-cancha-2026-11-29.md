@@ -216,8 +216,8 @@ Desde la raíz de `tobby-analytics`:
 
 ```powershell
 python tools\field-calibration-qa\summarize.py `
-  --truth "C:\Users\eyner\Documents\Pruebas detectores Tobby\cancha\prueba-calibracion\con-verdad.json" `
-  --videos "C:\Users\eyner\Documents\Pruebas detectores Tobby\cancha\prueba-calibracion\resultados.json" `
+  --truth "<carpeta de pruebas>\prueba-calibracion\con-verdad.json" `
+  --videos "<carpeta de pruebas>\prueba-calibracion\resultados.json" `
   --temporal tools\field-calibration-qa\temporal-results-2026-11-29.json `
   --output tools\field-calibration-qa\benchmark-summary-2026-11-29.json
 ```

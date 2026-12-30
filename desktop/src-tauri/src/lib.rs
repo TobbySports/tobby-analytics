@@ -198,6 +198,7 @@ pub fn run() {
             services::tracking::field_calibration::field_calibration_save_manual,
             services::tracking::field_calibration::field_calibration_improve_frame,
             services::tracking::field_calibration::field_calibration_repropagate,
+            services::tracking::field_calibration::field_calibration_trim,
             services::tracking::surface::surface_import_json,
             services::tracking::surface::surface_read,
             recording::recording_start,

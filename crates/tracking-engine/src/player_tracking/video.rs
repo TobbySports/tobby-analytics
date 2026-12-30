@@ -316,23 +316,38 @@ pub fn still_frame(mut ffmpeg: Command, video: &Path, seconds: f64, [width, heig
     (out.stdout.len() == width * height * 3).then_some(out.stdout)
 }
 
-/// Ancho y alto del primer flujo de video segun ffprobe.
+/// Ancho y alto con que se ve el primer flujo de video: los celulares graban de lado y anotan el
+/// giro, y FFmpeg entrega los cuadros ya girados.
 pub fn probe_size(mut ffprobe: Command, video: &Path) -> std::io::Result<(usize, usize)> {
     let out = ffprobe
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate", "-of", "default=nw=1"])
         .arg(video)
         .output()?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut parts = text.trim().split(',').map(|p| p.trim().parse::<usize>());
-    match (parts.next(), parts.next()) {
-        (Some(Ok(w)), Some(Ok(h))) if w > 0 && h > 0 => Ok((w, h)),
-        _ => Err(std::io::Error::other(format!("ffprobe no dio el tamano del video: {}", text.trim()))),
-    }
+    display_size(&text).ok_or_else(|| std::io::Error::other(format!("ffprobe no dio el tamano del video: {}", text.trim())))
+}
+
+/// Lee `width=`, `height=` y el giro (`rotation=` o, en archivos viejos, `TAG:rotate=`).
+pub fn display_size(text: &str) -> Option<(usize, usize)> {
+    let value = |key: &str| text.lines().find_map(|line| line.trim().strip_prefix(key)).and_then(|v| v.trim().parse::<f64>().ok());
+    let (width, height) = (value("width=")? as usize, value("height=")? as usize);
+    let turn = value("rotation=").or_else(|| value("TAG:rotate=")).unwrap_or(0.0);
+    let sideways = (turn.abs() % 180.0 - 90.0).abs() < 1.0;
+    (width > 0 && height > 0).then_some(if sideways { (height, width) } else { (width, height) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_video_grabado_de_lado_mide_como_se_ve() {
+        assert_eq!(display_size("width=1280\nheight=720\n"), Some((1280, 720)));
+        assert_eq!(display_size("width=720\nheight=1280\nrotation=-90\n"), Some((1280, 720)));
+        assert_eq!(display_size("width=720\nheight=1280\nTAG:rotate=270\n"), Some((1280, 720)));
+        assert_eq!(display_size("width=1280\nheight=720\nrotation=180\n"), Some((1280, 720)));
+        assert_eq!(display_size("N/A"), None);
+    }
 
     #[test]
     fn cada_medida_cae_en_un_cuadro_del_video() {

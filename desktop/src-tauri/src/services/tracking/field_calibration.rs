@@ -1134,26 +1134,62 @@ fn persist(path: &Path, file: &FieldCalibrationFile) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let temporary = path.with_extension(format!(
-        "{}.tmp",
-        path.extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("json")
-    ));
-    {
-        // Directo al disco, sin armar antes una copia entera en memoria (un partido
-        // completo son decenas de MB de JSON).
-        use std::io::Write;
-        let mut out = std::io::BufWriter::new(
-            std::fs::File::create(&temporary).map_err(|error| error.to_string())?,
-        );
-        serde_json::to_writer(&mut out, file).map_err(|error| error.to_string())?;
-        out.flush().map_err(|error| error.to_string())?;
+    // Directo al disco, sin armar antes una copia entera en memoria (un partido completo son
+    // decenas de MB de JSON). El anterior sigue ahi hasta que el nuevo esta escrito.
+    core_db::workspace::replace_file(path, |out| {
+        serde_json::to_writer(out, file).map_err(std::io::Error::from)
+    })
+    .map_err(|error| error.to_string())
+}
+
+/// La calibracion de un video que empieza `shift_ms` mas tarde y dura `length_ms`: la misma cancha,
+/// con las horas y los numeros de cuadro del archivo nuevo. `None` si ahi no queda nada medido.
+fn trimmed(mut file: FieldCalibrationFile, shift_ms: f64, length_ms: f64) -> Option<FieldCalibrationFile> {
+    let sampling = Sampling::of_file(&file);
+    let first = ((shift_ms - sampling.start_ms) * sampling.fps / 1_000.0 - 1.0e-6).ceil().max(0.0) as usize;
+    let start_ms = sampling.time_ms(first) - shift_ms;
+    let end_ms = (file.end_ms - shift_ms).min(length_ms);
+    if end_ms <= start_ms {
+        return None;
     }
-    if path.exists() {
-        std::fs::remove_file(path).map_err(|error| error.to_string())?;
+    let count = ((end_ms - start_ms) * sampling.fps / 1_000.0 - 1.0e-6).ceil().max(1.0) as usize;
+    let first = first as u32;
+    let last = first + count as u32 - 1;
+    file.frames.retain(|frame| (first..=last).contains(&frame.frame_index));
+    if file.frames.is_empty() {
+        return None;
     }
-    std::fs::rename(temporary, path).map_err(|error| error.to_string())
+    for frame in &mut file.frames {
+        frame.timestamp_ms = (f64::from(frame.timestamp_ms) - shift_ms).round().max(0.0) as u32;
+        frame.frame_index -= first;
+    }
+    file.shots.retain(|shot| shot.last_frame >= first && shot.first_frame <= last);
+    for shot in &mut file.shots {
+        shot.first_frame = shot.first_frame.max(first) - first;
+        shot.last_frame = shot.last_frame.min(last) - first;
+    }
+    file.alignment.retain(|check| f64::from(check.timestamp_ms) >= shift_ms && f64::from(check.timestamp_ms) - shift_ms <= end_ms);
+    for check in &mut file.alignment {
+        check.timestamp_ms = (f64::from(check.timestamp_ms) - shift_ms).round() as u32;
+    }
+    (file.start_ms, file.end_ms, file.fps) = (start_ms, end_ms, sampling.fps);
+    // El recorte recodifica el video: de cada medida queda su hora, no su cuadro exacto.
+    file.source_rate = None;
+    file.images = String::new();
+    file.replaced = None;
+    refresh_counts(&mut file);
+    Some(file)
+}
+
+/// Al recortar el video de una secuencia, su cancha pasa al archivo nuevo. `false` si no habia.
+#[tauri::command(async)]
+pub fn field_calibration_trim(from: String, to: String, video_path: String, shift_ms: f64, length_ms: f64) -> Result<bool, String> {
+    let Some(file) = read_existing(Path::new(&from))?.and_then(|file| trimmed(file, shift_ms, length_ms)) else {
+        return Ok(false);
+    };
+    let metadata = std::fs::metadata(&video_path).map_err(|error| error.to_string())?;
+    let file = FieldCalibrationFile { video_bytes: metadata.len(), video_modified_ms: modified_millis(&metadata), video_path, ..file };
+    persist(Path::new(&to), &file).map(|()| true)
 }
 
 fn upsert_by_priority(file: &mut FieldCalibrationFile, frame: CalibrationFrame) -> bool {
@@ -2491,6 +2527,9 @@ fn run<R: Runtime>(
         replaced: None,
         frames,
     };
+    // Lo corregido a mano mientras se calibraba ya esta en el archivo: tambien se conserva.
+    let corrected = fixed_anchors_for(read_existing(output_path)?, &key, &sampling, &geometry);
+    fixed_anchors.extend(corrected.into_iter().filter(|(_, anchor)| anchor.frame.source == CalibrationSource::Manual));
     apply_manual_anchors(&mut file, &fixed_anchors, &sidecar)?;
     refresh_counts(&mut file);
     persist(output_path, &file)?;
@@ -2539,7 +2578,11 @@ pub fn field_calibration_start<R: Runtime>(
                 let waiting = "en espera: se está calibrando la cancha de otra secuencia";
                 emit(&app, &request, FieldCalibrationStatus::Running, 0.0, Some(waiting.into()));
             });
-            let result = if turn.is_some() { run(&app, &request, &cancel) } else { Ok(Outcome::Canceled) };
+            // Un panico no debe dejar la calibracion «en curso» para siempre.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if turn.is_some() { run(&app, &request, &cancel) } else { Ok(Outcome::Canceled) }
+            }))
+            .unwrap_or_else(|_| Err("fallo inesperado al calibrar la cancha".into()));
             drop(turn);
             match result {
                 Ok(Outcome::Finished(message)) => emit(
@@ -3000,6 +3043,13 @@ mod tests {
             replaced: None,
             frames: vec![anchor],
         };
+        // Recortado desde el segundo 540: la misma medida, con la hora y el numero del archivo nuevo.
+        let cut = super::trimmed(file.clone(), 540_000.0, 5_000.0).unwrap();
+        assert_eq!((cut.start_ms, cut.end_ms), (0.0, 5_000.0));
+        assert_eq!((cut.frames[0].frame_index, cut.frames[0].timestamp_ms), (53, 4_240));
+        assert_eq!(cut.confirmed_anchors, 1);
+        assert!(super::trimmed(file.clone(), 545_000.0, 1_000.0).is_none());
+
         let key = CalibrationCacheKey {
             video_path: "video.mp4".into(),
             video_bytes: 123,
