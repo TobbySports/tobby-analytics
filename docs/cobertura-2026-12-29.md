@@ -1,6 +1,12 @@
 # Qué está hecho y qué está probado en Tobby
 
+Última revisión: [auditoría ampliada del 30 de diciembre](auditoria-ampliada-2026-12-30.md). S7-01 ya pasa sus regresiones con `LatestRead`; siguen abiertos los hallazgos nuevos A2-01 a A2-03 de borrado y recursos. La nota posterior sobre S7-01 abierto representa la primera revisión del día, no su estado final.
+
+Después de esa auditoría, el mismo 30 de diciembre, se corrigieron S7-01 y A2-01 a A2-03, con pruebas en `field-tracking-reads.spec.ts`, `automated-tracking-data.spec.ts` y `silent-failures.spec.ts`. A2-01 a A2-03 se comprobaron además en Tobby, con una copia de un proyecto: archivo bloqueado, tramo a medias y exportación normal y rápida sin una imagen. S7-01 solo tiene pruebas automáticas. Siguen abiertos A2-04 (límites iguales en Superficie) y que la exportación no avisa si el archivo de jugadores o de cancha está dañado.
+
 Estado al 29 de diciembre de 2026. Sustituye los «Hecho» sueltos de los informes anteriores.
+
+Actualización del 30 de diciembre: la [auditoría de siete puntos](auditoria-siete-puntos-2026-12-30.md) confirma las correcciones revisadas con 293 pruebas existentes correctas, pero reproduce dos carreras de lectura de calibración del mismo medio (S7-01). El aislamiento entre copias sigue cubierto; no implica que todas las operaciones simultáneas ni toda invalidación de calibración estén cerradas. Véanse allí el alcance, reproducer y validaciones físicas pendientes.
 
 **Cómo leer las columnas**
 
