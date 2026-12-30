@@ -1,31 +1,23 @@
-// Portado de Metrica Nexus: core/models/coding/search-query.model.ts
-export { SetOperator, InterSetOperator, TimeOperator, SearchTermType, SearchExpressionKind, TextMatchMode };
-enum TextMatchMode {
-  Exact = 'exact',
-  Contains = 'contains',
+/** Qué se busca en los eventos. */
+export enum SearchTermType {
+  Code = 'code', Tag = 'tag', TagGroup = 'tag-group', Note = 'note', TimeFrom = 'time-from', TimeUntil = 'time-until',
 }
-enum SetOperator {
-  All = 'ALL',
-  One = 'ONE',
-  None = 'NONE',
+
+/** Cómo se compara un texto. */
+export enum TextMatchMode {
+  Exact = 'exact', Contains = 'contains',
 }
-enum InterSetOperator {
-  And = 'AND',
-  Or = 'OR',
+
+/** Cuántos términos de un conjunto debe cumplir el evento. */
+export enum SetOperator {
+  All = 'ALL', One = 'ONE', None = 'NONE',
 }
-enum SearchTermType {
-  Code = 'code',
-  Tag = 'tag',
-  TagGroup = 'tag-group',
-  Note = 'note',
-  TimeFrom = 'time-from',
-  TimeUntil = 'time-until',
+
+/** Cómo se unen dos conjuntos. */
+export enum InterSetOperator {
+  And = 'AND', Or = 'OR',
 }
-enum TimeOperator {
-  TimeFrom = 'time-from',
-  TimeUntil = 'time-until',
-}
-enum SearchExpressionKind {
-  Set = 'set',
-  Group = 'group',
+
+export enum SearchExpressionKind {
+  Set = 'set', Group = 'group',
 }

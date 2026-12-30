@@ -218,7 +218,7 @@ describe('Codificacion por timeline', () => {
     expect(createBaseRendererOptions().position.x.value).toBe(0);
   });
 
-  it('fusiona los eventos superpuestos de cada código en uno (como Metrica), en un paso de deshacer', async () => {
+  it('fusiona los eventos superpuestos de cada código en uno, en un paso de deshacer', async () => {
     service.addCode('Pase');
     service.addCode('Tiro');
     const [pase, tiro] = service.codes();

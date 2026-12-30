@@ -24,7 +24,7 @@ export interface ClipRecordingState {
 }
 
 
-/** Atajos que NO cortan la grabación (moverse por el vídeo, R y S), como en Metrica. */
+/** Atajos que NO cortan la grabación (moverse por el vídeo, R y S). */
 const RecordingShortcuts: Shortcut[] = [
   PlaybackShortcutAction.Forward1Frame, PlaybackShortcutAction.Forward1Second, PlaybackShortcutAction.Forward5Seconds, PlaybackShortcutAction.Forward15Seconds,
   PlaybackShortcutAction.Backward1Frame, PlaybackShortcutAction.Backward1Second, PlaybackShortcutAction.Backward5Seconds, PlaybackShortcutAction.Backward15Seconds,

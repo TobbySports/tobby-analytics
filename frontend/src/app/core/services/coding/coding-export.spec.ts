@@ -11,7 +11,7 @@ import { CodingService } from './coding.service';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const ref = { workspaceId: 'ws', _id: 'timeline-1' };
 
-describe('Exportar e importar codificación (como Metrica)', () => {
+describe('Exportar e importar codificación', () => {
   let db: WorkspaceDatabases;
   let service: CodingService;
   let written: Record<string, string>;

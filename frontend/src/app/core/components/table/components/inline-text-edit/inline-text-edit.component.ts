@@ -4,7 +4,7 @@ import { Component, ElementRef, OnDestroy, input, output, signal, viewChild } fr
 export const RenameClickDelayMs = 300;
 
 /**
- * Texto de una celda que se edita en el lugar (como en Metrica): clic sobre
+ * Texto de una celda que se edita en el lugar: clic sobre
  * la fila ya elegida (sin que sea doble clic) abre el campo; Enter o salir
  * guarda, Escape cancela. Solo avisa si el texto cambió.
  */

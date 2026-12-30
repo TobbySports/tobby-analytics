@@ -288,7 +288,7 @@ export class BlockingPopupComponent {
         return;
       }
       this._previousFocus ??= document.activeElement as HTMLElement | null;
-      // Como en Metrica: con una ventana bloqueante no corren los atajos de la app.
+      // Con una ventana bloqueante no corren los atajos de la app.
       if (!this._pausedShortcuts && this._shortcuts.isActive) {
         this._shortcuts.stop();
         this._pausedShortcuts = true;

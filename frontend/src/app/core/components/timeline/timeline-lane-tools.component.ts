@@ -3,7 +3,7 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import type { IconName } from '../../../shared/ui/icons';
 import { timelineShortcutLabel, type TimelineLaneToolId, type TimelineLaneTools } from './timeline.component';
 
-/** Botones de la columna de códigos, como los de Metrica: pad, filtro, códigos vacíos y elemento nuevo. */
+/** Botones de la columna de códigos: pad, filtro, códigos vacíos y elemento nuevo. */
 @Component({
   selector: 'tb-lane-tools',
   changeDetection: ChangeDetectionStrategy.OnPush,

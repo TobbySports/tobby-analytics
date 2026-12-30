@@ -228,7 +228,7 @@ pub async fn capture_device_list() -> Result<Vec<CaptureDevice>, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Formatos de un dispositivo, ya ordenados y sin duplicados (como Metrica).
+/// Formatos de un dispositivo, ya ordenados y sin duplicados.
 #[tauri::command]
 pub async fn capture_device_settings(
     name: String,

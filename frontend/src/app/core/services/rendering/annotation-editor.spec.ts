@@ -856,7 +856,7 @@ describe('ajustar y alinear tiempos', () => {
   });
 });
 
-describe('pausas (como Metrica)', () => {
+describe('pausas', () => {
   it('agregar una pausa corre lo de después, alarga lo que la contiene y la secuencia; deshacer vuelve todo', async () => {
     db.updateMany(DatabaseType.Timeline, ['tl'], [{ ...db.getById(DatabaseType.Timeline, 'tl')!, start: 0, end: 60_000, length: 60_000 }]);
     target = { workspace: db.workspace, timeline: db.getById(DatabaseType.Timeline, 'tl')! };

@@ -1,12 +1,9 @@
-// Portado de Metrica Nexus: core/models/rendering/animations/animation-type.model.ts
-export { AnimationType, AnimationTimeType };
-enum AnimationType {
-  In = 'in',
-  Loop = 'loop',
-  Out = 'out',
-  Disposable = 'disposable',
+/** Cuándo corre una animación: al entrar, todo el tiempo, al salir o una sola vez. */
+export enum AnimationType {
+  In = 'in', Loop = 'loop', Out = 'out', Disposable = 'disposable',
 }
-enum AnimationTimeType {
-  Playback = 'playback',
-  AccumulatedTime = 'accumulated-time',
+
+/** Con qué reloj avanza: el del video o el suyo. */
+export enum AnimationTimeType {
+  Playback = 'playback', AccumulatedTime = 'accumulated-time',
 }

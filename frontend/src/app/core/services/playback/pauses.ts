@@ -1,4 +1,4 @@
-// Pausas de una secuencia (como en Metrica): durante una pausa el video queda
+// Pausas de una secuencia: durante una pausa el video queda
 // quieto en el cuadro donde empieza y el reloj de la secuencia sigue. Todo lo
 // que viene después se corre: el tiempo del video es el de la secuencia menos
 // las pausas que ya pasaron.
@@ -9,7 +9,7 @@ export interface SequencePause {
   end: number;
 }
 
-/** Duración por defecto de una pausa nueva (como Metrica). */
+/** Duración por defecto de una pausa nueva. */
 export const DefaultPauseMs = 5000;
 
 /** Ordenadas, sin vacías ni superpuestas (si se pisan, se unen). */

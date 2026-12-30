@@ -146,7 +146,7 @@ describe('captura de Live: fuente recordada', () => {
     fixture.destroy();
   });
 
-  it('la primera vez ya vienen elegidos la primera cámara, su formato y el primer micrófono (como Metrica)', async () => {
+  it('la primera vez ya vienen elegidos la primera cámara, su formato y el primer micrófono', async () => {
     setup();
     const fixture = await ready();
     const cmp = fixture.componentInstance as any;
@@ -359,7 +359,7 @@ describe('captura de Live: grabar', () => {
     expect(live['closeSource']).not.toHaveBeenCalled();
   });
 
-  it('terminar pide confirmación (como Metrica); si se cancela, la grabación sigue', async () => {
+  it('terminar pide confirmación; si se cancela, la grabación sigue', async () => {
     const { live, popups } = setup({ selection: SAVED_CAMERA, stopAnswer: '' });
     const fixture = await ready();
     await (fixture.componentInstance as any).startRecording();

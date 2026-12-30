@@ -1,12 +1,4 @@
-// Portado de Metrica Nexus: core/models/capture.model.ts
-export { CaptureSourceType, CaptureVideoEncodingMode };
-enum CaptureVideoEncodingMode {
-  Automatic = 'automatic',
-  Manual = 'manual',
-}
-enum CaptureSourceType {
-  Device = 'device',
-  Streaming = 'streaming',
-  Server = 'server',
-  Coding = 'coding',
+/** De dónde llega la imagen de una captura. */
+export enum CaptureSourceType {
+  Device = 'device', Streaming = 'streaming', Server = 'server',
 }

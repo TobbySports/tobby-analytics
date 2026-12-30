@@ -1,7 +1,4 @@
-// Portado de Metrica Nexus: core/models/showcase.model.js
+/** A qué lado van los paneles de Presentación. */
 export enum LayoutPosition {
-  Left = 'left',
-  Right = 'right',
-  Both = 'both',
-  Hidden = 'hidden',
+  Left = 'left', Right = 'right', Both = 'both', Hidden = 'hidden',
 }

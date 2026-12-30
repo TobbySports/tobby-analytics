@@ -1,5 +1,5 @@
 /**
- * Protocolo común de edición de los controles (como en Nexus): cada gesto
+ * Protocolo común de edición de los controles: cada gesto
  * del usuario empieza (`start`), muestra el resultado en vivo (`preview`) y
  * termina guardando (`end`) o volviendo atrás (`cancel`). Quien escucha
  * previsualiza sin guardar y guarda una sola vez al terminar, así cada gesto

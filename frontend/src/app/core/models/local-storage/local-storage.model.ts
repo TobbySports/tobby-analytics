@@ -1,21 +1,7 @@
-// Portado de Metrica Nexus: core/models/local-storage/local-storage.model.js
+/** Con qué nombre se guarda cada grupo de ajustes. */
 export enum LocalStorageType {
+  App = 'app', Workspaces = 'workspaces', Explorer = 'explorer', FlexibleLayout = 'flexible-layout', Visualizations = 'visualizations',
+  Coding = 'coding', Capture = 'capture', Showcase = 'showcase', Sharing = 'sharing', Hints = 'hint', ClipDescription = 'clip-description',
+  ExportVideo = 'export-video', ExportContainer = 'export-container', ExportHistory = 'export-history', OngoingMetadata = 'ongoing-metadata',
   Auth = 'auth',
-  App = 'app',
-  Workspaces = 'workspaces',
-  ClipDescription = 'clip-description',
-  ExportVideo = 'export-video',
-  ExportContainer = 'export-container',
-  ExportHistory = 'export-history',
-  FieldCalibration = 'manual-field-tracking',
-  FlexibleLayout = 'flexible-layout',
-  Visualizations = 'visualizations',
-  Hints = 'hint',
-  Capture = 'capture',
-  OngoingMetadata = 'ongoing-metadata',
-  Coding = 'coding',
-  Sharing = 'sharing',
-  Showcase = 'showcase',
-  LiveStream = 'live-stream',
-  Explorer = 'explorer',
 }

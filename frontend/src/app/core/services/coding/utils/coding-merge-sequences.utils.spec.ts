@@ -6,7 +6,7 @@ describe('nombre del código fusionado', () => {
     expect(buildMergedCodeName(['Pase', 'Tiro'])).toBe('Pase + Tiro');
   });
 
-  it('abrevia lo distinto cuando comparten palabras (como Metrica)', () => {
+  it('abrevia lo distinto cuando comparten palabras', () => {
     expect(buildMergedCodeName(['Ataque Pase', 'Ataque Tiro'])).toBe('Ataque: P + T');
   });
 

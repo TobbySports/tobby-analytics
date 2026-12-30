@@ -58,7 +58,7 @@ describe('panel Exportar', () => {
     expect(root.textContent).toContain('1 secuencia');
   });
 
-  it('exporta solo los eventos pedidos desde la codificación (como Metrica), sin la secuencia abierta', async () => {
+  it('exporta solo los eventos pedidos desde la codificación, sin la secuencia abierta', async () => {
     const timeline = TimelineDatabase.GetDefaultDocument('tl', 'ws');
     timeline.name = 'Partido';
     timeline.end = 60_000;

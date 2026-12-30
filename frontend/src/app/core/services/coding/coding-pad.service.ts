@@ -146,7 +146,7 @@ export class CodingPadService {
   readonly canPaste = computed(() => !!this.clipboard()?.items.length);
 
   private readonly elements = inject(CodingElementsService);
-  /** En pausa de captura no se marca nada (como Metrica: el modo de codificación se apaga). */
+  /** En pausa de captura no se marca nada (el modo de codificación se apaga). */
   private readonly live = inject(LiveCaptureService);
 
   private readSavedTemplates(): SavedPadTemplate[] {

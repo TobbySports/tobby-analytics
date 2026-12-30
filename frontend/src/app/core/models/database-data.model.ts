@@ -1,9 +1,4 @@
-// Portado de Metrica Nexus: core/models/database-data.model.ts
-export { DatabaseDataAction };
-enum DatabaseDataAction {
-  Add = 'add',
-  Update = 'update',
-  Remove = 'remove',
-  Load = 'load',
-  Initialized = 'initial-set',
+/** Qué acaba de pasar con unos documentos. */
+export enum DatabaseDataAction {
+  Initialized = 'initial-set', Load = 'load', Add = 'add', Update = 'update', Remove = 'remove',
 }

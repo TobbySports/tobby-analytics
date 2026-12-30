@@ -14,7 +14,7 @@ import { CodingPadService } from '../../core/services/coding/coding-pad.service'
 import { TimelineType } from '../../core/models/database/timeline.model';
 import { VideoConversionService } from '../../core/services/export/video-conversion.service';
 
-/** Filtro de la secuencia (como el de Metrica): los eventos que no pasan se ven apagados. */
+/** Filtro de la secuencia: los eventos que no pasan se ven apagados. */
 type CodingFilter = CodingFilters;
 const NoFilter: CodingFilter = DefaultCodingFilters;
 /** Brechas máximas que ofrece la referencia para fusionar (ms; `null`: sin límite). */
@@ -358,7 +358,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
   protected readonly error = signal('');
   protected readonly baseRange = signal({ start: 0, end: 60_000 });
   protected readonly focus = signal({ start: 0, end: 60_000 });
-  /** Grupos desplegados en la línea de tiempo (empiezan plegados, como en Metrica). */
+  /** Grupos desplegados en la línea de tiempo (empiezan plegados). */
   protected readonly expanded = signal<ReadonlySet<string>>(new Set());
   protected readonly mediaLabel = computed(() => {
     const target = this.drawings.target();
@@ -388,7 +388,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     const active = this.filterActive();
     const passing = this.passingEventIds();
     const played = this.coding.eventIdPlayed();
-    // Como Metrica: cada evento muestra su número dentro del código; el texto emergente dice «#n Código: orden › etiquetas».
+    // Cada evento muestra su número dentro del código; el texto emergente dice «#n Código: orden › etiquetas».
     const events = [...this.eventsByCode().values()].flatMap((list) => list.map((event, index) => {
       const lane = lanes.get(event.codeId);
       const order = String(index + 1);
@@ -412,7 +412,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
         return {
           id: item._id, kind: 'drawing' as const, label: item.name || 'Dibujo',
           start: item.startTime, end: item.endTime, ...looks.get(item._id)!, hidden: item.options?.['isVisible']?.checked === false,
-          // Como en Metrica: en la línea de tiempo sólo frena el bloqueo (grupos y visualizaciones también se mueven).
+          // En la línea de tiempo sólo frena el bloqueo (grupos y visualizaciones también se mueven).
           locked: locked.drawing || !item.options || !!item.options['isLocked']?.checked, selected: selection.has(item._id),
           parentId: item.parentId, hasChildren, expanded: expanded.has(item._id),
           transitionIn: visual.transitionIn, transitionOut: visual.transitionOut, hint: visual.hint,
@@ -448,7 +448,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     this.subscriptions.add(playback.update$.subscribe(sync));
     this.subscriptions.add(playback.seek$.subscribe(sync));
     this.subscriptions.add(playback.times$.subscribe(sync));
-    // Como Metrica: los eventos elegidos se guardan como clips con Shift+C (carpeta actual),
+    // Los eventos elegidos se guardan como clips con Shift+C (carpeta actual),
     // Alt+Shift+C (última carpeta) y Ctrl+Shift+C (lista nueva).
     this.addedShortcuts = this.shortcuts.addByScopes([ComponentType.CodingTimeline], [
       { shortcut: CodingTimelineShortcutAction.SaveAsClipToCurrentContainer, handler: () => void this.saveEvents(ContainerActionType.Current) },
@@ -610,7 +610,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Botones de la columna de códigos y acciones de los estados vacíos (como Metrica). */
+  /** Botones de la columna de códigos y acciones de los estados vacíos. */
   protected onLaneTool({ id, x, y }: TimelineLaneToolEvent): void {
     switch (id) {
       case 'record': return this.padService.editing.set(false);
@@ -867,7 +867,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
 
   protected chooseLane({ lane, additive, events }: TimelineLaneEvent): void {
     if (events) {
-      // Como Metrica: Ctrl+clic elige los eventos del código; con Mayús los suma (o los quita si ya estaban todos).
+      // Ctrl+clic elige los eventos del código; con Mayús los suma (o los quita si ya estaban todos).
       const own = this.coding.events().filter((event) => event.codeId === lane.id).map((event) => event._id);
       const current = this.coding.selectedEventIds();
       if (!additive) return this.selectEventsOnly(own);
@@ -888,7 +888,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     }
   }
 
-  // -- Clic derecho y atajos (como Metrica) ---------------------------------------------
+  // -- Clic derecho y atajos ---------------------------------------------
 
   protected openMenu({ item, time, x, y, track, laneId }: TimelineMenuEvent): void {
     const key = (command: TimelineCommand) => timelineShortcutLabel(command);
@@ -1100,7 +1100,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
           this.coding.selectCodes([created]);
           // Un código nuevo no tiene eventos: con los vacíos ocultos no se vería.
           if (this.hideEmptyCodes()) this.toggleHideEmptyCodes();
-          // Como Metrica: la vista baja hasta el código nuevo (después de dibujar su fila).
+          // La vista baja hasta el código nuevo (después de dibujar su fila).
           setTimeout(() => this.timelineView()?.reveal(created));
         });
       }
@@ -1185,7 +1185,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** «Actualizar preset» solo para un dibujo elegido, sin padre, que vino de un preset guardado (como Metrica). */
+  /** «Actualizar preset» solo para un dibujo elegido, sin padre, que vino de un preset guardado. */
   private updatePresetEligible(item: TimelineItem | null): boolean {
     if (!item || item.kind !== 'drawing' || this.drawings.selection().length !== 1) return false;
     const doc = this.drawings.items().find((d) => d._id === item.id);
@@ -1428,13 +1428,13 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       case 'deselect': return this.drawings.select([]);
       case 'group':
       case 'group-standard': return this.run(() => { if (this.drawings.canGroup()) this.drawings.group(); });
-      // El padre es el del menú o, con el teclado, el primero que se eligió (como Metrica).
+      // El padre es el del menú o, con el teclado, el primero que se eligió.
       case 'group-parental': return this.run(() => { const parent = item?.id ?? ids[0]; if (this.drawings.canGroupParental(parent)) this.drawings.groupParental(parent); });
       case 'ungroup': return this.run(() => { if (this.drawings.canUngroup()) this.drawings.ungroup(); });
       case 'locked': return this.run(() => this.editor.setLocked(target, ids, !locked));
       case 'expand':
       case 'collapse': {
-        // El menú muestra uno u otro; con el teclado, sólo si el elegido está al revés (como Metrica).
+        // El menú muestra uno u otro; con el teclado, sólo si el elegido está al revés.
         const bar = item ?? (ids.length === 1 ? this.items().find((candidate) => candidate.id === ids[0]) : null);
         if (bar?.hasChildren && (item || !!bar.expanded === (id === 'collapse'))) this.toggleExpand(bar);
         return;
@@ -1450,7 +1450,7 @@ export class TimelinePanelComponent implements OnInit, OnDestroy {
       case 'snapOut': return this.run(() => { if (ids.length) this.editor.setEdges(target, ids, null, this.time()); });
       case 'alignIn':
       case 'alignOut': {
-        // Como Metrica: la referencia es el primero de la selección.
+        // La referencia es el primero de la selección.
         const first = this.drawings.items().find((doc) => doc._id === ids[0]);
         if (!first || ids.length < 2) return;
         return this.run(() => this.editor.setEdges(target, ids, id === 'alignIn' ? first.startTime : null, id === 'alignOut' ? first.endTime : null));

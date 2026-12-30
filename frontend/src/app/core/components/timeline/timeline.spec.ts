@@ -267,7 +267,7 @@ describe('línea de tiempo', () => {
   });
 });
 
-describe('línea de tiempo: ratón y selección (como Metrica)', () => {
+describe('línea de tiempo: ratón y selección', () => {
   function setup(items: TimelineItem[]) {
     const fixture = TestBed.createComponent(TimelineComponent);
     fixture.componentRef.setInput('items', items);
@@ -352,7 +352,7 @@ describe('línea de tiempo: ratón y selección (como Metrica)', () => {
   });
 });
 
-describe('línea de tiempo: rueda, zoom y tramo (como Metrica)', () => {
+describe('línea de tiempo: rueda, zoom y tramo', () => {
   function setup(end = 10_000) {
     const fixture = TestBed.createComponent(TimelineComponent);
     fixture.componentRef.setInput('start', 0);
@@ -383,7 +383,7 @@ describe('línea de tiempo: rueda, zoom y tramo (como Metrica)', () => {
     expect(c.zoom()).toBe(24);
   });
 
-  it('Zoom 100% muestra todo el video y los atajos (como Metrica) sólo actúan con el ratón encima', () => {
+  it('Zoom 100% muestra todo el video y los atajos sólo actúan con el ratón encima', () => {
     const { fixture, c, root } = setup(5_400_000); // 90 minutos
     (root.querySelector('[aria-label="Más opciones de la línea de tiempo"]') as HTMLButtonElement).click();
     fixture.detectChanges();
@@ -456,7 +456,7 @@ describe('línea de tiempo: rueda, zoom y tramo (como Metrica)', () => {
   });
 });
 
-describe('línea de tiempo: filas y grupos (como Metrica)', () => {
+describe('línea de tiempo: filas y grupos', () => {
   const d = (id: string, start: number, end: number, extra: Partial<TimelineItem> = {}): TimelineItem =>
     ({ id, kind: 'drawing', label: id, start, end, color: '#639', ...extra });
 
@@ -546,7 +546,7 @@ describe('línea de tiempo: filas y grupos (como Metrica)', () => {
   });
 });
 
-describe('línea de tiempo: clic derecho y atajos (como Metrica)', () => {
+describe('línea de tiempo: clic derecho y atajos', () => {
   it('los atajos sólo actúan con el ratón encima y fuera de un campo de texto', () => {
     const fixture = TestBed.createComponent(TimelineComponent);
     fixture.detectChanges();
@@ -783,7 +783,7 @@ describe('línea de tiempo: barra de zoom inferior', () => {
   });
 });
 
-describe('línea de tiempo: una fila por código (como Metrica)', () => {
+describe('línea de tiempo: una fila por código', () => {
   @Component({
     imports: [TimelineComponent],
     template: `<app-timeline [items]="items()" [lanes]="lanes()" [showTrackTabs]="false" [start]="0" [end]="10000" (laneChoose)="chosen.push($event.lane.id + ':' + $event.additive + ':' + !!$event.events)" (laneMenu)="menus.push($event.lane.id)" />`,
@@ -809,7 +809,7 @@ describe('línea de tiempo: una fila por código (como Metrica)', () => {
     const root = fixture.nativeElement as HTMLElement;
     const labels = [...root.querySelectorAll('.lane-label .lane-name')].map((el) => el.textContent?.trim());
     expect(labels).toEqual(['Pase', 'Sin eventos', 'Tiro']);
-    // Como Metrica: una fila por código, aunque sus eventos se solapen.
+    // Una fila por código, aunque sus eventos se solapen.
     expect(root.querySelectorAll('.lane').length).toBe(3);
     expect(root.querySelectorAll('.bar').length).toBe(3);
     expect(root.querySelector('.group-heading')).toBeNull();
@@ -903,7 +903,7 @@ describe('línea de tiempo: una fila por código (como Metrica)', () => {
     fixture.componentInstance.laneTool.subscribe((v) => tools.push(v.id));
     const root = fixture.nativeElement as HTMLElement;
     const buttons = [...root.querySelectorAll('tb-lane-tools button')] as HTMLButtonElement[];
-    // Grabar / Editar (como Metrica), pad, filtro, códigos vacíos y «+».
+    // Grabar / Editar, pad, filtro, códigos vacíos y «+».
     expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'true', 'false', 'false', null]);
     buttons.forEach((b) => b.click());
     (root.querySelector('.lane-empty button') as HTMLButtonElement).click();

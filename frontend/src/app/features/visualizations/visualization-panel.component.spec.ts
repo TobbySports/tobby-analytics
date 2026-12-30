@@ -9,7 +9,7 @@ import { VisualizationPanelComponent } from './visualization-panel.component';
 
 const preset = (id: string) => ({ id, name: id, groupId: null, items: [{ options: {} }] });
 
-describe('panel de visualizaciones: teclas (como Metrica)', () => {
+describe('panel de visualizaciones: teclas', () => {
   const general = vi.fn();
   const listener = () => general();
   beforeEach(() => { general.mockClear(); document.addEventListener('keydown', listener); });

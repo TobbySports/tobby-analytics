@@ -79,7 +79,7 @@ export class CodingPadComponent implements OnDestroy {
 
   protected readonly staticType = DatabaseType.CodingStatic;
 
-  /** Grabar o editar: compartido con el botón de la línea de tiempo (como Metrica). */
+  /** Grabar o editar: compartido con el botón de la línea de tiempo. */
   protected readonly editing = this.pad.editing;
 
   protected readonly intervals = signal(false);
@@ -707,7 +707,7 @@ export class CodingPadComponent implements OnDestroy {
         void this.act(() => { this.pad.remove(ids); this.selected.set([]); });
         return;
       }
-      // Como Metrica: T añade una etiqueta e I una imagen.
+      // T añade una etiqueta e I una imagen.
       const add = shortcutMatches('T', event) ? () => this.addTag() : shortcutMatches('I', event) ? () => void this.addImage() : null;
       if (add) {
         event.preventDefault();
@@ -771,7 +771,7 @@ export class CodingPadComponent implements OnDestroy {
     );
   }
 
-  /** Alt+C: vínculos delante, detrás u ocultos, uno tras otro (como Metrica). */
+  /** Alt+C: vínculos delante, detrás u ocultos, uno tras otro. */
   private linksShortcut(event: KeyboardEvent): boolean {
     if (!shortcutMatches('Alt+C', event)) return false;
     event.preventDefault();

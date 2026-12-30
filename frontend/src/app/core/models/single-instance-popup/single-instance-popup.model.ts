@@ -1,30 +1,10 @@
-// Portado de Metrica Nexus: core/models/single-instance-popup/single-instance-popup.model.ts
+/** Ventanas de las que solo puede haber una abierta. */
 export enum SingleInstancePopupType {
-  UpgradeLicense = 'upgrade-license',
-  SwitchDevice = 'switch-device',
-  SaveEventSettings = 'save-clip-settings',
-  LatestNews = 'latest-news',
-  CaptureSettings = 'capture-settings',
-  CaptureStreaming = 'capture-streaming',
-  CaptureServer = 'capture-server',
-  CodingPad = 'coding-pad',
-  FieldRadar = 'field-radar',
-  SharingSettings = 'sharing-settings',
-  MobileWelcome = 'mobile-welcome',
-  UpdateApp = 'update',
-  StartupWindow = 'startup-window',
-  Explorer = 'explorer',
-  ExplorerCreateSession = 'explorer-create-session',
-  ExplorerSaveSession = 'explorer-save-session',
-  ExplorerConfirmClose = 'explorer-confirm-close',
-  ExportVideoSettings = 'export-video-settings',
-  ExportContainerSettings = 'export-container-settings',
-  ExportInvalidItems = 'export-invalid-items',
-  ClipDescriptionSettings = 'clip-description-settings',
+  StartupWindow = 'startup-window', LatestNews = 'latest-news', UpdateApp = 'update', UpgradeLicense = 'upgrade-license',
+  SwitchDevice = 'switch-device', MobileWelcome = 'mobile-welcome', Explorer = 'explorer', ExplorerCreateSession = 'explorer-create-session',
+  ExplorerSaveSession = 'explorer-save-session', ExplorerConfirmClose = 'explorer-confirm-close', CaptureSettings = 'capture-settings',
+  CaptureStreaming = 'capture-streaming', CaptureServer = 'capture-server', CodingPad = 'coding-pad', FieldRadar = 'field-radar',
+  SharingSettings = 'sharing-settings', SaveEventSettings = 'save-clip-settings', ClipDescriptionSettings = 'clip-description-settings',
+  ExportVideoSettings = 'export-video-settings', ExportContainerSettings = 'export-container-settings', ExportInvalidItems = 'export-invalid-items',
   Rename = 'rename',
-}
-export enum StartupWindowAction {
-  CreateWorkspace = 'create-workspace',
-  OpenWorkspace = 'open-workspace',
-  OpenRecentWorkspace = 'open-recent-workspace',
 }
