@@ -1,0 +1,158 @@
+@if (item(); as doc) {
+  <div class="scroll">
+    @if (look(); as view) {
+      <section aria-label="Apariencia">
+        <header>
+          <button type="button" class="head" [attr.aria-expanded]="isOpen('look')" (click)="toggle('look')"><tb-icon name="down"/><tb-icon class="mark" name="settings"/>Apariencia</button>
+          @if (pieces().length > 1) {
+            <app-select-field class="piece" ariaLabel="Pieza que se ajusta" [value]="pieceId()" [options]="pieceOptions()" (edit)="$event.phase === 'end' && pieceId.set($event.value)"/>
+          }
+        </header>
+        @if (isOpen('look')) {
+          @if (view.shape; as shape) {
+            <div class="shapes" role="group" aria-label="Forma de la línea" [style.color]="view.colors[0]?.color">
+              @for (option of shapes; track option.id) {
+                <button type="button" [title]="option.label" [attr.aria-label]="option.label" [attr.aria-pressed]="shape.value === option.id" (click)="onShape(option.id)"><tb-mark-art [name]="option.art"/></button>
+              }
+            </div>
+          }
+          @for (control of extras(); track control.key) {
+            <app-settings-control class="extra" [def]="control.def" [values]="control.values" [value]="raw(control)" [disabled]="control.disabled"
+              (edit)="controlEdit.emit({ control, event: $event })" (choose)="controlPath.emit(control)"/>
+          }
+          @for (color of view.colors; track $index) {
+            <div class="row">
+              <span class="label"><tb-icon name="drop"/>{{ color.label }}</span>
+              <span class="value">
+                <app-color-field [ariaLabel]="color.label" [value]="color" [showHex]="true" [showOpacity]="false" [caret]="true" (edit)="onColor($index, $event)"/>
+                @if (view.single && view.colors.length > 1) {
+                  <app-number-field class="tiny" [ariaLabel]="'Opacidad de ' + color.label" [value]="color.opacity" [min]="0" [max]="100" unit="%" (edit)="onColorOpacity($index, $event)"/>
+                }
+              </span>
+            </div>
+          }
+          @if (view.opacity; as opacity) {
+            <div class="row">
+              <span class="label"><tb-icon name="opacity"/>Opacidad</span>
+              <app-number-field class="value" ariaLabel="Opacidad" [value]="opacity.value" [min]="0" [max]="100" unit="%" [slider]="true" [stepper]="true" (edit)="onOpacity($event)"/>
+            </div>
+          }
+          @if (view.thickness; as m) {
+            <div class="row">
+              <span class="label"><tb-icon name="layers"/>Grosor</span>
+              <app-number-field class="value" ariaLabel="Grosor" [value]="shown(m)" [min]="m.min" [max]="m.max" [step]="m.step" [decimals]="m.decimals" [unit]="m.unit" [slider]="true" [stepper]="true" (edit)="onMeasure('thickness', $event)"/>
+            </div>
+          }
+        }
+      </section>
+
+      @if (view.radius || view.size || onField()) {
+        <section aria-label="Geometría">
+          <header><button type="button" class="head" [attr.aria-expanded]="isOpen('shape')" (click)="toggle('shape')"><tb-icon name="down"/><tb-icon class="mark" name="shape3d"/>Geometría</button></header>
+          @if (isOpen('shape')) {
+            @if (view.radius; as m) {
+              <div class="row">
+                <span class="label"><tb-icon name="target"/>Radio</span>
+                <app-number-field class="value" ariaLabel="Radio" [value]="shown(m)" [min]="m.min" [max]="m.max" [step]="m.step" [decimals]="m.decimals" [unit]="m.unit" [stepper]="true" (edit)="onMeasure('radius', $event)"/>
+              </div>
+            }
+            @if (view.size; as m) {
+              <div class="row">
+                <span class="label"><tb-icon name="expand"/>Tamaño</span>
+                <app-number-field class="value" ariaLabel="Tamaño" [value]="shown(m)" [min]="m.min" [max]="m.max" [step]="m.step" [decimals]="m.decimals" [unit]="m.unit" [stepper]="true" (edit)="onMeasure('size', $event)"/>
+              </div>
+            }
+            @if (onField(); as field) {
+              <label class="row" [title]="field.locked ? 'Esta visualización necesita la perspectiva del campo' : !calibrated() ? 'Necesita la cancha calibrada' : field.mixed ? 'Solo algunas piezas están fijadas al campo' : 'Lo apoya en el césped, con la perspectiva de la cámara'">
+                <span class="label"><tb-icon name="pitch"/>Perspectiva 3D</span>
+                <input #box type="checkbox" [checked]="field.checked" [indeterminate]="field.mixed" [disabled]="!calibrated() || field.locked" (change)="setOnField(box.checked, box)">
+              </label>
+            }
+          }
+        </section>
+      }
+    }
+
+    @if (canFollow() || offFeet()) {
+      <section aria-label="Seguimiento">
+        <header><button type="button" class="head" [attr.aria-expanded]="isOpen('follow')" (click)="toggle('follow')"><tb-icon name="down"/><tb-icon class="mark" name="follow"/>Seguimiento</button>
+          @if (canFollow() && tracks().length && players().length > tracks().length) {
+            <app-select-field class="plus" ariaLabel="Vincular a otro jugador" value="" [options]="playerOptions('')" (edit)="$event.phase === 'end' && follow(tracks().length, $event.value)"/>
+          }
+        </header>
+        @if (isOpen('follow')) {
+          @if (canFollow()) {
+            @for (id of tracks(); track $index) {
+              <div class="player" [class.off]="!following()">
+                <span class="label"><tb-icon name="link"/><span>{{ $index ? 'y a' : 'Vincular a' }}</span></span>
+                <app-select-field ariaLabel="Jugador al que sigue" [value]="id" [options]="playerOptions(id)" (edit)="$event.phase === 'end' && follow($index, $event.value)"/>
+                <button type="button" class="linked" title="Dejar de seguir a este jugador" aria-label="Dejar de seguir a este jugador" (click)="unfollow($index)"><tb-icon name="link"/></button>
+              </div>
+            }
+            @if (!players().length) {
+              <p class="hint">Este clip todavía no tiene jugadores.
+                <button type="button" class="link" (click)="openTracking($event)">Detectar jugadores</button></p>
+            } @else if (!tracks().length) {
+              <div class="player">
+                <span class="label"><tb-icon name="link"/><span>Vincular a</span></span>
+                <app-select-field class="add" ariaLabel="Vincular a un jugador" value="" [options]="playerOptions('')" (edit)="$event.phase === 'end' && follow(0, $event.value)"/>
+              </div>
+            }
+            @if (leader()?._id === itemId() && following() && item()?.options?.['isTracking']?.checked) {
+              <button type="button" class="feet" [attr.aria-pressed]="session.playerPickId() === itemId()" (click)="session.togglePlayerPick(itemId())">
+                <tb-icon name="link"/>{{ session.playerPickId() === itemId() ? (links() ? 'Listo' : 'Cancelar selección') : links() ? 'Elegir jugadores en el vídeo' : 'Elegir jugador en el vídeo' }}
+              </button>
+            }
+          }
+          @if (offFeet()) {
+            <button type="button" class="feet" title="Quita el desplazamiento guardado: el dibujo queda justo bajo el jugador" (click)="toFeet()"><tb-icon name="feet"/>Llevar a los pies</button>
+          }
+        }
+      </section>
+    }
+
+    @if (entrance(); as motion) {
+      <section aria-label="Animación">
+        <header><button type="button" class="head" [attr.aria-expanded]="isOpen('motion')" (click)="toggle('motion')"><tb-icon name="down"/><tb-icon class="mark" name="play"/>Animación</button>
+          <button type="button" class="link" title="Salida, repetición y cada pieza por separado" (click)="more.emit('Effects')">Más</button>
+        </header>
+        @if (isOpen('motion')) {
+          <div class="row">
+            <span class="label">Entrada</span>
+            <span class="value">
+              <app-select-field ariaLabel="Entrada" [value]="motion.value" [options]="motion.options" (edit)="onEntrance($event)"/>
+              @if (motion.value !== 'none') {
+                <app-number-field class="tiny" ariaLabel="Duración de la entrada" title="Cuánto dura la entrada" [value]="motion.duration / 1000" [min]="entranceSeconds.min" [max]="entranceSeconds.max" [step]="entranceSeconds.step" [decimals]="entranceSeconds.decimals" unit="s" [stepper]="true" (edit)="onEntranceTime($event)"/>
+              }
+            </span>
+          </div>
+        }
+      </section>
+    }
+
+    <section aria-label="Tiempo y capas">
+      <header><button type="button" class="head" [attr.aria-expanded]="isOpen('time')" (click)="toggle('time')"><tb-icon name="down"/><tb-icon class="mark" name="layers"/>Tiempo y capas</button></header>
+      @if (isOpen('time')) {
+        <div class="row">
+          <span class="label">Dura</span>
+          <app-number-field class="value" ariaLabel="Duración en pantalla" [value]="seconds()" [min]="0.04" [max]="36000" [step]="0.5" [decimals]="2" unit="s" [stepper]="true" (edit)="onDuration($event)"/>
+        </div>
+        <div class="row">
+          <span class="label">Hasta la aguja</span>
+          <span class="value pair">
+            <button type="button" title="Empieza donde está la aguja" (click)="snap('start')">Inicio</button>
+            <button type="button" title="Termina donde está la aguja" (click)="snap('end')">Fin</button>
+          </span>
+        </div>
+        <div class="row">
+          <span class="label">Capa</span>
+          <span class="value pair">
+            <button type="button" title="Dibujar por encima del siguiente" (click)="move('up')">Subir</button>
+            <button type="button" title="Dibujar por debajo del anterior" (click)="move('down')">Bajar</button>
+          </span>
+        </div>
+      }
+    </section>
+    <button type="button" class="save" (click)="savePreset.emit()"><tb-icon name="bookmark"/>Guardar preajuste</button>
+  </div>
+}

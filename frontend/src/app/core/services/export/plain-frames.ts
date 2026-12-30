@@ -15,6 +15,36 @@ const MinPlainMs = 1500;
 /** Cuadros de más que se dibujan a cada lado de un dibujo, por los redondeos de tiempo. */
 const MarginFrames = 2;
 
+/** Evita construir renderers de otros tramos. Conserva familias enteras,
+ * incluso las que comparten un padre ausente, y los tiempos dudosos. */
+export function annotationsInRange(items: readonly AnnotationDocument[], start: number, end: number, fps: number): readonly AnnotationDocument[] {
+  if (![start, end, fps].every(Number.isFinite) || fps <= 0 || end < start) return items;
+  const margin = MarginFrames * 1000 / fps;
+  const keep = new Set<string>();
+  const pending: string[] = [];
+  const children = new Map<string, string[]>();
+  const parents = new Map<string, string>();
+  for (const a of items) {
+    if (!a._id) return items;
+    if (a.parentId) {
+      parents.set(a._id, a.parentId);
+      if (!children.has(a.parentId)) children.set(a.parentId, []);
+      children.get(a.parentId)!.push(a._id);
+    }
+    if (!Number.isFinite(a.startTime) || !Number.isFinite(a.endTime) || a.endTime < a.startTime ||
+        (a.endTime >= start - margin && a.startTime <= end + margin)) pending.push(a._id);
+  }
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (keep.has(id)) continue;
+    keep.add(id);
+    const parent = parents.get(id);
+    if (parent) pending.push(parent);
+    for (const child of children.get(id) ?? []) pending.push(child);
+  }
+  return items.filter(a => keep.has(a._id));
+}
+
 /**
  * Tramos de la salida sin ningún dibujo: ahí el cuadro es el video tal cual y FFmpeg puede
  * pasarlo directo, sin decodificarlo a RGBA, subirlo a la GPU, dibujarlo y leerlo de vuelta.

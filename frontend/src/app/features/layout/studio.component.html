@@ -1,0 +1,74 @@
+<div class="desk" [class.cinema]="state.playerFullscreen()" [class.float]="floating()" [style.--project.px]="state.project() ? projectWidth() : 0" [class.right]="state.inspector()">
+  <aside [hidden]="!state.project()" data-panel-id="organizer" (focusin)="layout.focus('organizer')" (pointerdown)="layout.focus('organizer')">
+    <ng-container [ngTemplateOutlet]="templates().get('organizer') ?? null"/>
+  </aside>
+  <div class="project-split" [hidden]="!state.project()" role="separator" tabindex="0" aria-orientation="vertical"
+    aria-label="Ancho del proyecto" [attr.aria-valuemin]="projectMin" [attr.aria-valuemax]="projectMax()"
+    [attr.aria-valuenow]="projectWidth()" [attr.aria-valuetext]="projectWidth() + ' píxeles'"
+    title="Arrastra para cambiar el ancho · Doble clic para restablecer"
+    (pointerdown)="startProjectResize($event)" (keydown)="resizeProjectByKey($event)" (dblclick)="state.resizeProject()"></div>
+  <section class="player" data-panel-id="player" (focusin)="layout.focus('player')" (pointerdown)="layout.focus('player')">
+    <nav aria-label="Espacios de trabajo">
+      @let projectLabel = state.project() ? 'Ocultar el proyecto' : 'Mostrar el proyecto';
+      <button tbButton="icon" class="project-toggle" [title]="projectLabel" [attr.aria-label]="projectLabel" [attr.aria-expanded]="state.project()" (click)="state.project.set(!state.project())"><tb-icon name="sidebar" /></button>
+      @for (mode of modes; track mode.label) {
+        @if (mode.panels[0] !== 'export') {
+          <button tbButton="tab" [attr.aria-pressed]="state.mode() === mode"
+            (click)="state.reveal(state.mode() === mode ? state.active() : mode.panels[0])">{{ mode.label }}</button>
+        }
+      }
+      <span class="corner">
+        @if (height(); as lines) {
+          <button tbButton="quiet" aria-haspopup="menu" title="Resolución en pantalla (no cambia el vídeo ni lo que se exporta)"
+            [attr.aria-label]="'Resolución en pantalla: ' + lines + 'p'" (click)="openResolutions($event)">{{ lines }}p</button>
+        }
+        @let enlarge = state.wide() ? 'Volver a mostrar los paneles' : 'Ampliar el vídeo';
+        <button tbButton="icon" [title]="enlarge" [attr.aria-label]="enlarge" (click)="state.toggleWide()"><tb-icon [name]="state.wide() ? 'reduce' : 'enlarge'" /></button>
+        @let toolsLabel = state.inspector() ? 'Ocultar propiedades y herramientas' : 'Mostrar propiedades y herramientas';
+        <button tbButton="icon" [title]="toolsLabel" [attr.aria-label]="toolsLabel" [attr.aria-expanded]="state.inspector()" (click)="state.inspector.set(!state.inspector())"><tb-icon name="sidebar" /></button>
+      </span>
+    </nav>
+    <ng-container [ngTemplateOutlet]="templates().get('player') ?? null"/>
+  </section>
+  <aside #tools class="tools" [hidden]="!state.inspector()" [class.left]="state.toolsLeft()" [class.placed]="!!place()"
+    [style.--x]="place()?.x" [style.--y]="place()?.y">
+    @if (floating()) {
+      <header (pointerdown)="startToolsDrag($event, tools)">
+        <button tbButton="icon" class="grip" title="Arrastra para mover · Doble clic para devolverlo a su sitio" aria-label="Mover el panel: flechas, o Intro para devolverlo a su sitio"
+          (dblclick)="state.placeTools(null)" (keydown)="moveToolsByKey($event, tools)"><tb-icon name="grip" /></button>
+        <button #which tbButton="quiet" class="which" aria-haspopup="menu" title="Cambiar de panel" (click)="openPanels(which)"><b>{{ panelTitle() }}</b><tb-icon name="down" /></button>
+        <button tbButton="icon" title="Fijar al lado del vídeo" aria-label="Fijar al lado del vídeo" (click)="state.pinTools(true)"><tb-icon name="pin" /></button>
+        <button tbButton="icon" title="Cerrar el panel" aria-label="Cerrar el panel" (click)="state.inspector.set(false)"><tb-icon name="close" /></button>
+      </header>
+    } @else {
+    <nav aria-label="Herramientas del espacio">
+      @if (state.playerFullscreen()) {
+        <button tbButton="icon" title="Cerrar el panel" aria-label="Cerrar el panel" (click)="state.inspector.set(false)"><tb-icon name="close" /></button>
+        <button tbButton="icon" class="unpin" title="Soltar: que flote sobre el vídeo" aria-label="Soltar: que flote sobre el vídeo" aria-pressed="true" (click)="state.pinTools(false)"><tb-icon name="pin" /></button>
+      }
+      @for (id of state.mode().panels; track id) {
+        <button tbButton="tab" class="mode" [attr.aria-pressed]="state.active() === id" [attr.aria-label]="labels[id]" [title]="labels[id]" (click)="state.reveal(id)">
+          @if (id === 'annotations' || id === 'canvas-options') {
+            <tb-icon [name]="id === 'annotations' ? 'layers' : 'settings'" />
+          } @else { {{ labels[id] }} }
+        </button>
+      }
+      @if (state.active() === 'export') {
+        <button tbButton="icon" title="Volver a las herramientas" aria-label="Cerrar la exportación" (click)="state.leaveExport()"><tb-icon name="close" /></button>
+      }
+    </nav>
+    }
+    @for (id of state.visited(); track id) {
+      <section [hidden]="state.active() !== id" [attr.data-panel-id]="id" [attr.aria-label]="layout.title(id)" (focusin)="layout.focus(id)" (pointerdown)="layout.focus(id)">
+        <ng-container [ngTemplateOutlet]="templates().get(id) ?? null"/>
+      </section>
+    }
+  </aside>
+</div>
+<button tbButton="quiet" class="time" [attr.aria-expanded]="state.timeline()" (click)="state.timeline.set(!state.timeline())"><tb-icon name="down" />Línea de tiempo</button>
+<div class="split" [hidden]="!state.timeline()" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Alto de la línea de tiempo"
+  aria-valuemin="18" aria-valuemax="62" [attr.aria-valuenow]="state.timelineShare() ?? 33" title="Arrastra para cambiar el alto · Doble clic: medida original"
+  (pointerdown)="startResize($event)" (dblclick)="state.resizeTimeline()" (keydown.arrowUp)="nudge($event, 3)" (keydown.arrowDown)="nudge($event, -3)"></div>
+<section [hidden]="!state.timeline()" data-panel-id="timeline" (focusin)="layout.focus('timeline')" (pointerdown)="layout.focus('timeline')">
+  <ng-container [ngTemplateOutlet]="templates().get('timeline') ?? null"/>
+</section>

@@ -40,6 +40,16 @@ export abstract class BaseDatabase<T extends DatabaseDocument = DatabaseDocument
   private _dataCache: T[] | null = null;
   private _previousPromise: Promise<unknown> = Promise.resolve();
   private _isClosing = false;
+  // Lo que falta escribir se recuerda por id (con un número de cambio), no como operación: al
+  // reintentar tras un fallo se escribe la versión actual y nunca una vieja sobre otra más nueva.
+  private readonly _dirtyIds = new Map<string, number>();
+  private _changeCount = 0;
+  private _mustClear = false;
+  private _write: (command: string, args: Record<string, unknown>) => Promise<unknown> = invoke;
+
+  setWriter(write: (command: string, args: Record<string, unknown>) => Promise<unknown>): void {
+    this._write = write;
+  }
 
   protected constructor(
     readonly workspaceId: string,
@@ -92,21 +102,40 @@ export abstract class BaseDatabase<T extends DatabaseDocument = DatabaseDocument
     await this._previousPromise;
   }
 
+  /** Olvida lo que no se pudo escribir (el proyecto se va a borrar). */
+  discardPending(): void {
+    this._dirtyIds.clear();
+    this._mustClear = false;
+  }
+
+  /** Documento en memoria, también mientras se cierra (para escribir lo pendiente). */
+  peek(id: string): T | null {
+    return this._itemsById.get(id) ?? null;
+  }
+
   /** Espera las escrituras pendientes y deja de aceptar operaciones. */
   async close(): Promise<void> {
     if (this._isClosing) {
       return;
     }
     this._isClosing = true;
-    await this._previousPromise;
+    try {
+      await this.flush();
+    } catch (error) {
+      this._isClosing = false;
+      throw error;
+    }
     this._itemsById.clear();
     this._rebuildIndexes();
     this._dataCache = null;
   }
 
   /** Resuelve cuando se escribieron todas las operaciones encoladas. */
-  flush(): Promise<unknown> {
-    return this._previousPromise;
+  async flush(): Promise<void> {
+    await this._previousPromise;
+    const attempt = this._previousPromise.then(() => this._drainWrites());
+    this._previousPromise = attempt.catch(() => {});
+    await attempt;
   }
 
   getAll(): readonly T[] {
@@ -195,8 +224,8 @@ export abstract class BaseDatabase<T extends DatabaseDocument = DatabaseDocument
     }
     this._dataCache = null;
 
-    const documentsToWrite = structuredClone(toDocuments);
-    this._enqueue(() => invoke('workspace_db_put', { workspaceId: this.workspaceId, dbType: this._dbType, documents: documentsToWrite }), `update documents in '${this._dbType}'`);
+    this._markDirty(staged.keys());
+    this._enqueue(`update documents in '${this._dbType}'`);
     return { from: fromDocuments, to: toDocuments };
   }
 
@@ -236,7 +265,8 @@ export abstract class BaseDatabase<T extends DatabaseDocument = DatabaseDocument
 
     const deletedIds = deletedDocuments.map((v) => v._id);
     if (deletedIds.length > 0) {
-      this._enqueue(() => invoke('workspace_db_remove', { workspaceId: this.workspaceId, dbType: this._dbType, ids: deletedIds }), `remove documents in '${this._dbType}'`);
+      this._markDirty(deletedIds);
+      this._enqueue(`remove documents in '${this._dbType}'`);
     }
     return deletedDocuments;
   }
@@ -249,19 +279,53 @@ export abstract class BaseDatabase<T extends DatabaseDocument = DatabaseDocument
     this._itemsById.clear();
     this._rebuildIndexes();
     this._dataCache = null;
-    this._enqueue(() => invoke('workspace_db_remove_all', { workspaceId: this.workspaceId, dbType: this._dbType }), `remove all documents in '${this._dbType}'`);
+    this._dirtyIds.clear();
+    this._mustClear = true;
+    this._enqueue(`remove all documents in '${this._dbType}'`);
     return deletedDocuments;
   }
 
-  private _enqueue(write: () => Promise<unknown>, description: string): void {
+  private _markDirty(ids: Iterable<string>): void {
+    for (const id of ids) this._dirtyIds.set(id, ++this._changeCount);
+  }
+
+  private _enqueue(description: string): void {
     this._previousPromise = waitForPreviousPromise(this._previousPromise, async () => {
       try {
-        await write();
+        await this._drainWrites();
       } catch (error) {
         this._onError?.(error);
         console.error(`It couldn't ${description}`, error);
       }
     });
+  }
+
+  private async _drainWrites(): Promise<void> {
+    const target = { workspaceId: this.workspaceId, dbType: this._dbType };
+    while (this._mustClear || this._dirtyIds.size) {
+      if (this._mustClear) {
+        this._mustClear = false;
+        try {
+          await this._write('workspace_db_remove_all', target);
+        } catch (error) {
+          this._mustClear = true;
+          throw error;
+        }
+        // Lo creado después de vaciar pudo escribirse en un lote antes que el vaciado.
+        this._markDirty(this._itemsById.keys());
+        continue;
+      }
+      const dirty = [...this._dirtyIds];
+      const updated = dirty.filter(([id]) => this._itemsById.has(id));
+      const written = updated.length ? updated : dirty;
+      const ids = written.map(([id]) => id);
+      if (updated.length) await this._write('workspace_db_put', { ...target, documents: ids.map((id) => this._itemsById.get(id)!) });
+      else await this._write('workspace_db_remove', { ...target, ids });
+      // Lo que cambió mientras se escribía sigue pendiente.
+      for (const [id, change] of written) {
+        if (this._dirtyIds.get(id) === change) this._dirtyIds.delete(id);
+      }
+    }
   }
 
   private _rebuildIndexes(): void {

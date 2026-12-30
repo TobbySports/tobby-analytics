@@ -239,9 +239,13 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
    */
   get displayedSeconds(): number | null {
     if (this._externalSeconds !== null) return this._externalSeconds;
+    if (this._frame && this._texture === this._frameTexture && Number.isFinite(this._frame.timestamp)) {
+      return this._frame.timestamp / 1_000_000;
+    }
     const element = this._element;
     if (!element) return null;
-    return element.paused || element.seeking ? element.currentTime : (this._presentedSeconds ?? element.currentTime);
+    // Durante un salto currentTime ya apunta al destino, aunque aún se vea el cuadro anterior.
+    return this._presentedSeconds ?? element.currentTime;
   }
 
   /**
@@ -256,6 +260,19 @@ export class VideoRenderer extends BaseObjectRenderer<AnnotationBaseRendererOpti
   setExternalVideoFrame(frame: VideoFrame, seconds: number): void {
     this._externalSeconds = seconds;
     this._showFrame(frame);
+  }
+
+  /** Muestra una textura que la exportación mantiene al día (y suelta ella): el video ya pasado a color en la GPU. */
+  setExternalTexture(texture: THREE.Texture, seconds: number): void {
+    this._dropFrameSource();
+    this._externalSeconds = seconds;
+    if (this._texture !== texture) {
+      this._texture = texture;
+      this._mesh.material.map = texture;
+      this._mesh.material.color.set(0xffffff);
+      this._mesh.material.needsUpdate = true;
+    }
+    this.markRenderAsDirty();
   }
 
   setExternalFrame(data: Uint8Array<ArrayBuffer>, width: number, height: number, seconds: number): void {

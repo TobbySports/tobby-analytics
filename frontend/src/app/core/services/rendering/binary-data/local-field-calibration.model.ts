@@ -160,6 +160,9 @@ export interface CalibrationAlignmentCheck {
   worstLineM: number;
 }
 
+/** Versión de las calibraciones que se hacen hoy. Las anteriores se siguen usando, pero no llevan la cámara ni la lente del plano y se apartan de la pintura. */
+export const FieldCalibrationVersion = 4;
+
 export interface LocalFieldCalibration {
   version: number;
   videoPath: string;
@@ -172,6 +175,8 @@ export interface LocalFieldCalibration {
   videoModifiedMs?: number;
   fieldLengthM: number;
   fieldWidthM: number;
+  /** Largo y ancho que se pidieron, si el clip mostró que la cancha mide otra cosa. */
+  requestedSize?: [number, number];
   proposalModel: string;
   refinementModel: string;
   device?: string;
@@ -185,7 +190,27 @@ export interface LocalFieldCalibration {
   alignment?: CalibrationAlignmentCheck[];
   /** Curvatura de la lente (ver `Lens`); si no es 0, las matrices llevan a la imagen de una cámara perfecta. */
   lensCurvature?: number;
+  /** Planos seguidos por la pintura de la cancha, en orden y sin superponerse. Faltan antes de la versión 4. */
+  shots?: CalibrationShot[];
+  /** Cuadros por segundo del video, como fracción: cada medición es de un cuadro exacto. Si falta, solo se sabe su hora. */
+  sourceRate?: [number, number];
+  /** Qué trae cada cuadro del video desde el primero medido (ver `VideoImages`). Falta si todos son imágenes nuevas. */
+  images?: string;
   frames: FieldCalibrationFrame[];
+}
+
+/** Cámara de un plano: no se mueve de sitio, solo gira y hace zoom. Sus cuadros se leen con su lente y su césped. */
+export interface CalibrationShot {
+  firstFrame: number;
+  lastFrame: number;
+  /** Posición de la cámara (m): a lo largo, a lo ancho y hacia abajo. */
+  center: [number, number, number];
+  /** Términos de la lente en r² y r⁴ (ver `Lens`). */
+  curvature: [number, number];
+  /** Centro óptico respecto al del video, en medios anchos. Ya va dentro de las matrices. */
+  principal: [number, number];
+  /** Cuánto bajan las líneas de meta y las bandas respecto al centro de la cancha (m). */
+  crown: [number, number];
 }
 
 export interface FieldCalibrationRequest {
@@ -199,6 +224,10 @@ export interface FieldCalibrationRequest {
   fieldWidthM: number;
   outputPath: string;
   force?: boolean;
+  /** Archivo con las medidas de la cancha de este video. Si falta, antes de calibrar se recorre el partido para medirla. */
+  pitchSizePath?: string;
+  /** Medirla otra vez aunque ya se sepan. */
+  remeasure?: boolean;
 }
 
 export interface FieldCalibrationEvent {

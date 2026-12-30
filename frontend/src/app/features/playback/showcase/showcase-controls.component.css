@@ -1,0 +1,73 @@
+:host { display:block; container-type:inline-size; pointer-events:none }
+.panel {
+  --size:34px; display:grid; gap:5px; position:relative; padding:7px 14px 11px; border-radius:16px;
+  background:var(--glass); border:1px solid var(--rim); box-shadow:0 6px 26px #0005; color:#f6f8fa;
+  font-size:13px; font-variant-numeric:tabular-nums; pointer-events:auto
+}
+button { display:grid; place-items:center; flex:none; width:var(--size); height:var(--size); padding:0; border:1px solid transparent; border-radius:9px; background:none; cursor:pointer; color:inherit }
+button:hover { background:#ffffff19 }
+button:disabled { opacity:.4; cursor:default }
+:focus-visible { outline:2px solid var(--mint); outline-offset:-2px }
+svg { width:20px; height:20px; stroke:currentColor; stroke-width:1.8; fill:none; stroke-linecap:round; stroke-linejoin:round }
+.solid { fill:currentColor; stroke:none }
+.toggle { position:absolute; right:10px; top:6px; color:#bdc6d0 }
+.toggle svg { width:16px }
+.collapsed { margin:auto; width:fit-content; padding:0; border-radius:10px }
+.collapsed .toggle { position:static; width:54px }
+.flip { transform:scaleY(-1) }
+.sliders, .slider, .tools, .transport, .presets { display:flex; align-items:center; gap:8px; min-width:0 }
+.sliders { padding-right:36px }
+.clock { font-size:12px; font-weight:600 }
+.clock small { margin-left:4px; font-size:.8em; font-weight:400; opacity:.65 }
+.end { color:#b4bfcb; font-weight:400 }
+.slider { flex:1 }
+.slider input { flex:1; width:0; min-width:0; height:26px; margin:0; appearance:none; background:none; cursor:pointer }
+.slider input::-webkit-slider-runnable-track { height:4px; border-radius:4px; background:linear-gradient(to right,var(--mint) var(--fill),#49505b var(--fill)) }
+.slider input::-webkit-slider-thumb { appearance:none; width:12px; height:12px; margin-top:-4px; background:var(--mint); border-radius:50% }
+.speed { flex:0 1 116px }
+.speed span { color:#d7dce3; min-width:33px; text-align:right }
+.speed input { min-width:42px }
+.buttons { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:12px; align-items:center }
+.now { display:grid; gap:2px; min-width:0 }
+.now span { color:var(--mint); font-size:10px; letter-spacing:1.2px; text-transform:uppercase; font-weight:600 }
+.now strong { font-weight:550; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+.transport button:nth-child(2) { background:var(--mint); color:#08201a; border-radius:50%; width:40px; height:40px }
+.transport button:nth-child(2):hover { background:#92f6d2 }
+.transport button:nth-child(2):focus-visible { outline-color:#18342c }
+.transport svg { width:23px; height:23px }
+.tools { justify-content:flex-end; gap:3px }
+.edit:nth-child(2):hover { color:#ff8585; background:#ff55551a }
+.presets { overflow-x:auto; scrollbar-width:thin; scrollbar-color:#56616b transparent; gap:5px }
+.presets:empty { display:none }
+.preset { background:#080a0d; overflow:hidden; font-size:10px; overflow-wrap:anywhere }
+.preset.selected { border:2px solid var(--mint) }
+.preset img { width:100%; height:100%; object-fit:contain }
+.right .tools { grid-column:1; grid-row:1; flex-direction:row-reverse }
+.right .now { grid-column:3; text-align:right }
+.right .transport { grid-column:2; grid-row:1 }
+.right .sliders { flex-direction:row-reverse; padding:0 0 0 36px }
+.right .toggle { left:10px; right:auto }
+.right .clock { order:1 }
+.right .slider:not(.speed) { order:2 }
+.right .clock:not(.end) { order:3 }
+@container (max-width:565px) {
+  .panel:not(.collapsed) { padding:5px 8px 8px; gap:2px }
+  .now { display:none }
+  .buttons { grid-template-columns:auto minmax(0,1fr); gap:4px }
+  .right .buttons { grid-template-columns:minmax(0,1fr) auto }
+  .sliders,.transport { gap:3px }
+  .end { display:none }
+  .speed { flex-basis:82px }
+  .toggle { right:4px; top:5px }
+  .right .toggle { left:4px }
+}
+@container (max-width:390px) {
+  .panel { --size:30px }
+  .sound { grid-area:audio }
+  .clock { font-size:10px }
+  .sliders { flex-wrap:wrap }
+  .slider:not(.speed) { min-width:46px }
+  .tools:has(.preset) { grid-row:2; grid-column:1/-1; justify-content:center }
+  .buttons:has(.preset) .transport { grid-column:1/-1; justify-self:center }
+}
+@media (pointer:coarse) { .panel { --size:42px } }

@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { AnnotationDocument } from '../database/annotation-database';
 import { fillsOutput } from './export-frame-renderer';
-import { plainFrameRuns } from './plain-frames';
+import { annotationsInRange, plainFrameRuns } from './plain-frames';
 
 const drawing = (startTime: number, endTime: number) => ({ startTime, endTime }) as AnnotationDocument;
+
+describe('annotationsInRange', () => {
+  it('conserva grupos, margen y tiempos dudosos en el orden original', () => {
+    const items = [0, 1000, 0, 2040, NaN, 2041, 0].map((t, i) => ({
+      ...drawing(t, t), _id: String(i), parentId: i === 1 || i === 2 ? '0' : null,
+    }));
+    expect(annotationsInRange(items, 1000, 2000, 50)).toEqual(items.slice(0, 5));
+  });
+});
 
 describe('plainFrameRuns', () => {
   it('sin dibujos, todo el video va directo', () => {

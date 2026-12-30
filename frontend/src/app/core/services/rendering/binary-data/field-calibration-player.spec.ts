@@ -21,6 +21,15 @@ function file(frames: FieldCalibrationFrame[]): LocalFieldCalibration {
   };
 }
 
+/** Mediciones cada 4 cuadros de un video de 50 por segundo: una por cada `x` (la cancha solo se mueve de lado). */
+function exact(xs: readonly (number | null)[], images = '', scenes: readonly number[] = []): LocalFieldCalibration {
+  const frames = xs.flatMap((x, index) => x === null ? [] : [{
+    ...frame(index * 80, scenes[index] ?? 0), frame_index: index,
+    field_to_video_homography: [2, 0, x, 0, 3, 20, 0, 0, 1] as unknown as FieldCalibrationFrame['field_to_video_homography'],
+  }]);
+  return { ...file(frames), version: 4, endMs: xs.length * 80, fps: 12.5, sourceRate: [50, 1], ...(images && { images }) };
+}
+
 describe('FieldCalibrationPlayer', () => {
   it('projects metres with the homography of the current frame', () => {
     const player = new FieldCalibrationPlayer(file([frame(400)]));
@@ -81,9 +90,64 @@ describe('FieldCalibrationPlayer', () => {
       expect(player.project3d(0, 0, 2, 420)!.x).toBeCloseTo(28, 9);
     });
 
+    it('avanza con las imágenes del video, no con el reloj', () => {
+      const xs = (player: FieldCalibrationPlayer, frames: number[]) => frames.map((k) => player.project(0, 0, k * 20)!.x);
+      expect(xs(new FieldCalibrationPlayer(exact([10, 30])), [0, 1, 2, 3, 4])).toEqual([10, 15, 20, 25, 30]);
+      // Un partido de 25 imágenes por segundo guardado a 50: cada una se ve dos veces.
+      expect(xs(new FieldCalibrationPlayer(exact([10, 30], '01010101')), [0, 1, 2, 3, 4])).toEqual([10, 10, 20, 20, 30]);
+      // La hora de un cuadro puede venir redondeada o caer en medio de él.
+      const player = new FieldCalibrationPlayer(exact([10, 30]));
+      expect(player.project(0, 0, 39.6)!.x).toBe(20);
+      expect(player.project(0, 0, 55)!.x).toBe(20);
+    });
+
+    it('en un corte usa la cámara de la imagen que se ve, aunque todavía no se haya medido', () => {
+      // El plano nuevo empieza en el cuadro 6, entre las mediciones de los cuadros 4 y 8.
+      const player = new FieldCalibrationPlayer(exact([10, 30, 500, 540], '0000002', [0, 0, 1, 1]));
+      expect([4, 5, 6, 7, 8].map((k) => player.project(0, 0, k * 20)!.x)).toEqual([30, 35, 480, 490, 500]);
+      expect([5, 6].map((k) => player.frameAt(k * 20)!.scene_id)).toEqual([0, 1]);
+    });
+
+    it('un corte hacia un plano sin cancha no arrastra la anterior', () => {
+      const player = new FieldCalibrationPlayer(exact([10, 30, null], '0000002'));
+      expect(player.project(0, 0, 5 * 20)!.x).toBe(35);
+      expect(player.project(0, 0, 6 * 20)).toBeNull();
+      expect(player.project(0, 0, 8 * 20)).toBeNull();
+    });
+
     it('no mezcla dos planos distintos ni cruza un hueco', () => {
       expect(new FieldCalibrationPlayer(file([pan(400, 10), pan(440, 500, 1)])).project(0, 0, 420)!.x).toBe(10);
       expect(new FieldCalibrationPlayer(file([pan(400, 10), pan(520, 500)])).project(0, 0, 420)!.x).toBe(10);
+    });
+  });
+
+  describe('al corregir un cuadro a mano', () => {
+    it('elige la medición más cercana, sin cruzar un corte', () => {
+      const player = new FieldCalibrationPlayer(exact([10, 30, 500, 540], '0000002', [0, 0, 1, 1]));
+      const nearest = (frame: number) => player.nearestSample(frame * 20);
+      expect(nearest(1)).toEqual({ index: 0, timeMs: 0 });
+      expect(nearest(3)).toEqual({ index: 1, timeMs: 80 });
+      // El 5 está igual de cerca de su plano; el 7 y el 6 ya son del siguiente.
+      expect([5, 6, 7].map((frame) => nearest(frame).index)).toEqual([1, 2, 2]);
+      expect(player.nearestSample(-50).index).toBe(0);
+      expect(player.nearestSample(9_000).index).toBe(3);
+      expect(new FieldCalibrationPlayer(file([frame(400)])).nearestSample(425)).toEqual({ index: 11, timeMs: 440 });
+    });
+
+    it('lleva a la imagen medida un punto marcado en otra', () => {
+      const player = new FieldCalibrationPlayer(exact([10, 30, 500], '', [0, 0, 1]));
+      expect(player.carry({ x: 100, y: 50 }, 40, 80).x).toBeCloseTo(110, 9);
+      expect(player.carry({ x: 100, y: 50 }, 80, 80).x).toBeCloseTo(100, 9);
+      // De otro plano no se puede llevar nada.
+      expect(player.carry({ x: 100, y: 50 }, 160, 80)).toEqual({ x: 100, y: 50 });
+    });
+
+    it('ofrece las referencias que se ven en la imagen', () => {
+      const player = new FieldCalibrationPlayer(exact([-100]));
+      const seen = player.visibleLandmarks(0);
+      expect(seen.find((point) => point.landmark === 'halfway-bottom')).toEqual({ landmark: 'halfway-bottom', x: 5, y: 224 });
+      expect(seen.some((point) => point.landmark === 'top-left-corner')).toBe(false);
+      expect(player.visibleLandmarks(500)).toEqual([]);
     });
   });
 });

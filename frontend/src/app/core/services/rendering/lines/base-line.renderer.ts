@@ -37,6 +37,8 @@ export interface LineLikeOptions extends AnnotationBaseRendererOptions {
   tMax?: ValueField;
   hasArrow?: { checked: boolean };
   isDashed?: { checked: boolean };
+  /** `false`: trazo liso, sin el brillo que recorre la línea (lápiz y resaltador). */
+  hasShine?: { checked: boolean };
   tOpacity?: ValueField;
   /** Cantidad explícita de chevrones para flechas dinámicas (0 = automática). */
   nSegments?: ValueField;
@@ -55,7 +57,7 @@ const ChevronLength = 0.025;
 /** Corrimiento de la sombra en pixeles. */
 const ShadowOffsetPixels = 3;
 /** Corrimiento de la sombra en 3D, en unidades de la cancha. */
-const ShadowOffset3d = 0.0025;
+export const ShadowOffset3d = 0.0025;
 /** Unidad del anclaje a lo ancho (la referencia: 0,01 por unidad de ancho). */
 const LineAnchorUnit = 0.01;
 
@@ -147,7 +149,10 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
     // En 3D los pies se llevan al césped (antes se usaban las coordenadas del lienzo y la
     // línea caía fuera de la cancha).
     const world = trackFeet.map((f) => (f ? this.trackedWorldPoint(f) : null));
-    if (!custom && world.every((p) => !p)) {
+    // Con todos los puntos en el mismo sitio nadie ha puesto ninguno (el enlace recién creado): hasta que
+    // haya dos jugadores no hay nada que unir, y la línea salía de un lugar cualquiera del vídeo.
+    const unplaced = custom > 0 && trackFeet.length === 1 && own.every((p) => p[0] === own[0][0] && p[1] === own[0][1]);
+    if (unplaced || (!custom && world.every((p) => !p))) {
       this.setTrackingHidden(true);
       return true;
     }
@@ -379,6 +384,7 @@ export abstract class BaseLineRenderer<TOptions extends LineLikeOptions = LineLi
       color: cssToThreeColor(color),
       opacity: cssAlpha(color) * opacity,
       fadeStart: this.options.tOpacity?.value ?? 0,
+      shine: this.options.hasShine?.checked === false ? 0 : 1,
     });
     this.shadowMaterial.update({ ...dash, style: 'shadow', opacity: cssAlpha(color) * opacity });
     const fillColor = this.options.fillColor?.color ?? 'rgba(255, 255, 255, 0.5)';

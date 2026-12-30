@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
 import { NotificationTimeoutByType } from '../components/notifications-center/notification-center.constants';
 import { NotificationType } from '../components/notifications-center/notification-center.model';
+import { plainLine } from '../utils/describe-error';
 import { generateObjectId } from '../utils/object-id.utils';
 import type { Translation } from './language.service';
 
@@ -68,7 +69,9 @@ export class NotificationsCenterService {
 
   addNotification(notificationData: NotificationData): AppNotification {
     const timeout = notificationData.timeout === undefined ? NotificationTimeoutByType[notificationData.type] : notificationData.timeout;
-    const notification: AppNotification = { ...notificationData, timeout, id: generateObjectId(), isNew: !this._isVisible$.value };
+    // Un error del sistema se dice en palabras también aquí.
+    const description = notificationData.type === NotificationType.Error ? notificationData.description?.map((line) => (typeof line === 'string' ? plainLine(line) : line)) : notificationData.description;
+    const notification: AppNotification = { ...notificationData, ...(description ? { description } : {}), timeout, id: generateObjectId(), isNew: !this._isVisible$.value };
     this._notifications$.next([notification, ...this._notifications$.value]);
     if (notification.timeout) {
       setTimeout(() => {

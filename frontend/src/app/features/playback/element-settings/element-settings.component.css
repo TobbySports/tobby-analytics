@@ -1,0 +1,62 @@
+:host {
+  display:flex; flex-direction:column; min-width:0; height:var(--inspector-height,auto);
+  font: 400 var(--label,13px)/1.4 var(--font-ui,system-ui); color:var(--ink,#1d2933);
+  --border:var(--edge,#cbd8d4); --secondary:var(--muted,#475963); --accent:var(--mint,#087b66);
+  --icon:16px;
+}
+button { cursor:pointer; border:0; background:transparent; color:inherit; font:inherit; border-radius:5px; margin:0; }
+button:enabled:hover { background:var(--hover,#e3efec) }
+button:disabled { cursor:default }
+.identity, .tabs, header, .item-header { display:flex; align-items:center; gap:4px }
+.identity { padding:6px 9px 5px 13px; border-bottom:1px solid var(--border); flex:none }
+.identity > tb-icon { --icon:21px; margin-right:4px }
+.identity strong { flex:1; font-size:var(--body,14px); overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.identity button, .lookup button, .menu, .collapse { display:grid; place-items:center; flex:none; padding:0; width:var(--compact,28px); min-height:var(--compact,28px); color:var(--secondary) }
+:is(.identity,.lookup) button[aria-pressed=true] { color:var(--accent) }
+.filter { margin:6px 10px 0; flex:none }
+.tabs { gap:1px; flex:none; padding:3px 6px; border-bottom:1px solid var(--border); overflow:auto; }
+.tabs button { flex:1; display:flex; align-items:center; justify-content:center; gap:4px; color:var(--secondary); padding:0 5px; min-height:var(--compact,28px); white-space:nowrap }
+.tabs button:not(.active) span { display:none }
+.tabs button.active { color:var(--accent); background:var(--selected,#e3efec); font-weight:600 }
+.tabs button.active tb-icon { display:none }
+.groups { min-height:0; overflow:auto; overscroll-behavior:contain; flex:1 1 auto }
+.group { border-bottom:1px solid var(--border) }
+.group > header { min-height:34px; padding:2px 7px 2px 4px; font-weight:600 }
+.group > header .title { flex:1; min-width:0; overflow-wrap:anywhere; text-wrap:balance }
+.group > header small { font-size:inherit; font-weight:400; color:var(--secondary) }
+.group.disabled > header { color:var(--secondary) }
+.group > header .icon { color:var(--group-accent,currentColor) }
+.collapse[aria-expanded=false] tb-icon { transform:rotate(-90deg) }
+.action { padding:4px; color:var(--accent) }
+.hint { margin:0; padding:0 12px 6px; font-size:var(--caption,12px); color:var(--secondary) }
+.list .hint { padding:0 }
+.link { padding:0; text-decoration:underline; color:var(--accent) }
+.controls, .list, .item { display:flex; flex-direction:column; gap:5px; min-width:0 }
+.controls { padding:0 10px 9px 12px }
+.controls:empty { display:none }
+.item { border:1px solid var(--border); border-radius:6px; padding:4px 7px 8px; background:var(--raised,#f6faf9) }
+.item.track { flex-direction:row; align-items:center }
+.item.track app-select-field { flex:1; min-width:0 }
+.item-header { font-weight:600 }
+.item-header .title { flex:1 }
+.failed { flex:none; margin:0 12px }
+.empty { display:flex; flex-direction:column; gap:8px; align-items:center; margin:20px 10px; padding:14px; color:var(--secondary); text-align:center; overflow-wrap:anywhere }
+.empty > tb-icon { --icon:24px }
+.empty strong { color:var(--ink,#1d2933); font-size:var(--body,14px) }
+.empty button { border:1px solid var(--border); color:var(--accent); padding:6px 9px; max-width:100% }
+.level { display:flex; flex:none; padding:2px; margin:0 12px 5px; border:1px solid var(--border); border-radius:7px; background:var(--base) }
+.level button { flex:1; min-height:26px; border-radius:5px; font-weight:500; color:var(--secondary) }
+.level button[aria-selected=true] { background:var(--selected); color:var(--accent); font-weight:600; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 32%,transparent) }
+.lookup { display:flex; gap:3px; flex:none; padding:0 8px 6px 12px }
+.lookup input { flex:1 }
+.effect-parts { flex:none; min-width:0; margin:5px 10px }
+@container inspector (max-height: 440px) {
+  .level { margin:0 10px 2px; padding:1px }
+  .level button { min-height:22px }
+  .lookup { padding-bottom:2px }
+  .tabs { padding-block:1px }
+  .group > header { min-height:29px }
+}
+@media (pointer:coarse) {
+  .level button, .tabs button { min-height:38px }
+}

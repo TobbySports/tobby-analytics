@@ -12,6 +12,10 @@
       "title": "Unexpected error",
       "description": "Something went wrong. If it keeps happening, restart the app."
     },
+    "saveError": {
+      "title": "Couldn't save the last change",
+      "description": "It isn't lost: Tobby keeps trying every few seconds while it stays open."
+    },
     "createWorkspaceError": {
       "title": "The workspace could not be created",
       "description": "Check that the folder is writable."
@@ -146,6 +150,7 @@
         "description": "This action cannot be undone.",
         "action": "Continue"
       },
+      "confirmConversionCodingPadElement": {"title": "Convert", "description": "The selected elements will be converted. Events already marked with them may lose that code or tag. You can undo this with Ctrl+Z.", "action": "Convert"},
       "confirmDelete": {
         "title": "Delete",
         "description": "The selected items will be deleted. You can undo it with Ctrl+Z.",
@@ -156,6 +161,19 @@
         "description": "A copy of the current database will be kept and the damaged documents will be discarded.",
         "question": "Repair and open the project?",
         "action": "Repair"
+      },
+      "closeWhileWorking": {
+        "title": "Work in progress",
+        "question": "Close Tobby anyway?",
+        "back": "Stay in Tobby",
+        "action": "Stop and close"
+      },
+      "closeWithoutSaving": {
+        "title": "There are unsaved changes",
+        "description": "The latest changes could not be saved. Check the disk space and permissions, then close again.",
+        "question": "Close anyway? Changes with a recovery copy will be retried when you reopen. Other changes may be lost.",
+        "back": "Back to the project",
+        "action": "Close without saving"
       },
       "restoreWorkspaceBackup": {
         "title": "Restore the previous copy",

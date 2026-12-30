@@ -14,7 +14,7 @@ import { CodingCodeDatabase, CodingEventDatabase } from './coding-databases';
 import { ContainerDatabase } from './container-database';
 import { framesToMilliseconds, millisecondsToFrames } from '../../utils/time.utils';
 import { TimelineDatabase } from './timeline-database';
-import { WorkspaceDatabases } from './workspace-databases';
+import { SaveRetryMs, WorkspaceDatabases } from './workspace-databases';
 
 let fake: FakeTauri;
 
@@ -134,13 +134,28 @@ describe('BaseDatabase', () => {
     const db = await openContainers(onError);
     fake.failures.set('workspace_db_put', 'disco lleno');
     db.updateById('a', {});
-    await db.flush();
+    await expect(db.flush()).rejects.toBe('disco lleno');
     expect(onError).toHaveBeenCalledWith('disco lleno');
 
     fake.failures.clear();
     db.updateById('b', {});
     await db.flush();
+    expect(fake.workspaces.get('ws1')!.get('container')!.has('a')).toBe(true);
     expect(fake.workspaces.get('ws1')!.get('container')!.has('b')).toBe(true);
+  });
+
+  it('un cierre fallido conserva los datos y permite reintentar en orden', async () => {
+    const db = await openContainers();
+    fake.failures.set('workspace_db_put', 'disco lleno');
+    db.updateById('a', { name: 'primero' });
+    db.removeById('a');
+    db.updateById('a', { name: 'final' });
+    await expect(db.close()).rejects.toBe('disco lleno');
+    expect(db.getById('a')?.name).toBe('final');
+    fake.failures.clear();
+    await db.close();
+    const reopened = await openContainers();
+    expect(reopened.getById('a')?.name).toBe('final');
   });
 
   it('las escrituras se aplican en el orden pedido', async () => {
@@ -212,6 +227,24 @@ describe('timeline', () => {
 });
 
 describe('WorkspaceDatabases', () => {
+  it('recupera el registro de una instancia interrumpida antes de cargar documentos', async () => {
+    vi.useFakeTimers();
+    try {
+      const first = new WorkspaceDatabases('ws1', 'P', 'C:/p/p.tobbyworkspace');
+      await first.open();
+      fake.failures.set('workspace_db_put', 'disco desconectado');
+      first.updateMany(DatabaseType.Container, ['c1'], [{ name: 'recuperado' }]);
+      await expect(first.flush()).rejects.toBe('disco desconectado');
+      fake.failures.clear();
+      const reopened = new WorkspaceDatabases('ws1', 'P', 'C:/p/p.tobbyworkspace');
+      await reopened.open();
+      expect(reopened.getById(DatabaseType.Container, 'c1')?.name).toBe('recuperado');
+      await reopened.close();
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
   it('open abre la base en Rust con la carpeta del archivo y carga todo', async () => {
     fake.openWorkspaces.clear();
     const dbs = new WorkspaceDatabases('ws2', 'Final', 'C:/datos/Final/Final.tobbyworkspace');
@@ -234,5 +267,66 @@ describe('WorkspaceDatabases', () => {
     expect(dbs.getAll(DatabaseType.Timeline)).toEqual([]);
     await dbs.close();
     expect(fake.openWorkspaces.has('ws1')).toBe(false);
+  });
+
+  it('un reintento no pisa con lo viejo lo que otra via guardo despues', async () => {
+    const dbs = new WorkspaceDatabases('ws1', 'P', 'C:/p/p.tobbyworkspace');
+    await dbs.open();
+    const saved = () => fake.workspaces.get('ws1')!.get('container')!.get('c1');
+    const lote = (name: string) => dbs.applyChanges([{ dbType: DatabaseType.Container, id: 'c1', document: { ...dbs.getById(DatabaseType.Container, 'c1')!, name } }]);
+
+    // Falla la escritura suelta y despues entra un lote.
+    fake.failures.set('workspace_db_put', 'disco lleno');
+    dbs.updateMany(DatabaseType.Container, ['c1'], [{ name: 'viejo' }]);
+    await expect(dbs.flush()).rejects.toBe('disco lleno');
+    lote('nuevo');
+    await expect(dbs.flush()).rejects.toBe('disco lleno');
+    fake.failures.clear();
+    await dbs.flush();
+    expect(saved().name).toBe('nuevo');
+
+    // Y al reves: falla el lote y despues entra una escritura suelta.
+    fake.failures.set('workspace_db_apply', 'disco lleno');
+    lote('viejo');
+    await expect(dbs.flush()).rejects.toBe('disco lleno');
+    dbs.updateMany(DatabaseType.Container, ['c1'], [{ name: 'final' }]);
+    fake.failures.clear();
+    await dbs.flush();
+    expect(saved().name).toBe('final');
+    await dbs.close();
+  });
+
+  it('vaciar un tipo que fallo no borra lo creado despues en un lote', async () => {
+    const dbs = new WorkspaceDatabases('ws1', 'P', 'C:/p/p.tobbyworkspace');
+    await dbs.open();
+    dbs.updateMany(DatabaseType.Container, ['c1', 'c2'], [{}, {}]);
+    const document = structuredClone(dbs.getById(DatabaseType.Container, 'c1')!);
+    await dbs.flush();
+    fake.failures.set('workspace_db_remove_all', 'disco lleno');
+    dbs.removeAll(DatabaseType.Container);
+    dbs.applyChanges([{ dbType: DatabaseType.Container, id: 'c1', document }]);
+    await expect(dbs.flush()).rejects.toBe('disco lleno');
+    fake.failures.clear();
+    await dbs.close();
+    expect([...fake.workspaces.get('ws1')!.get('container')!.keys()]).toEqual(['c1']);
+  });
+
+  it('tras un fallo reintenta solo, avisando una vez', async () => {
+    vi.useFakeTimers();
+    try {
+      const onError = vi.fn();
+      const dbs = new WorkspaceDatabases('ws1', 'P', 'C:/p/p.tobbyworkspace', onError);
+      await dbs.open();
+      fake.failures.set('workspace_db_put', 'disco lleno');
+      dbs.updateMany(DatabaseType.Container, ['c1'], [{}]);
+      await vi.advanceTimersByTimeAsync(SaveRetryMs * 2 + 100);
+      expect(onError).toHaveBeenCalledTimes(1);
+      fake.failures.clear();
+      await vi.advanceTimersByTimeAsync(SaveRetryMs);
+      expect(fake.workspaces.get('ws1')!.get('container')!.has('c1')).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

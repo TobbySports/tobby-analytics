@@ -31,6 +31,16 @@ export function trackListChanges(item: AnnotationDocument | null | undefined, va
   return changes;
 }
 
+/** Une a varios jugadores (enlace, enlace con anillos, distancia, polígono): se eligen uno tras otro. */
+export function linksPlayers(items: readonly AnnotationDocument[], root: AnnotationDocument | null | undefined): boolean {
+  if (!root?.options?.['isTracking']) return false;
+  const joins = (item: AnnotationDocument): boolean => item.innerType === VideoComponentType.Line || item.innerType === VideoComponentType.Polygon;
+  if (root.innerType !== VideoComponentType.Group) return joins(root);
+  const inside = (id: string, depth: number): boolean =>
+    depth < 8 && items.some((child) => child.parentId === id && (joins(child) ? !!child.options?.['isTracking']?.checked : inside(child._id, depth + 1)));
+  return inside(root._id, 0);
+}
+
 /**
  * Lista después de tocar a un jugador en el video: si no estaba, se agrega; un polígono o
  * una línea con más de dos jugadores se cierra al volver a tocar el primero; tocar al
@@ -60,4 +70,21 @@ export function groupMemberChanges(items: readonly AnnotationDocument[], item: A
       const z = child.options?.['position']?.z?.value ?? 0;
       return { id: child._id, changes: [{ path: 'position', value: { x: { value: anchored ? 0 : 8 / 9 }, y: { value: anchored ? 0 : 0.5 }, z: { value: z } } }] };
     });
+}
+
+/** Lo que se apoya en el césped, a los pies de quien sigue. */
+const OnTheGround: ReadonlySet<string> = new Set([VideoComponentType.Ring, VideoComponentType.Halo, VideoComponentType.Radar, VideoComponentType.Circle]);
+
+/** Cambios para devolver a los pies del jugador un anillo (o los de un grupo) que se guardó desplazado; vacío si ya lo están. */
+export function toFeetChanges(items: readonly AnnotationDocument[], leader: AnnotationDocument): { id: string; path: string; value: unknown }[] {
+  if (!trackIdsOf(leader).length) return [];
+  const rings = [leader, ...items.filter((child) => child.parentId === leader._id)].filter((item) => OnTheGround.has(item.innerType) && !item.options?.['detachTrackPosition']?.checked);
+  if (!rings.length) return [];
+  // La posición de un grupo mueve también a los anillos que lleva dentro.
+  return [...new Set([leader, ...rings])].flatMap((item) => {
+    const at = item.options?.['position'];
+    const x = at?.x?.value ?? 0;
+    const y = at?.y?.value ?? 0;
+    return Math.hypot(x, y) < 0.003 ? [] : [{ id: item._id, path: 'position', value: { x: { value: 0 }, y: { value: 0 }, z: { value: at?.z?.value ?? 0 } } }];
+  });
 }

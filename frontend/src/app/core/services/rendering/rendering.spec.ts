@@ -26,6 +26,7 @@ import { PlaybackTimelineBridge } from '../playback/playback-timeline-bridge.cla
 import { BaseObjectRenderer, RendererState, RenderingContext } from './base-object.renderer';
 import { computeCamera2dFrustum, computeCanvasZoom, fitBoxZoom, fitMediaInCanvas, screenToWorld, zoomAroundPoint } from './camera.utils';
 import { VideoRenderer } from './media/video.renderer';
+import { FieldCalibrationPlayer } from './binary-data/field-calibration-player';
 import { connectPlaybackToEngine, PlaybackCanvasController, resizeByCorner } from './playback-canvas.controller';
 import { compareRenderObjects, computeRenderOrder, needsNewScene } from './render-order.utils';
 import { GpuRenderer, RenderEngine } from './render-engine';
@@ -357,6 +358,18 @@ describe('VideoRenderer', () => {
     return { engine, video: ready(new VideoRenderer(context, 'v1', options)) };
   }
 
+  it('mantiene la calibración en el cuadro presentado durante un salto y en pausa', () => {
+    const element = document.createElement('video');
+    let present!: VideoFrameRequestCallback;
+    element.requestVideoFrameCallback = (cb) => { present = cb; return 1; };
+    const { video } = createVideo(media(1280, 720), element);
+    present(0, { mediaTime: 1666.16 } as VideoFrameCallbackMetadata);
+    element.currentTime = 1680;
+    expect(video.displayedSeconds).toBe(1666.16);
+    present(1, { mediaTime: 1680 } as VideoFrameCallbackMetadata);
+    expect(video.displayedSeconds).toBe(1680);
+  });
+
   it('usa el <video> como textura, derecho (la camara tiene la Y hacia abajo)', () => {
     const element = document.createElement('video');
     const { video } = createVideo(media(1920, 1080), element);
@@ -673,6 +686,48 @@ describe('conexion con el reproductor', () => {
     controller.tearDown();
   });
 
+  it('agrupar no cambia la escena ni el sitio de cada dibujo, y uno de cancha se sigue arrastrando sobre el césped', () => {
+    const { controller, save, emit } = canvasFor();
+    (controller as any)._hasActiveFieldCalibration = () => true;
+    vi.spyOn(controller.engine, 'canvasPointOfGround').mockImplementation((x, y) => ({ x: x * 2, y: y * 2 }));
+    vi.spyOn(controller.engine, 'groundPointAtCanvas').mockImplementation((x, y) => ({ x: x / 2, y: y / 2 }));
+    const at = (x: number, y: number) => ({ x: { value: x }, y: { value: y }, z: { value: 0 } });
+    const zone = doc('annotation|zona', VideoComponentType.ShapePlanar, createShapePlanarAnnotationOptions({ is3d: { checked: true }, position: at(0.6, 0.3), size: { x: { value: 0.1 }, y: { value: 0.1 } } } as any, null, 'annotation|zona', 'db', null));
+    const circle = doc('annotation|circulo', VideoComponentType.Circle, createCircleOptions({ position: at(0.4, 0.5), radius: { x: { value: 0.1 }, y: { value: 0.1 } } } as any));
+    const cube = doc('annotation|cubo', VideoComponentType.Shape3d, createShape3dOptions({ position: at(0.5, 0.5) } as any));
+    const all = [zone, circle, cube];
+    const places = () => all.map(({ _id }) => {
+      const { rootGroupObject } = controller.engine.getRendererObject(_id) as BaseObjectRenderer;
+      let top: THREE.Object3D = rootGroupObject;
+      while (top.parent) top = top.parent;
+      return [!!top.userData['is3d'], ...rootGroupObject.getWorldPosition(new THREE.Vector3()).toArray()];
+    });
+    controller.setAnnotations(all);
+    const before = places();
+    expect(before.map(([is3d]) => is3d)).toEqual([true, false, true]);
+    const group = (type: AnnotationType) => {
+      const item = doc(`annotation|${type}`, VideoComponentType.Group, createGroupVideoAnnotationOptions({ position: at(0, 0), endTime: 5000 }, null, `annotation|${type}`, 'db', null));
+      item.type = type;
+      return [item, ...all.map((v) => ({ ...v, parentId: item._id }))];
+    };
+    // También un grupo de los que se guardaron antes (enlazado y plano).
+    for (const type of [AnnotationType.Video, AnnotationType.Group]) {
+      controller.setAnnotations(group(type));
+      expect(places()).toEqual(before);
+      expect(controller.selectionTarget(zone._id, false)).toBe(zone._id);
+    }
+    // 0,2 del lienzo son 0,1 de cancha: antes, dentro de un grupo, se sumaba 0,2 y saltaba.
+    vi.spyOn(controller as any, '_fieldPointAtCanvas').mockReturnValue({ x: 0.55, y: 0.2 });
+    for (const { _id } of [zone, cube]) {
+      emit('dragstart', { x: 0, y: 0 }, { rendererId: _id });
+      emit('dragend', { x: 0.2, y: 0 }, { rendererId: _id }, { x: 0.2, y: 0 });
+    }
+    expect(save.mock.calls[0][0]._id).toBe(zone._id);
+    expect(save.mock.calls[0][0].options.position.x.value).toBeCloseTo(0.7);
+    expect(save.mock.calls[1][0].options.fieldPosition).toEqual({ x: 0.55, y: 0.2 });
+    controller.tearDown();
+  });
+
   it('guarda la Forma 3D con la posición estable que entrega la calibración', () => {
     const rejected = vi.fn();
     const { controller, save } = canvasFor({ onDrawingRejected: rejected });
@@ -805,6 +860,36 @@ describe('conexion con el reproductor', () => {
     emit('dragstart', { x: 0, y: 0 }, { rendererId: piece._id });
     emit('dragend', { x: 0.1, y: 0 }, { rendererId: piece._id }, { x: 0.1, y: 0 });
     expect(save.mock.calls[1][0]._id).toBe(piece._id);
+    controller.tearDown();
+  });
+
+  it('al quitar la selección se borran las esquinas y la marca del anclaje, que no sale en un grupo estándar', () => {
+    const { controller } = canvasFor();
+    const shape = doc('annotation|cubo', VideoComponentType.Shape3d, createShape3dOptions({ position: { x: { value: 0.5 }, y: { value: 0.5 }, z: { value: 0 } } } as any));
+    const standard = doc('annotation|s', VideoComponentType.Group, createGroupVideoAnnotationOptions({ position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } }, endTime: 5000 }, null, 'annotation|s', 'db', null));
+    standard.type = AnnotationType.Group;
+    const flat = doc('annotation|plano', VideoComponentType.Circle, createCircleOptions({ radius: { x: { value: 0.1 }, y: { value: 0.1 } } }));
+    controller.setAnnotations([shape, flat, standard, { ...shape, _id: 'annotation|pieza', parentId: standard._id }]);
+    controller.setShowAnchorPoint(true);
+    // Sin avisar al motor, lo quitado seguía pintado hasta que cambiaba el video.
+    const painted = vi.spyOn(controller.engine as any, '_doRender');
+    for (const { _id } of [shape, flat]) {
+      controller.input.setSelection([_id]);
+      expect(controller.anchorMarker).not.toBeNull();
+      expect((controller as any)._handles.length).toBe(_id === flat._id ? 4 : 0);
+      painted.mockClear();
+      controller.input.setSelection([]);
+      expect(controller.anchorMarker).toBeNull();
+      expect((controller as any)._handles.length).toBe(0);
+      expect(painted).toHaveBeenCalledTimes(1);
+    }
+    controller.input.setSelection([standard._id]);
+    expect(controller.anchorMarker).toBeNull();
+    controller.input.setSelection([shape._id]);
+    painted.mockClear();
+    controller.setShowAnchorPoint(false);
+    expect(controller.anchorMarker).toBeNull();
+    expect(painted).toHaveBeenCalledTimes(1);
     controller.tearDown();
   });
 
@@ -1001,6 +1086,31 @@ describe('conexion con el reproductor', () => {
     expect(controller.chromaKey?.colorCount).toBe(1);
     controller.setChromaKeyColors([]);
     expect(controller.chromaKey).toBeNull();
+    controller.tearDown();
+  });
+
+  it('con croma, las líneas y los puntos de la cancha van encima del recorte y vuelven al quitarlo', () => {
+    // La línea del medio campo cae sobre la pintura blanca: el recorte la repinta y la tapaba.
+    const { controller, playback } = canvasFor();
+    controller.setFieldCalibrationPlayer(new FieldCalibrationPlayer({
+      videoWidth: 1050, videoHeight: 680, fieldLengthM: 105, fieldWidthM: 68, fps: 25, startMs: 0, endMs: 1000,
+      frames: [{ frame_index: 0, timestamp_ms: 0, scene_id: 0, state: 'confirmed', source: 'manual', observations: [], field_to_video_homography: [10, 0, 0, 0, 10, 0, 0, 0, 1] }],
+    } as any), true);
+    playback.seekTime(0);
+    controller.setFieldCalibrationPoints([{ x: 525, y: 340 }], 1050, 680, 0);
+    const image = controller.videoRenderers[0].mesh;
+    const guides = () => [(controller as any)._fieldCalibrationOverlay, (controller as any)._fieldCalibrationMarkers] as THREE.Object3D[];
+    expect(guides().map((guide) => guide.parent)).toEqual([image, image]);
+    controller.setChromaKeyColors([{ r: 0.1, g: 0.5, b: 0.1 }]);
+    const chroma = controller.chromaKey!;
+    for (const guide of guides()) {
+      expect(guide.parent).toBe(chroma.rootGroupObject);
+      guide.traverse((part) => { if (part !== guide || !guide.children.length) expect(part.renderOrder).toBeGreaterThan(chroma.frameMesh.renderOrder); });
+      guide.updateWorldMatrix(true, false);
+      expect(guide.matrixWorld.elements).toEqual(image.matrixWorld.elements);
+    }
+    controller.setChromaKeyColors([]);
+    expect(guides().map((guide) => guide.parent)).toEqual([image, image]);
     controller.tearDown();
   });
 

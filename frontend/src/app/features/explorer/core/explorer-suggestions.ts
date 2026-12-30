@@ -36,7 +36,7 @@ export const InterSetOperatorLabels: Readonly<Record<InterSetOperator, string>> 
 const SetOperators = [SetOperator.All, SetOperator.One, SetOperator.None].map((value) => ({ value, label: SetOperatorLabels[value] }));
 const InterSetOperators = [InterSetOperator.And, InterSetOperator.Or].map((value) => ({ value, label: InterSetOperatorLabels[value] }));
 
-const SetOperatorSource: SuggestionSource = { key: 'set-operators', label: 'Operadores de Conjunto', items: SetOperators.map((v) => ({ type: 'set-operator', value: v.value, label: v.label })) };
+const SetOperatorSource: SuggestionSource = { key: 'set-operators', label: 'Operadores de conjunto', items: SetOperators.map((v) => ({ type: 'set-operator', value: v.value, label: v.label })) };
 const InterSetOperatorSource: SuggestionSource = { key: 'inter-set-operators', label: 'Operadores', items: InterSetOperators.map((v) => ({ type: 'inter-set-operator', value: v.value, label: v.label })) };
 
 interface OperatorCombination {
@@ -120,7 +120,7 @@ export function computeExplorerSuggestions(filter: string, names: SuggestionName
         const add = (key: string, label: string, items: SuggestionItem[], skipFilter = false) => items.length && sources.push({ key, label, items, skipFilter });
         add('combo-codes', 'Códigos', comboItems(codes, SetCombinations, lowerFilter));
         add('combo-tags', 'Etiquetas', comboItems(tags, SetCombinations, lowerFilter));
-        add('combo-tag-groups', 'Grupos de Etiquetas', comboItems(groups, SetCombinations, lowerFilter));
+        add('combo-tag-groups', 'Grupos de etiquetas', comboItems(groups, SetCombinations, lowerFilter));
         add('combo-notes', 'Notas', comboItems(note(), SetCombinations, lowerFilter));
         if (parsedTime) add('combo-time', 'Tiempo', comboItems(timeItems(parsedTime, maxMinutes), SetCombinations, lowerFilter), true);
       }
@@ -135,13 +135,13 @@ export function computeExplorerSuggestions(filter: string, names: SuggestionName
       const add = (key: string, label: string, items: SuggestionItem[], skipFilter = false) => items.length && sources.push({ key, label, items, skipFilter });
       add('codes', 'Códigos', merge(codes));
       add('tags', 'Etiquetas', merge(tags));
-      add('tag-groups', 'Grupos de Etiquetas', merge(groups));
+      add('tag-groups', 'Grupos de etiquetas', merge(groups));
       if (hasFilter) add('notes', 'Notas', merge(note()));
       if (parsedTime) add('time', 'Tiempo', merge(timeItems(parsedTime, maxMinutes, currentSetTimeTypes), timeItems(parsedTime, maxMinutes)), true);
       break;
     }
     case 'terms-only':
-      sources.push({ key: 'codes', label: 'Códigos', items: codes }, { key: 'tags', label: 'Etiquetas', items: tags }, { key: 'tag-groups', label: 'Grupos de Etiquetas', items: groups });
+      sources.push({ key: 'codes', label: 'Códigos', items: codes }, { key: 'tags', label: 'Etiquetas', items: tags }, { key: 'tag-groups', label: 'Grupos de etiquetas', items: groups });
       if (hasFilter) sources.push({ key: 'notes', label: 'Notas', items: note() });
       if (parsedTime) {
         const items = timeItems(parsedTime, maxMinutes, currentSetTimeTypes);

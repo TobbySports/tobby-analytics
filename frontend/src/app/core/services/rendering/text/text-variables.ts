@@ -26,7 +26,8 @@ export enum TextVariableType {
 const Patterns: ReadonlyArray<[TextVariableType, RegExp]> = [
   [TextVariableType.Name, /^%name(\.track-[0-9]+)?%$/],
   [TextVariableType.Speed, /^%speed\.(default-)?(kmh|mph)(\.track-[0-9]+)?(\.(0|1|2|3))?%$/],
-  [TextVariableType.Distance, /^%distance\.(default-)?(m|yd)(\.track-[0-9]+\.track-[0-9]+)?(\.(0|1|2|3))?%$/],
+  // Se puede haber elegido solo uno de los dos jugadores: `.track-1.` o `..track-2`.
+  [TextVariableType.Distance, /^%distance\.(default-)?(m|yd)(\.(track-[0-9]+)?\.(track-[0-9]+)?)?(\.(0|1|2|3))?%$/],
   [TextVariableType.DistanceCovered, /^%distance-covered\.(default-)?(m|yd)(\.track-[0-9]+)?(\.(0|1|2|3))?%$/],
   [TextVariableType.Timer, /^%(timer|countdown)(\.[0-3])?(\+[0-9]+:[0-9]+)?%$/],
   [TextVariableType.Dimension, /^%dimension\.(default-)?(m|yd)\.(width|length)\.(home|away)\.(0|1|2|3)%$/],
@@ -92,7 +93,10 @@ function parseVariable(match: string): TextVariable | null {
   const type = entry[0];
   const body = match.slice(1, -1);
   const parts = body.split('.');
-  const tracks = [...body.matchAll(/track-([0-9]+)/g)].map((m) => m[1]);
+  // En una distancia cuenta el lugar: puede faltar el primero o el segundo.
+  const tracks = type === TextVariableType.Distance
+    ? parts.slice(2, 4).map((part) => /^track-([0-9]+)$/.exec(part)?.[1] ?? null)
+    : [...body.matchAll(/track-([0-9]+)/g)].map((m) => m[1]);
   const lastDigit = /\.(0|1|2|3)$/.exec(body.split('+')[0]);
   const variable: TextVariable = {
     type,
@@ -141,6 +145,12 @@ function parseVariable(match: string): TextVariable | null {
 }
 
 /**
+ * Lo que se ve donde falta una medida (sin cancha calibrada, sin jugador...). La referencia muestra
+ * «0.0», que parece una medida de verdad.
+ */
+export const NoMeasureText = '–';
+
+/**
  * De donde salen los valores. Lo que depende del tracking (nombre,
  * velocidad, distancias, tamano del equipo) devuelve `null` hasta tenerlo y
  * se muestra un valor neutro.
@@ -164,6 +174,8 @@ export interface TextVariableSource {
   distanceCovered?(trackId: string | null): number | null;
   /** metros */
   teamDimension?(team: 'home' | 'away', dimension: 'width' | 'length'): number | null;
+  /** En lugar de una medida que falta (por defecto, `NoMeasureText`). */
+  noMeasure?: string;
 }
 
 /** m:ss con los decimales pedidos. */
@@ -203,10 +215,7 @@ function valueOf(v: TextVariable, s: TextVariableSource): string {
       const unit = (v.useDefault ? (s.speedUnit ?? v.unit) : v.unit) as SpeedType;
       const label = SpeedLabels[unit];
       const ms = s.speed?.(v.trackId) ?? null;
-      if (ms === null) {
-        // Sin datos la referencia muestra siempre «0.0».
-        return `0.0 ${label}`;
-      }
+      if (ms === null) return `${s.noMeasure ?? NoMeasureText} ${label}`;
       const kmh = ms * MsToKmhFactor;
       return `${(unit === SpeedType.Kmh ? kmh : kmh * KmhToMphFactor).toFixed(v.decimals)} ${label}`;
     }
@@ -214,18 +223,18 @@ function valueOf(v: TextVariable, s: TextVariableSource): string {
     case TextVariableType.DistanceCovered: {
       const unit = (v.useDefault ? (s.distanceUnit ?? v.unit) : v.unit) as DistanceType;
       const meters = v.type === TextVariableType.Distance ? (s.distance?.(v.trackId, v.toTrackId) ?? null) : (s.distanceCovered?.(v.trackId) ?? null);
-      // Sin datos la referencia muestra siempre «0.0».
-      return meters === null ? `0.0 ${DistanceLabels[unit]}` : formatDistance(meters, unit, v.decimals);
+      return formatDistance(meters, unit, v.decimals, s.noMeasure);
     }
     case TextVariableType.Dimension: {
       const meters = s.teamDimension?.(v.team!, v.dimension!) ?? null;
-      return formatDistance(meters, v.unit as DistanceType, v.decimals);
+      return formatDistance(meters, v.unit as DistanceType, v.decimals, s.noMeasure);
     }
   }
 }
 
-function formatDistance(meters: number | null, unit: DistanceType, decimals: number): string {
+function formatDistance(meters: number | null, unit: DistanceType, decimals: number, noMeasure = NoMeasureText): string {
   const label = DistanceLabels[unit];
-  const value = meters === null ? 0 : unit === DistanceType.Meters ? meters : meters * MetersToYardsFactor;
+  if (meters === null) return `${noMeasure} ${label}`;
+  const value = unit === DistanceType.Meters ? meters : meters * MetersToYardsFactor;
   return `${value.toFixed(decimals)} ${label}`;
 }

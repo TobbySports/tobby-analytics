@@ -1,0 +1,25 @@
+:host { display:contents }
+.organizer { display:flex; align-items:center; height:100%; gap:5px; pointer-events:none }
+.organizer.right { flex-direction:row-reverse }
+.library, .toggle { background:var(--glass); border:1px solid var(--rim); box-shadow:0 6px 24px #0004; color:white; pointer-events:auto }
+.library { display:flex; flex-direction:column; max-height:100%; width:clamp(154px,17vw,238px); box-sizing:border-box; border-radius:14px; padding:6px }
+header { display:flex; align-items:center; justify-content:space-between; padding:6px 7px 10px; font-size:14px; font-weight:600 }
+header span { padding:2px 7px; border-radius:12px; color:var(--mint); background:#63edb017; font-size:11px }
+.list { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#4c555e transparent; overscroll-behavior:contain }
+button { font:inherit; color:inherit; cursor:pointer }
+button:focus-visible { outline:2px solid var(--mint); outline-offset:-2px }
+.item { display:flex; width:100%; align-items:center; gap:8px; border:1px solid transparent; border-radius:9px; background:none; padding:6px; text-align:left; font-size:12px; line-height:1.3 }
+.item + .item { margin-top:2px }
+.item:hover, .toggle:hover { background:#303640 }
+.item.active { background:#1c4036; border-color:#5de7ae80; color:var(--mint); font-weight:600 }
+.thumb { flex:none; display:grid; place-items:center; width:32%; aspect-ratio:16/10; object-fit:cover; border-radius:5px; background:#07090c }
+.name { flex:1; min-width:0; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+svg { width:18px; height:18px; stroke:currentColor; stroke-width:1.7; fill:none; stroke-linecap:round; stroke-linejoin:round }
+.folder-thumb { background:#ffffff08; color:#f1c569 }
+.kind { width:14px; flex:none; order:2; color:#aab7c6 }
+.coding-kind { color:#cf9bff }
+.toggle { display:grid; place-items:center; padding:0; width:30px; height:42px; border-radius:9px }
+.flip { transform:scaleX(-1) }
+@media (max-width:960px) { .kind { display:none } }
+@media (max-width:540px) { .library { width:33vw } .thumb:not(.folder-thumb) { display:none } }
+@media (pointer:coarse) { .toggle { width:42px } .item { min-height:44px } }

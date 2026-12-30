@@ -1,13 +1,14 @@
+import { MessageComponent } from '../../shared/ui/message.component';
 import { Component, computed, inject, signal } from '@angular/core';
 import { VideoComponentType } from '../../core/models/rendering/video-component-type.model';
 import type { AnnotationDocument } from '../../core/services/database/annotation-database';
 import { AnnotationEditorService } from '../../core/services/rendering/annotation-editor.service';
 import { DrawingSessionService } from '../../core/services/rendering/drawing-session.service';
 import { formatSequenceTime } from '../../core/utils/time.utils';
+import { IconComponent } from '../../shared/ui/icon.component';
 import { ActionPopupType, ComponentPopupType } from '../../core/models/blocking-popup/blocking-popup.model';
 import { BlockingPopupService } from '../../core/services/blocking-popup.service';
 import { ContextMenuSeparator, ContextMenuService, type ContextMenuElement } from '../../core/services/context-menu.service';
-import { StatusBarService } from '../../core/services/status-bar.service';
 import type { RenamePopupData } from '../../core/components/blocking-popup/blocking-popup.component';
 
 /** Una fila del árbol: el dibujo, su profundidad y si tiene hijos. */
@@ -44,6 +45,7 @@ export function buildAnnotationRows(items: readonly AnnotationDocument[], collap
 
 @Component({
   selector: 'app-annotation-list',
+  imports: [IconComponent, MessageComponent],
   template: `
     <section aria-label="Lista de dibujos">
       @if (!rows().length) {
@@ -51,42 +53,48 @@ export function buildAnnotationRows(items: readonly AnnotationDocument[], collap
       }
       <ul role="tree" aria-label="Dibujos de la secuencia">
         @for (row of rows(); track row.item._id) {
-          <li role="treeitem" (contextmenu)="openMenu($event, row.item)" (mouseenter)="showStatus(row.item)" (mouseleave)="clearStatus()" [attr.aria-selected]="isSelected(row.item._id)" [attr.aria-expanded]="row.hasChildren ? !collapsed().has(row.item._id) : null"
+          <li role="treeitem" (contextmenu)="openMenu($event, row.item)" [title]="describe(row.item)" [attr.aria-selected]="isSelected(row.item._id)" [attr.aria-expanded]="row.hasChildren ? !collapsed().has(row.item._id) : null"
             [class.selected]="isSelected(row.item._id)" [class.hidden-item]="row.item.options?.['isVisible']?.checked === false" [style.padding-left.rem]="row.depth * 1.1 + 0.25">
             @if (row.hasChildren) {
-              <button class="icon" [attr.aria-label]="collapsed().has(row.item._id) ? 'Desplegar' : 'Plegar'" (click)="toggleCollapsed(row.item._id)">{{ collapsed().has(row.item._id) ? '▸' : '▾' }}</button>
+              <button class="icon twist" [class.folded]="collapsed().has(row.item._id)" [attr.aria-label]="collapsed().has(row.item._id) ? 'Desplegar' : 'Plegar'" (click)="toggleCollapsed(row.item._id)"><tb-icon name="down" /></button>
             }
             @if (editing() === row.item._id) {
               <input class="name" aria-label="Nombre del dibujo" [value]="row.item.name" (keydown.enter)="rename(row.item, $any($event.target).value)" (keydown.escape)="editing.set(null)" (blur)="rename(row.item, $any($event.target).value)" autofocus>
             } @else {
-              <button class="name" (click)="select(row.item, $event)" (dblclick)="editing.set(row.item._id)" title="Doble clic: renombrar">
+              <button class="name" (click)="select(row.item, $event)" (dblclick)="editing.set(row.item._id)" [title]="describe(row.item) + ' · doble clic: renombrar'">
                 {{ row.item.name || 'Sin nombre' }} <small>{{ typeName(row.item) }} · {{ formatTime(row.item.startTime) }}–{{ formatTime(row.item.endTime) }}</small>
               </button>
             }
-            <button class="icon" [attr.aria-label]="'Ir a ' + row.item.name" title="Ir al momento" (click)="session.seekTo(row.item)">⏱</button>
-            <button class="icon" [attr.aria-pressed]="row.item.options?.['isVisible']?.checked !== false" [attr.aria-label]="'Visible: ' + row.item.name" title="Mostrar u ocultar"
-              (click)="run(() => editor.setVisible(session.target()!, row.item._id, row.item.options?.['isVisible']?.checked === false))">👁</button>
-            <button class="icon" [attr.aria-pressed]="!!row.item.options?.['isLocked']?.checked" [attr.aria-label]="'Bloqueado: ' + row.item.name" title="Bloquear"
-              (click)="run(() => editor.setLocked(session.target()!, row.item._id, !row.item.options?.['isLocked']?.checked))">🔒</button>
-            <button class="icon" [attr.aria-label]="'Subir ' + row.item.name" title="Encima" (click)="run(() => editor.moveOrder(session.target()!, row.item._id, 'up'))">↑</button>
-            <button class="icon" [attr.aria-label]="'Bajar ' + row.item.name" title="Debajo" (click)="run(() => editor.moveOrder(session.target()!, row.item._id, 'down'))">↓</button>
+            @let visible = row.item.options?.['isVisible']?.checked !== false;
+            @let locked = !!row.item.options?.['isLocked']?.checked;
+            <button class="icon more" [attr.aria-label]="'Ir a ' + row.item.name" title="Ir al momento" (click)="session.seekTo(row.item)"><tb-icon name="clock" /></button>
+            <button class="icon more" [attr.aria-label]="'Subir ' + row.item.name" title="Encima" (click)="run(() => editor.moveOrder(session.target()!, row.item._id, 'up'))"><tb-icon name="up" /></button>
+            <button class="icon more" [attr.aria-label]="'Bajar ' + row.item.name" title="Debajo" (click)="run(() => editor.moveOrder(session.target()!, row.item._id, 'down'))"><tb-icon class="flip" name="up" /></button>
+            <button class="icon" [class.more]="!locked" [attr.aria-pressed]="locked" [attr.aria-label]="'Bloqueado: ' + row.item.name" [title]="locked ? 'Desbloquear' : 'Bloquear'"
+              (click)="run(() => editor.setLocked(session.target()!, row.item._id, !locked))"><tb-icon [name]="locked ? 'lock' : 'unlock'" /></button>
+            <button class="icon" [attr.aria-pressed]="visible" [attr.aria-label]="'Visible: ' + row.item.name" [title]="visible ? 'Ocultar' : 'Mostrar'"
+              (click)="run(() => editor.setVisible(session.target()!, row.item._id, !visible))"><tb-icon [name]="visible ? 'eye' : 'hidden'" /></button>
           </li>
         }
       </ul>
-      @if (error()) { <p role="alert">{{ error() }}</p> }
+      <tb-message [text]="error()" [closable]="true" (closed)="error.set('')"/>
     </section>
   `,
   styles: `
     section { padding: .25rem; }
     ul { list-style: none; margin: 0; padding: 0; }
-    li { display: flex; align-items: center; gap: .15rem; border-bottom: 1px solid #e3e9e9; }
-    li.selected { background: #dcefeb; }
+    li { display: flex; align-items: center; min-height: 2.1rem; border-bottom: 1px solid var(--edge, #e3e9e9); }
+    li.selected { background: var(--selected, #dcefeb); box-shadow: inset 3px 0 var(--mint, #2f7d6d); }
     li.hidden-item .name { opacity: .5; }
     .name { flex: 1; text-align: left; background: none; border: none; padding: .3rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    input.name { border: 1px solid #acc7c0; background: #fff; }
+    input.name { border: 1px solid var(--edge, #acc7c0); background: var(--base, #fff); }
     small { opacity: .7; margin-left: .3rem; }
-    .icon { padding: .15rem .35rem; margin: 0; min-width: 1.8rem; }
-    .icon[aria-pressed='false'] { opacity: .45; }
+    .icon { --icon: 1.05rem; display: grid; place-items: center; flex: none; width: 1.75rem; height: 1.75rem; padding: 0; margin: 0; background: none; border: 0; border-radius: .35rem; color: inherit; }
+    .icon:hover { background: var(--hover, #dcefeb); }
+    .folded { rotate: -90deg; }
+    .flip { rotate: 180deg; }
+    /* Con ratón, las acciones de cada fila salen al pasar por ella; lo oculto o bloqueado se ve siempre. */
+    @media (hover: hover) { li:not(:hover, :focus-within) .more { display: none; } }
   `,
 })
 export class AnnotationListComponent {
@@ -99,8 +107,6 @@ export class AnnotationListComponent {
   protected readonly rows = computed(() => buildAnnotationRows(this.session.items(), this.collapsed()));
   private readonly _menu = inject(ContextMenuService);
   private readonly _popups = inject(BlockingPopupService);
-  private readonly _statusBar = inject(StatusBarService);
-  private readonly _statusId = 'annotation-list';
 
   /** Clic derecho: elige el dibujo (si no estaba) y abre sus acciones. */
   protected openMenu(event: MouseEvent, item: AnnotationDocument): void {
@@ -178,13 +184,9 @@ export class AnnotationListComponent {
     }
   }
 
-  /** Como en Metrica: al pasar sobre un elemento la barra de estado dice qué es. */
-  protected showStatus(item: AnnotationDocument): void {
-    this._statusBar.setMessage(this._statusId, `${item.name || 'Sin nombre'} · ${this.typeName(item)} · ${this.formatTime(item.startTime)}–${this.formatTime(item.endTime)} · clic derecho: acciones`);
-  }
-
-  protected clearStatus(): void {
-    this._statusBar.unsetMessage(this._statusId);
+  /** Texto emergente de la fila: qué es, cuándo se ve y qué más se puede hacer. */
+  protected describe(item: AnnotationDocument): string {
+    return `${item.name || 'Sin nombre'} · ${this.typeName(item)} · ${this.formatTime(item.startTime)}–${this.formatTime(item.endTime)} · clic derecho: acciones`;
   }
 
   protected isSelected(id: string): boolean {
@@ -243,6 +245,13 @@ const TypeNames: Partial<Record<VideoComponentType, string>> = {
   [VideoComponentType.Shape3d]: 'forma 3D',
   [VideoComponentType.Magnifier]: 'lupa',
   [VideoComponentType.Dragger]: 'arrastrador',
+  [VideoComponentType.Trace]: 'rastro',
+  [VideoComponentType.FutureTrail]: 'trayecto futuro',
+  [VideoComponentType.FieldRadar]: 'radar',
+  [VideoComponentType.TeamSize]: 'tamaño de equipo',
+  [VideoComponentType.Offside]: 'fuera de juego',
+  [VideoComponentType.Surface]: 'superficie',
+  [VideoComponentType.ChromaKey]: 'croma',
 };
 
 /** Tipos con puntos que se pueden agregar o quitar. */

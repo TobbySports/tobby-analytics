@@ -20,7 +20,7 @@ export class ExplorerDialogsService {
     return new Promise((resolve) => this._show({ kind: 'rename-session', name, resolve }));
   }
 
-  /** Pedir un nombre (ej. «Crear Lista de Reproducción»). */
+  /** Pedir un nombre (ej. «Crear lista de reproducción»). */
   askName(title: string, name: string): Promise<string | null> {
     return new Promise((resolve) => this._show({ kind: 'name', title, name, resolve }));
   }

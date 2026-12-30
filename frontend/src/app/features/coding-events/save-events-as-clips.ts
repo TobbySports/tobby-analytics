@@ -74,15 +74,14 @@ export async function saveEventsAsClips(coding: CodingService, popups: BlockingP
   if (!ids.length) return 0;
   if (typeof target === 'object' && 'saveInto' in target) return coding.exportEventTimelines(ids, target.saveInto);
   if (target !== ContainerActionType.New && typeof target !== 'object') return coding.saveSelectedItemsIntoOrganizer(target, ids);
-  const data: RenamePopupData = { title: 'Crear lista de reproducción', name: coding.suggestedContainerName(ids) };
+  const data: RenamePopupData = { title: 'Crear lista de reproducción', name: coding.suggestedContainerName(ids), action: 'Crear' };
   const result = await popups.showComponentPopup<string>(ComponentPopupType.Rename, data);
   if (result.actionType !== 'ok' || !result.returnData?.trim()) return 0;
   if (typeof target === 'object') return coding.saveEventsIntoNewContainer(ids, target.createUnder, result.returnData);
   return coding.saveSelectedItemsIntoOrganizer(target, ids, result.returnData);
 }
 
-/** Mensaje pasajero en la barra de estado. */
-export function flashStatus(statusBar: StatusBarService, text: string, ms = 4000): void {
+/** Aviso pasajero: dura lo que se tarda en leerlo. */
+export function flashStatus(statusBar: StatusBarService, text: string): void {
   statusBar.setMessage('coding-clips', text);
-  setTimeout(() => statusBar.unsetMessage('coding-clips'), ms);
 }

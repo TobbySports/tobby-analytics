@@ -1,3 +1,4 @@
+import { MessageComponent } from '../../shared/ui/message.component';
 import { MaxCameraZoom } from '../../core/services/rendering/camera.utils';
 import { ResolutionFactorOptions, zoomPercentageLevels } from '../../core/utils/zoom-levels.utils';
 import { SecondScreenService } from '../../core/services/second-screen/second-screen.service';
@@ -6,6 +7,9 @@ import { ClipDescriptionSettingsComponent } from './clip-description-settings.co
 import { loadSystemFonts } from '../../core/services/rendering/text/system-fonts';
 import { ClipRecorderService } from '../../core/services/recording/clip-recorder.service';
 import { ContextMenuSeparator, ContextMenuService, type ContextMenuElement } from '../../core/services/context-menu.service';
+import { ActionPopupType } from '../../core/models/blocking-popup/blocking-popup.model';
+import { BlockingPopupService } from '../../core/services/blocking-popup.service';
+import { PlaybackShortcutAction } from '../../core/models/shortcuts/shortcut-actions.model';
 import { DistanceType, SpeedType } from '../../core/models/units.model';
 import { AfterViewInit, Component, computed, effect, ElementRef, HostListener, inject, input, OnDestroy, signal, untracked, viewChild } from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
@@ -14,7 +18,7 @@ import { EMPTY, map, Observable, of, switchMap, Subscription } from 'rxjs';
 import { CanvasService } from '../../core/services/canvas.service';
 import { AutomatedTrackingDataService, TrackRoleNames, type FollowSummary, type TrackRole } from '../../core/services/automated-tracking-data.service';
 import { StatusBarService } from '../../core/services/status-bar.service';
-import { FieldTrackingService, fieldCalibrationTimestamp, nearestEditableFieldFrame } from '../../core/services/field-tracking.service';
+import { FieldTrackingService, fieldCalibrationTimestamp, type FieldEditStart, type FieldSample } from '../../core/services/field-tracking.service';
 import { FieldCalibrationController } from '../../core/services/rendering/annotations/field-calibration.controller';
 import { footballLandmarkPlan, FootballLandmarks, type FootballLandmark } from '../../core/services/rendering/binary-data/local-field-calibration.model';
 import { CodingService } from '../../core/services/coding/coding.service';
@@ -27,15 +31,21 @@ import { MediaSourceService } from '../../core/services/playback/media-source.se
 import { MetaPlaybackService } from '../../core/services/playback/meta-playback.service';
 import type { Playback } from '../../core/services/playback/playback.class';
 import { SpeedFactorOptions } from '../../core/services/playback/playback.model';
-import { createTimeCodeText$ } from '../../core/services/playback/playback.utils';
+import { createTimeCodeText$, formatTimeCodeText, splitFrame } from '../../core/services/playback/playback.utils';
 import { AnnotationEditorService, DrawingTool } from '../../core/services/rendering/annotation-editor.service';
 import { DrawingSessionService } from '../../core/services/rendering/drawing-session.service';
-import { toggleTrack, trackIdsOf } from '../../core/services/rendering/element-settings/track-list';
+import { linksPlayers, toggleTrack, trackIdsOf } from '../../core/services/rendering/element-settings/track-list';
 import { PlaybackCanvasController, type PlayerPick } from '../../core/services/rendering/playback-canvas.controller';
 import { canvasDisplayScale, canvasPixelSize } from '../../core/services/rendering/display-scale';
 import { RenderingCanvasType } from '../../core/services/rendering/rendering.model';
 import { ShowcaseService } from '../../core/services/showcase.service';
-import { toolName, VisualizationService, VisualizationToolGroups } from '../../core/services/visualization.service';
+import { VisualizationService } from '../../core/services/visualization.service';
+import { DrawingDockComponent } from './drawing-dock.component';
+import { StudioState } from '../../core/services/studio-state';
+import { isTauri } from '@tauri-apps/api/core';
+import { DrawingTrayService } from '../../core/services/rendering/drawing-tray.service';
+import { DrawingGesturesComponent } from './drawing-gestures.component';
+import { IconComponent } from '../../shared/ui/icon.component';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { PresetDragMime } from '../visualizations/visualization-panel.component';
 import { VideoConversionService } from '../../core/services/export/video-conversion.service';
@@ -57,6 +67,7 @@ import { ShowcaseControlsComponent, type ShowcasePresetItem } from './showcase/s
 import { ShowcaseGestures, type ShowcaseSide } from './showcase/showcase-gestures';
 import { VisualizationThumbnailService } from '../../core/services/visualization-thumbnail.service';
 import type { AnnotationDocument } from '../../core/services/database/annotation-database';
+import { TimelineTracksService } from '../../core/services/timeline-tracks.service';
 import { NotificationsCenterService } from '../../core/services/notifications-center.service';
 import { NotificationType } from '../../core/components/notifications-center/notification-center.model';
 
@@ -148,7 +159,7 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
  */
 @Component({
   selector: 'app-playback-panel',
-  imports: [FormsModule, ClipDescriptionSettingsComponent, ShowcaseOrganizerComponent, ShowcaseControlsComponent],
+  imports: [DrawingDockComponent, DrawingGesturesComponent, IconComponent, FormsModule, ClipDescriptionSettingsComponent, ShowcaseOrganizerComponent, ShowcaseControlsComponent, MessageComponent],
   template: `
     @if (playback(); as p) {
       <section class="playback" [class.second-screen]="secondScreen()" [class.preview]="preview()" [class.showcase]="showcase.active()" [class.touch]="showcase.active() && showcase.touchMode()"
@@ -156,55 +167,69 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
         [class.showcase-right]="showcase.active() && showcase.layoutPosition() === layout.Right"
         [class.showcase-both]="showcase.active() && showcase.layoutPosition() === layout.Both"
         [class.showcase-hidden]="showcase.active() && showcase.layoutPosition() === layout.Hidden"
-        [class.showcase-controls-asleep]="showcase.active() && !showcase.touchMode() && controlsAsleep()"
+        [class.showcase-controls-asleep]="showcase.active() && playing() && !showcase.touchMode() && controlsAsleep()"
         [class.panels-off]="showcase.active() && !showcasePanelsVisible()"
-        (pointermove)="wakeShowcaseControls()" (focusin)="focus()">
+        [class.player-full]="playerFull()" [class.player-idle]="playerFull() && playing() && controlsAsleep()" [class.player-clean]="playerFull() && playerClean()"
+        (pointermove)="wakeShowcaseControls()" (pointerdown)="wakeShowcaseControls()" (focusin)="focus(); wakeShowcaseControls()">
         @if (showcase.active() && !compact() && !showcaseWindow()) {
           <button type="button" class="showcase-exit" title="Salir de Showcase · Esc" aria-label="Salir de Showcase" (click)="toggleShowcase()">✕</button>
         }
-        @if (canvasActive() && hasTimeline() && !compact() && !showcase.active()) {
-          <div class="toolbar" role="toolbar" aria-label="Herramientas de dibujo">
-            <button [attr.aria-pressed]="session.tool() === null" (click)="setDrawingTool(null)">Seleccionar / mover</button>
-            @for (group of toolGroups; track group.id) {
-              <span class="group" role="group" [attr.aria-label]="group.name">
-                <span class="group-name">{{ group.name }}</span>
-                @for (tool of group.tools; track tool) {
-                  <button [attr.aria-pressed]="session.tool() === tool" (click)="setDrawingTool(tool)">{{ toolName(tool) }}</button>
-                }
-              </span>
-            }
-          </div>
-          <div class="toolbar" aria-label="Acciones sobre los dibujos">
-            <button [disabled]="!session.selection().length" (click)="act(() => session.remove())" title="Supr">Eliminar</button>
-            <button [disabled]="!session.selection().length" (click)="act(() => duplicateSelection())" title="Ctrl+D">Duplicar</button>
-            <button [disabled]="!session.selection().length" (click)="act(() => session.copy())" title="Ctrl+C">Copiar</button>
-            <button [disabled]="!editor.clipboardSize()" (click)="act(() => pasteSelection())" title="Ctrl+V">Pegar</button>
-            <button [disabled]="!session.canGroup()" (click)="act(() => session.group())">Agrupar</button>
-            <button [disabled]="!session.canUngroup()" (click)="act(() => session.ungroup())">Desagrupar</button>
-            @if (session.polygonPoints() > 0) {
-              <button [disabled]="session.polygonPoints() < 3" (click)="finishPolygon()">Terminar polígono ({{ session.polygonPoints() }} puntos)</button>
-              <button (click)="cancelDrawing()">Cancelar</button>
-            }
-            @if (session.pickingColor()) {
-              <span role="status">Haz clic sobre el color a recortar…</span>
-              <button (click)="cancelColorPick()">Cancelar</button>
-            }
-            <button [attr.aria-pressed]="showcase.active()" (click)="toggleShowcase()">{{ showcase.active() ? 'Salir de la presentación' : 'Presentación' }}</button>
-            <button class="more" aria-haspopup="menu" aria-label="Más opciones del video" title="Más opciones" (click)="openCanvasMenu($event)">≡</button>
-            <span class="hint">{{ hint() }}</span>
-          </div>
-        }
         <div class="stage-box">
-        <div #stage class="stage" (keydown)="onStageKey($event)" (contextmenu)="openCanvasMenu($event)" (dragover)="onDragOver($event)" (drop)="onDrop($event)">
+        <div #stage class="stage" (pointerdown)="noteTouch($event)" (keydown)="onStageKey($event)" (contextmenu)="openCanvasMenu($event)" (dragover)="onDragOver($event)" (drop)="onDrop($event)">
           <canvas #canvas [class.hidden]="!canvasActive()" aria-label="Lienzo de vídeo"
-            title="Rueda: zoom · Con zoom, arrastrar el vídeo (o botón central, o espacio y arrastrar): desplazar · Doble clic: encuadrar · Supr, Ctrl+C, Ctrl+V, Ctrl+D: editar dibujos"></canvas>
+            aria-description="Rueda para zoom. Arrastra con espacio para desplazar. Doble clic para encuadrar. Supr, Ctrl+C, Ctrl+V y Ctrl+D para editar dibujos."></canvas>
+          @if (canvasActive() && hasTimeline() && !compact() && !showcase.active() && !resting() && !fieldTracking.manualEdit()) {
+            <tb-drawing-gestures (place)="placeArmed($event)" (failed)="act(() => fail($event))" />
+            <tb-drawing-dock [hint]="hint()" (choose)="setDrawingTool($event)" (insert)="placeVisualization($event)" (failed)="act(() => fail($event))" (contextmenu)="$event.preventDefault(); $event.stopPropagation()">
+              <button type="button" [disabled]="!session.selection().length" (click)="act(() => session.remove())" title="Supr">Eliminar</button>
+              <button type="button" [disabled]="!session.selection().length" (click)="act(() => duplicateSelection())" title="Ctrl+D">Duplicar</button>
+              <button type="button" [disabled]="!session.selection().length" (click)="act(() => session.copy())" title="Ctrl+C">Copiar</button>
+              <button type="button" [disabled]="!editor.clipboardSize()" (click)="act(() => pasteSelection())" title="Ctrl+V">Pegar</button>
+              <button type="button" [disabled]="!session.canGroup()" (click)="act(() => session.group())">Agrupar</button>
+              <button type="button" [disabled]="!session.canUngroup()" (click)="act(() => session.ungroup())">Desagrupar</button>
+              <button type="button" (click)="toggleShowcase()">Presentar</button>
+              <button type="button" class="wide" aria-haspopup="menu" title="También con clic derecho sobre el vídeo" (click)="openCanvasMenu($event)">Opciones del vídeo…</button>
+            </tb-drawing-dock>
+            @if (session.polygonPoints() || session.pickingColor() || linking()) {
+              <div class="instructions">
+              @if (session.polygonPoints() > 0) {
+                <button [disabled]="session.polygonPoints() < 3" (click)="finishPolygon()">Terminar polígono ({{ session.polygonPoints() }} puntos)</button>
+                <button (click)="cancelDrawing()">Cancelar</button>
+              }
+              @if (linking(); as link) {
+                <span role="status">{{ link.count === 0 ? 'Haz clic en los jugadores que quieres unir' : link.count === 1 ? '1 jugador · Haz clic en el siguiente' : link.count + ' jugadores unidos' }}</span>
+                <button type="button" title="Intro o Esc" (click)="session.playerPickId.set(null)">Listo</button>
+              }
+              @if (session.pickingColor()) {
+                <span role="status">Haz clic sobre el color a recortar…</span>
+                <button (click)="cancelColorPick()">Cancelar</button>
+              }
+              </div>
+            }
+          }
+          @if (playerFull()) {
+            <div class="player-name"><svg viewBox="0 0 74 98" aria-hidden="true"><use href="#tobby-mark"/></svg><b>Tobby</b><span [title]="presentationName()">{{ presentationName() }}</span></div>
+            <button type="button" class="player-exit" title="Salir de pantalla completa · Esc" aria-label="Salir de pantalla completa" (click)="togglePlayerFullscreen()"><tb-icon name="reduce"/></button>
+          }
           @if (videoUrl()) {
             <video #video [src]="videoUrl()" crossorigin="anonymous" preload="auto" [class.source]="canvasActive()"
               (loadedmetadata)="attach()" (error)="onVideoError()"></video>
-          } @else if (!canvasActive() && !livePreview()) {
+          } @else if (!canvasActive() && !livePreview() && !resting()) {
             <div class="empty">{{ hasTimeline() ? 'Secuencia sin vídeo' : 'Sin secuencia abierta' }}</div>
           }
-          @if (canvasActive() && !videoUrl() && !livePreview() && !drawsOwnBackground()) {
+          @if (resting()) {
+            <div class="away" role="status">
+              <tb-icon name="present"/>
+              <strong>Presentando en otra ventana</strong>
+              <span>Aquí el vídeo descansa para que la presentación vaya fluida.</span>
+              <div>
+                <button type="button" class="go" (click)="toggleShowcase()">Ir a la presentación</button>
+                <button type="button" title="El vídeo se reproduce en las dos ventanas: puede ir más lento" (click)="watchHere.set(true)">Ver también aquí</button>
+                <button type="button" (click)="endPresentation()">Terminar</button>
+              </div>
+            </div>
+          }
+          @if (canvasActive() && !videoUrl() && !livePreview() && !drawsOwnBackground() && !resting()) {
             <div class="overlay">{{ hasTimeline() ? 'Secuencia sin vídeo' : 'Sin secuencia abierta' }}</div>
           }
           @if (livePreview()) {
@@ -267,7 +292,7 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
                 }
               </div>
               @if (fieldCalibrationMessage()) { <span class="field-message" role="status">{{ fieldCalibrationMessage() }}</span> }
-              <div class="field-actions">
+              <div class="field-actions field-confirm">
                 <button type="button" [disabled]="!fieldCalibration.canPreview() || fieldSaving()" (click)="saveFieldCalibration()">{{ fieldSaving() ? 'Guardando…' : fieldCalibration.canConfirm() ? 'Confirmar ancla' : 'Guardar vista previa' }}</button>
                 <button type="button" (click)="closeFieldCalibration()">Cerrar</button>
               </div>
@@ -282,7 +307,7 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
               <div class="dock-organizer"><app-showcase-organizer [items]="showcaseListState().items" [hasParent]="showcaseListState().hasParent" [activeId]="activeTimelineId()" [side]="side"
                 (openTimeline)="openShowcaseClip($event)" (enterFolder)="showcaseEnterFolder($event)" (up)="showcaseUp()" /></div>
               <div class="dock-controls">
-                <app-showcase-controls [start]="startFocus()" [end]="endFocus()" [time]="time()" [timeText]="timeText()" [speed]="speed()" [playing]="playing()"
+                <app-showcase-controls [clipName]="presentationName()" [endText]="endText()" [muted]="muted()" (toggleMute)="p.toggleMute()" [start]="startFocus()" [end]="endFocus()" [time]="time()" [timeText]="timeText()" [speed]="speed()" [playing]="playing()"
                   [atEnd]="atEnd()" [disabled]="!hasTimeline()" [fullscreen]="showcaseFullscreen()" [presets]="showcasePresetItems()" [side]="side"
                   (seek)="p.seekTime($event.time, $event.seeking)" (speedChange)="p.setSpeedFactor($event)" (togglePlay)="p.togglePlay()" (repeat)="replayShowcase()"
                   (previous)="p.previousElement()" (next)="p.nextElement()" (undo)="showcase.undoCurrentAnnotation()" (clear)="clearShowcaseAnnotations()"
@@ -293,55 +318,62 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
         }
         @if (!showcase.active() || compact()) {
         <input type="range" aria-label="Posición" [title]="timeText()" [min]="startFocus()" [max]="endFocus()" step="1" [value]="time()"
-          [disabled]="!hasTimeline()" (input)="scrub($event, true)" (change)="scrub($event, false)">
+          [style.--done.%]="100 * (time() - startFocus()) / Math.max(1, endFocus() - startFocus())" [disabled]="!hasTimeline()" (input)="scrub($event, true)" (change)="scrub($event, false)">
         <div class="controls">
-          <button aria-label="Elemento anterior" title="Elemento anterior" [disabled]="!hasTimeline()" (click)="p.previousElement()">⏮</button>
-          @if (!preview()) {
-            <button aria-label="Retroceder 5 segundos" (click)="p.seekBackward5Seconds()">−5 s</button>
-            <button aria-label="Frame anterior" (click)="p.seekBackward1Frame()">◀|</button>
-            <button aria-label="Reproducir hacia atrás" (click)="p.playReverse()">◀</button>
-          }
-          <button [attr.aria-label]="playing() ? 'Pausar' : 'Reproducir'" (click)="p.togglePlay()">{{ playing() ? '❚❚' : '▶' }}</button>
-          @if (showcase.active() && atEnd()) {
-            <button aria-label="Repetir elemento" title="Repetir" (click)="replayShowcase()">↻</button>
-          }
-          @if (!preview()) {
-            <button aria-label="Frame siguiente" (click)="p.seekForward1Frame()">|▶</button>
-            <button aria-label="Avanzar 5 segundos" (click)="p.seekForward5Seconds()">+5 s</button>
-          }
-          <button aria-label="Elemento siguiente" title="Elemento siguiente" [disabled]="!hasTimeline()" (click)="p.nextElement()">⏭</button>
-          <output aria-label="Tiempo">{{ timeText() }}</output>
-          @if (!secondScreen()) {
-            <button [attr.aria-label]="muted() ? 'Activar sonido' : 'Silenciar'" (click)="p.toggleMute()">{{ muted() ? 'Sin sonido' : 'Sonido' }}</button>
-          }
-          <label>Velocidad
-            <select [ngModel]="speed()" (ngModelChange)="p.setSpeedFactor(+$event)">
+          <div class="clock">
+            @if (!preview()) {
+              <button tbButton="icon" class="frame" title="Fotograma anterior" aria-label="Frame anterior" (click)="p.seekBackward1Frame()"><tb-icon name="frameBack"/></button>
+            }
+            <output aria-label="Tiempo" [title]="'Minutos y segundos; en pequeño, el fotograma (' + clock().frame + ')'">{{ clock().time }}<small>{{ clock().frame }}</small></output>
+            @if (!preview()) {
+              <button tbButton="icon" class="frame" title="Fotograma siguiente" aria-label="Frame siguiente" (click)="p.seekForward1Frame()"><tb-icon name="frameForward"/></button>
+            }
+            <span class="end" [title]="'Final del clip: ' + clockEnd().time + ', fotograma ' + clockEnd().frame">/&ensp;{{ clockEnd().time }}</span>
+          </div>
+          <div class="transport">
+            <button tbButton="icon" class="solid" aria-label="Elemento anterior" title="Elemento anterior" [disabled]="!hasTimeline()" (click)="p.previousElement()"><tb-icon name="prev"/></button>
+            @if (!preview()) {
+              <button tbButton="icon" class="skip" title="Retroceder 5 segundos" aria-label="Retroceder 5 segundos" (click)="p.seekBackward5Seconds()"><tb-icon name="back5"/><b aria-hidden="true">5</b></button>
+            }
+            <button tbButton="icon" class="play solid" [title]="playing() ? 'Pausar' : 'Reproducir'" [attr.aria-label]="playing() ? 'Pausar' : 'Reproducir'" (click)="p.togglePlay()"><tb-icon [name]="playing() ? 'pause' : 'play'"/></button>
+            @if (showcase.active() && atEnd()) {
+              <button tbButton="icon" aria-label="Repetir elemento" title="Repetir" (click)="replayShowcase()">↻</button>
+            }
+            @if (!preview()) {
+              <button tbButton="icon" class="skip" title="Avanzar 5 segundos" aria-label="Avanzar 5 segundos" (click)="p.seekForward5Seconds()"><tb-icon name="forward5"/><b aria-hidden="true">5</b></button>
+            }
+            <button tbButton="icon" class="solid" aria-label="Elemento siguiente" title="Elemento siguiente" [disabled]="!hasTimeline()" (click)="p.nextElement()"><tb-icon name="next"/></button>
+          </div>
+          <div class="extras">
+            @if (!secondScreen()) {
+              <button tbButton="icon" [title]="muted() ? 'Activar sonido' : 'Silenciar'" [attr.aria-label]="muted() ? 'Activar sonido' : 'Silenciar'" (click)="p.toggleMute()"><tb-icon [name]="muted() ? 'muted' : 'speaker'"/></button>
+            }
+            <select aria-label="Velocidad" title="Velocidad" [ngModel]="speed()" (ngModelChange)="p.setSpeedFactor(+$event)">
               @for (option of speeds; track option.value) { <option [ngValue]="option.value">{{ option.label }}</option> }
               @if (!isListedSpeed()) { <option [ngValue]="speed()">{{ speed() }}x</option> }
             </select>
-          </label>
-          @if (canvasActive() && !preview()) {
-            <!-- Como la referencia: zoom del vídeo respecto de su tamaño real, y resolución del dibujo. -->
-            <label title="Porcentaje de zoom">Zoom
-              <select [ngModel]="videoZoom()" (ngModelChange)="setZoomLevel(+$event)" [disabled]="!hasTimeline()">
+            @if (canvasActive() && !preview()) {
+              <!-- Como la referencia: zoom del vídeo respecto de su tamaño real. -->
+              <select aria-label="Zoom" title="Zoom: porcentaje del tamaño real del vídeo" [ngModel]="videoZoom()" (ngModelChange)="setZoomLevel(+$event)" [disabled]="!hasTimeline()">
                 @for (level of zoomLevels(); track level.id) { <option [ngValue]="level.value" [disabled]="level.invalid">{{ level.label }}</option> }
               </select>
-            </label>
-            <label title="Factor de resolución">Resolución
-              <select [ngModel]="resolution()" (ngModelChange)="p.setResolutionFactor(+$event)">
-                @for (option of resolutions; track option.value) { <option [ngValue]="option.value">{{ option.label }}</option> }
-              </select>
-            </label>
-          }
-          @if (preview()) {
-            <button type="button" title="Pantalla completa" aria-label="Pantalla completa" (click)="togglePreviewFullscreen()">⛶</button>
-          }
-          @if (!compact() && secondScreens.available) {
-            <button title="Abrir Segunda Pantalla" aria-label="Abrir Segunda Pantalla" [attr.aria-pressed]="secondScreens.playbackId() === p.id" (click)="openSecondScreen()">Segunda pantalla</button>
-          }
+            }
+            @if (!preview()) {
+              <button tbButton="icon" title="Más controles" aria-label="Más controles de reproducción" aria-haspopup="menu" (click)="openTransportMenu($event)"><tb-icon name="dots"/></button>
+            }
+            @if (playerFull()) {
+              @let cleanLabel = playerClean() ? 'Mostrar las herramientas' : 'Ver solo el vídeo';
+              <button tbButton="icon" [title]="cleanLabel" [attr.aria-label]="cleanLabel" [attr.aria-pressed]="playerClean()" (click)="toggleClean()"><tb-icon [name]="playerClean() ? 'hidden' : 'eye'"/></button>
+              @if (studio.enabled()) {
+                <button tbButton="icon" title="Propiedades y catálogo" aria-label="Propiedades y catálogo" [attr.aria-expanded]="studio.inspector()" (click)="togglePlayerTools()"><tb-icon name="sidebar"/></button>
+              }
+            } @else if (preview() || (!compact() && !showcase.active())) {
+              <button tbButton="icon" title="Pantalla completa" aria-label="Pantalla completa" [disabled]="!hasTimeline()" (click)="preview() ? togglePreviewFullscreen() : togglePlayerFullscreen()"><tb-icon name="expand"/></button>
+            }
+          </div>
         </div>
         }
-        @if (error()) { <p role="alert">{{ error() }}</p> }
+        <tb-message [text]="error()" [closable]="true" (closed)="error.set('')"/>
         @if (compact()) {
         } @else if (conversion(); as c) {
           <p class="convert" role="status">{{ c.preparing ? 'Preparando la conversión…' : 'Convirtiendo el video a MP4… ' + (c.progress * 100).toFixed(0) + ' %' }}
@@ -356,6 +388,16 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
     }
   `,
   styles: `
+    .stage-box { position: relative; }
+    .instructions {position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:5;padding:6px;max-width:calc(100% - 64px);background:#0f1014f5;color:white;border:1px solid #ffffff4d;border-radius:10px}
+    .stage[data-gesture] canvas {cursor:crosshair!important}
+    .stage:is([data-gesture=eraser],[data-gesture=laser]) canvas {cursor:none!important}
+    .draw-actions,.colors,.quick label {display:flex;align-items:center;gap:4px}
+    .draw-actions {flex-wrap:wrap;border-bottom:1px solid #555;padding-block:6px}
+    .colors button,.colors input {width:24px;height:24px;border-radius:50%;border:2px solid #333;cursor:pointer;padding:0}
+    .colors button[aria-pressed=true] {outline:1px solid white}
+    .quick label {font-size:12px;margin-top:8px}
+    .quick label input {min-width:0;flex:1}
     .playback { display: grid; gap: 0.5rem; position: relative; }
     /*
      * Siempre 16:9: los dibujos se guardan en unidades del lienzo y el video se
@@ -369,19 +411,19 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
        2026-12-01; así, 0 %). Debajo del lienzo, mínimo y casi transparente para que no se vea
        por los bordes con el zoom alejado. El lienzo no debe tener fondo opaco. */
     video.source { z-index: -1; width: 2px; height: 2px; opacity: .01; pointer-events: none; }
-    /* Showcase: el video sobre el degradado azul de la referencia; los paneles flotan a los lados. */
-    .showcase { position: fixed; inset: 0; z-index: 1100; display: flex; flex-direction: column; color: #e8eef0; padding: 3vh 4% 15vh; box-sizing: border-box; overflow: hidden;
-      background: linear-gradient(to bottom, rgb(12 18 33) 0%, rgb(14 21 38) 40%, rgb(30 45 80) 80%, rgb(49 74 135) 100%); }
-    .showcase .stage-box { flex: 1; min-height: 0; container-type: size; }
-    .showcase .stage { width: min(100cqw, calc(100cqh * 16 / 9)); }
-    .showcase-exit { position: absolute; top: .5rem; right: .6rem; z-index: 12; width: 2.2rem; height: 2.2rem; background: rgb(12 18 33 / .78); color: #fff; border: 1px solid rgb(255 255 255 / .5); border-radius: .35rem; }
-    .showcase-dock { position: absolute; z-index: 10; left: 2.6%; top: 12vh; bottom: 2vh; width: min(52rem, 45vw); display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 3.2rem; pointer-events: none; }
-    .showcase-dock.dock-right { left: auto; right: 2.6%; }
-    /* «Ninguno» (o paneles ocultos con tres dedos): sin paneles el vídeo crece y usa también el espacio de abajo. */
-    .showcase-hidden, .showcase.panels-off { padding-bottom: 1vh; }
-    .dock-organizer { min-height: 0; justify-self: start; pointer-events: auto; }
-    .dock-right .dock-organizer { justify-self: end; }
-    .dock-controls { pointer-events: auto; }
+    .showcase { --mint:#63edb0; --glass:rgb(16 19 24 / 94%); --rim:#ffffff26; position:fixed; inset:0; z-index:1100; display:flex; flex-direction:column; color:white; overflow:hidden; background:#050608 }
+    .showcase .stage-box { flex:1; min-height:0; container-type:size; display:grid; grid-template:100% / 100%; place-items:center }
+    .showcase .stage { width:min(100cqw,177.7778cqh) }
+    .showcase-exit { position:absolute; top:10px; right:12px; z-index:12; width:34px; height:34px; background:var(--glass); color:white; border:1px solid var(--rim); border-radius:10px; cursor:pointer }
+    .showcase-dock { position:absolute; inset:14px 16px 16px; z-index:10; display:grid; grid-template-rows:minmax(0,1fr) auto; gap:12px; pointer-events:none }
+    .showcase-both .showcase-dock:not(.dock-right) { right:50.5% }
+    .showcase-both .dock-right { left:50.5% }
+    .dock-organizer { min-height:0; justify-self:start }
+    .showcase-exit ~ .dock-right .dock-organizer { padding-top:40px }
+    .dock-right .dock-organizer { justify-self:end }
+    .dock-controls { width:min(100%,780px); justify-self:center; min-width:0 }
+    .showcase-controls-asleep .showcase-dock:not(:hover,:focus-within) { visibility:hidden }
+    @media(max-width:720px) { .showcase-dock { inset:6px; gap:6px } }
     .seek-hint { position: absolute; z-index: 6; top: 0; bottom: 0; left: 0; width: 40%; display: grid; place-items: center; pointer-events: none; background: radial-gradient(circle at 0 50%, rgb(255 255 255 / .35), transparent 60%); animation: seek-hint .6s ease-out forwards; }
     .seek-hint.right { left: auto; right: 0; background: radial-gradient(circle at 100% 50%, rgb(255 255 255 / .35), transparent 60%); }
     .seek-hint span, .press-hint { padding: .3rem .7rem; background: rgb(0 0 0 / .55); border-radius: 1rem; font-size: 1.1rem; }
@@ -394,8 +436,7 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
     /* Vista previa: el vídeo ocupa el ancho del panel. */
     .preview .stage { width: 100%; }
     .showcase .showcase-dock, .showcase .showcase-exit { transition: opacity .2s; }
-    .showcase-controls-asleep .showcase-dock, .showcase-controls-asleep .showcase-exit { opacity: 0; }
-    .showcase-controls-asleep .showcase-dock * { pointer-events: none; }
+    .showcase-controls-asleep .showcase-dock:not(:hover,:focus-within), .showcase-controls-asleep .showcase-exit:not(:focus-visible) { opacity:0; pointer-events:none }
     .player-track-indicator { position: absolute; left: 50%; bottom: .4rem; translate: -50% 0; z-index: 5; color: #ef2929; font-size: 2rem; text-shadow: 0 1px 3px #000; pointer-events: none; }
     canvas, video, .empty { position: absolute; inset: 0; width: 100%; height: 100%; }
     video { object-fit: contain; }
@@ -407,28 +448,43 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
     /* En pausa, como el punto gris de la referencia. */
     .live-badge.paused { background: #5b6472; }
     .go-live { right: .4rem; }
-    .event-description { position: absolute; left: .5rem; bottom: .5rem; padding: .25rem .5rem; background: rgb(0 0 0 / .65); color: #fff; border-radius: .25rem; pointer-events: none; }
-    .field-calibration-editor { position: absolute; z-index: 8; right: .5rem; top: .5rem; width: min(22rem, calc(100% - 1rem)); max-height: calc(100% - 1rem); overflow: auto; box-sizing: border-box; display: grid; gap: .45rem; padding: .65rem; color: #eaf7f4; background: rgb(9 22 28 / .94); border: 1px solid #19d3c5; border-radius: .35rem; box-shadow: 0 .25rem 1rem rgb(0 0 0 / .45); }
-    .field-calibration-editor label { display: grid; gap: .2rem; }
-    .field-calibration-editor select { min-width: 0; width: 100%; }
-    .field-plan { width: 100%; max-height: 11rem; background: #174f32; border: 1px solid #7cae91; }
+    .event-description { position: absolute; right: .5rem; bottom: .5rem; padding: .25rem .5rem; background: rgb(0 0 0 / .65); color: #fff; border-radius: .25rem; pointer-events: none; }
+    .field-calibration-editor { position: absolute; z-index: 8; right: .5rem; top: .5rem; width: min(21rem, calc(100% - 1rem)); max-height: calc(100% - 1rem); overflow: auto; box-sizing: border-box; display: grid; gap: 10px; padding: 14px 14px 0; color: var(--ink, #f1f4f8); background: var(--surface, #191c22); border: 1px solid var(--edge, #343a44); border-radius: 10px; box-shadow: 0 12px 32px rgb(0 0 0 / .45); font-size: 13px; color-scheme: dark; }
+    .field-calibration-editor strong { font-size: 15px; font-weight: 600; }
+    .field-calibration-editor label { display: grid; gap: 4px; }
+    .field-calibration-editor :is(button, select) { min-width: 0; min-height: 32px; padding: 4px 10px; border: 1px solid var(--edge, #343a44); border-radius: 7px; background: var(--raised, #23272f); color: inherit; font: inherit; cursor: pointer; }
+    .field-calibration-editor select { width: 100%; }
+    .field-calibration-editor button:enabled:hover { background: var(--hover, #2d323c); }
+    .field-calibration-editor button:disabled { opacity: .45; cursor: default; }
+    .field-plan { width: 100%; max-height: 10rem; background: #174f32; border-radius: 7px; }
     .field-plan rect, .field-plan line, .field-plan > circle:not(.field-plan-point) { fill: none; stroke: #d9eee2; stroke-width: .35; }
     .field-plan-point { fill: #fff; stroke: #08150f; stroke-width: .25; cursor: pointer; }
     .field-plan-point.marked { fill: #22dc7a; }
     .field-plan-point.selected { fill: #ffd43b; stroke: #fff; stroke-width: .7; }
-    .field-help, .field-count, .field-message { font-size: .78rem; line-height: 1.25; }
-    .field-count.ready { color: #75e6a5; }
-    .field-message { color: #ffd76a; }
-    .field-actions { display: flex; flex-wrap: wrap; gap: .3rem; }
-    .field-points { display: grid; gap: .2rem; max-height: 8rem; overflow: auto; }
-    .field-points button { text-align: left; font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .field-points button.selected { outline: 2px solid #19d3c5; }
+    .field-help, .field-count { color: var(--muted, #adb6c5); line-height: 1.4; }
+    .field-count.ready { color: var(--mint, #63edb0); }
+    .field-message { color: #ffd76a; line-height: 1.4; }
+    .field-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .field-points { display: grid; grid-auto-rows: max-content; gap: 2px; max-height: 9rem; overflow: auto; }
+    .field-calibration-editor .field-points button { min-height: 28px; border-color: transparent; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .field-calibration-editor .field-points button.selected { background: var(--selected, #244639); }
+    /* Confirmar y cerrar quedan siempre a la vista aunque el resto no entre. */
+    .field-confirm { position: sticky; bottom: 0; padding: 10px 0 14px; border-top: 1px solid var(--edge, #343a44); background: inherit; }
+    .field-calibration-editor .field-confirm button:first-child { border-color: transparent; background: var(--mint, #63edb0); color: var(--on-mint, #06291a); font-weight: 600; }
     .hidden { visibility: hidden; }
     input[type='range'] { width: 100%; }
-    .controls, .toolbar { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; }
-    .group { display: inline-flex; flex-wrap: wrap; gap: .2rem; align-items: center; padding-left: .4rem; border-left: 1px solid #c8d2d4; }
-    .group-name { font-size: .8rem; opacity: .75; }
-    .hint { font-size: .85rem; opacity: .8; }
+    /* Reloj a la izquierda, reproducción en el centro y lo demás a la derecha. */
+    .controls { display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem .5rem; align-items: center; }
+    .clock, .transport, .extras { display: flex; align-items: center; }
+    .clock, .extras { flex: 1 1 0; min-width: max-content; }
+    .extras { justify-content: flex-end; }
+    .clock output { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .clock output small { margin-left: .4em; font-size: .72em; font-weight: 500; opacity: .6; }
+    .clock .end { opacity: .7; font-variant-numeric: tabular-nums; }
+    .solid ::ng-deep svg { fill: currentColor; }
+    .skip { position: relative; }
+    .skip b { position: absolute; inset: 6% 0 0; display: grid; place-items: center; font: 700 9px/1 system-ui, sans-serif; pointer-events: none; }
+    .extras select { appearance: none; field-sizing: content; padding: .3em .45em; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: center; cursor: pointer; }
     button[aria-pressed='true'] { background: #164c44; color: #fff; }
     output { font-variant-numeric: tabular-nums; min-width: 7rem; text-align: center; }
   `,
@@ -436,7 +492,86 @@ export function crossedShowcasePause(previous: number, current: number, pauses: 
 export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private _unlistenWindowResize: (() => void) | null = null;
   private _settingFullscreen = false;
-  private readonly _onDocumentFullscreenChange = () => void this._syncShowcaseFullscreen();
+  protected readonly studio = inject(StudioState);
+  protected readonly playerFull = signal(false);
+  private ownsFullscreen = false;
+  private readonly _onDocumentFullscreenChange = () => {
+    if (this.playerFull() && !isTauri() && !document.fullscreenElement) this.restorePlayer();
+    void this._syncShowcaseFullscreen();
+  };
+
+  /** Sólo el vídeo y sus controles: sin barra de dibujo, título ni panel. */
+  protected readonly playerClean = signal(false);
+  private _lastTouchX = 0;
+  /** Sólo cuenta lo que se toca en el vídeo, no los botones que flotan encima. */
+  protected noteTouch(event: PointerEvent): void { if (event.target instanceof HTMLCanvasElement) this._lastTouchX = event.clientX; }
+  private _toolsBeforeClean = false;
+  private _shownSelection = '';
+
+  protected toggleClean(): void {
+    const clean = !this.playerClean();
+    this.playerClean.set(clean);
+    if (clean) this._toolsBeforeClean = this.studio.inspector();
+    this.studio.inspector.set(!clean && this._toolsBeforeClean);
+  }
+
+  /** Abre Propiedades al elegir otro dibujo; si se cierran, no vuelven con el mismo. */
+  private _followSelection(selection: string): void {
+    if (selection === this._shownSelection) return;
+    this._shownSelection = selection;
+    // A mano alzada cada trazo queda elegido: ahí el panel sólo estorbaría.
+    if (!selection || this.studio.inspector() || this.playerClean() || this.tray.brush()) return;
+    // El panel ocupa como mucho 410 px: si caería sobre lo que se acaba de tocar, va al otro lado.
+    this.studio.toolsLeft.set(this._lastTouchX > innerWidth - 440);
+    this.studio.reveal('inspector');
+  }
+
+  protected togglePlayerTools(): void {
+    this.playerClean.set(false);
+    if (this.studio.inspector()) this.studio.inspector.set(false);
+    else this.studio.reveal(this.session.selection().length ? 'inspector' : 'presets');
+  }
+
+  private restorePlayer(): void {
+    this.playerFull.set(false);
+    this.playerClean.set(false);
+    this._shownSelection = '';
+    this._lastTouchX = 0;
+    this.studio.toolsLeft.set(false);
+    this.studio.leavePlayer();
+    this.ownsFullscreen = false;
+    this.controlsAsleep.set(false);
+    if (this._showcaseControlsTimer) clearTimeout(this._showcaseControlsTimer);
+  }
+
+  protected async togglePlayerFullscreen(): Promise<void> {
+    if (this._settingFullscreen || this.compact() || this.showcase.active()) return;
+    this._settingFullscreen = true;
+    try {
+      if (this.playerFull()) {
+        if (this.ownsFullscreen) await setWindowFullscreen(false);
+        this.restorePlayer();
+        return;
+      }
+      const native = isTauri() ? getCurrentWindow() : null;
+      const alreadyFull = native ? await native.isFullscreen() : !!document.fullscreenElement;
+      if (!alreadyFull) {
+        if (native) await native.setFullscreen(true);
+        else await document.documentElement.requestFullscreen();
+      }
+      if (this.destroyedPlayer) {
+        if (!alreadyFull) await setWindowFullscreen(false);
+        return;
+      }
+      this.ownsFullscreen = !alreadyFull;
+      if (this.studio.enabled()) this.studio.enterPlayer();
+      this.playerFull.set(true);
+      this.wakeShowcaseControls();
+    } catch (error) {
+      this.error.set('No se pudo cambiar la pantalla completa: ' + String(error));
+    } finally { this._settingFullscreen = false; }
+  }
+  private destroyedPlayer = false;
   /** Id del reproductor que muestra (lo crea el coordinador si no existe). */
   readonly playbackId = input.required<string>();
   /** En la ventana de la segunda pantalla: sólo el lienzo y la reproducción, sin editar (como la referencia). */
@@ -462,9 +597,40 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     if (playback) void this.secondScreens.open(playback.id);
   }
 
+  /** Lo que se usa menos al reproducir, fuera de la fila de controles. */
+  protected openTransportMenu(event: MouseEvent): void {
+    const playback = this.playback();
+    if (!playback) return;
+    const { left, top } = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    this._canvasMenu.open(left, top - 4, { id: 'transport', label: '', children: [
+      // En pantalla completa la barra lleva lo esencial; el resto está aquí.
+      ...(this.playerFull() ? [
+        { id: 'previous', label: 'Elemento anterior' },
+        { id: 'next', label: 'Elemento siguiente' },
+        { id: 'zoom', label: 'Zoom', children: this.zoomLevels().map(level => ({ id: `zoom-${level.value}`, label: level.label, checked: level.value === this.videoZoom(), disabled: level.invalid })) },
+        { id: ContextMenuSeparator, label: '' },
+      ] : []),
+      { id: 'reverse', label: 'Reproducir hacia atrás' },
+      { id: 'speed-down', label: 'Más despacio', shortcut: PlaybackShortcutAction.DecreaseSpeed },
+      { id: 'speed-up', label: 'Más deprisa', shortcut: PlaybackShortcutAction.IncreaseSpeed },
+      { id: ContextMenuSeparator, label: '' },
+      { id: 'resolution', label: 'Resolución en pantalla', children: this.resolutions.map(({ label, value }) => ({ id: `resolution-${value}`, label: value === 1 ? 'Completa' : label, checked: value === this.resolution() })) },
+      ...(!this.compact() && this.secondScreens.available ? [{ id: 'second-screen', label: 'Abrir Segunda Pantalla', checked: this.secondScreens.playbackId() === playback.id }] : []),
+    ] }, (id) => {
+      if (id === 'reverse') playback.playReverse();
+      else if (id === 'previous') playback.previousElement();
+      else if (id === 'next') playback.nextElement();
+      else if (id.startsWith('zoom-')) this.setZoomLevel(Number(id.slice(5)));
+      else if (id === 'speed-down' || id === 'speed-up') playback.increaseDecreaseSpeed(id === 'speed-up');
+      else if (id === 'second-screen') this.openSecondScreen();
+      else if (id.startsWith('resolution-')) playback.setResolutionFactor(Number(id.slice(11)));
+    });
+  }
+
   private readonly _meta = inject(MetaPlaybackService);
   private readonly _organizer = inject(OrganizerService);
   protected readonly editor = inject(AnnotationEditorService);
+  protected readonly tray = inject(DrawingTrayService);
   protected readonly session = inject(DrawingSessionService);
   private readonly _statusBar = inject(StatusBarService);
   private readonly _notifications = inject(NotificationsCenterService);
@@ -472,6 +638,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   protected readonly layout = LayoutPosition;
   private readonly _visualizations = inject(VisualizationService);
   private readonly _canvasOptions = inject(CanvasService);
+  private readonly _tracks = inject(TimelineTracksService);
   /** Tracking de clip completo: cajas de los jugadores sobre el video. */
   private readonly _playerTracking = inject(AutomatedTrackingDataService);
   protected readonly fieldTracking = inject(FieldTrackingService);
@@ -491,6 +658,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   protected readonly fieldSaving = signal(false);
   protected readonly fieldCalibrationMessage = signal('');
   private readonly _canvasMenu = inject(ContextMenuService);
+  private readonly _popups = inject(BlockingPopupService);
   /** Ventana «Ajustes de Descripción de Clip» (como la referencia, una sola a la vez). */
   protected readonly clipSettingsOpen = signal(false);
 
@@ -532,7 +700,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   protected openCanvasMenu(event: MouseEvent): void {
     // Clic derecho sobre la caja de un jugador del tracking: su menú de corrección.
     const anchoring = this._anchoring();
-    const trackId = this._playerTracking.showHint() || anchoring ? (this._canvasController?.playerTrackAt(event.clientX, event.clientY) ?? null) : null;
+    const trackId = this._playerTracking.showHint() || this.session.playerPickId() ? (this._canvasController?.playerTrackAt(event.clientX, event.clientY) ?? null) : null;
     if (trackId !== null) {
       event.preventDefault();
       this.openPlayerTrackMenu(trackId, event);
@@ -586,6 +754,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         { id: 'field-tracking-hint', label: 'Mostrar Indicación de Tracking de Campo', ...soon },
         { id: 'player-tracking-hint', label: 'Mostrar Indicación de Tracking de Jugadores', checked: this._playerTracking.showHint() },
         { id: 'player-tracking-segment', label: 'Procesar tracking de jugadores: tramo aquí (±10 s)', disabled: !this._workspaceTimeline() || this._playerTracking.isRunning(this._workspaceTimeline()?.timeline.medias[0]?.id) },
+        ...(anchoring ? [{ id: 'pick-player', label: this.session.playerPickId() ? 'Cancelar elección de jugador' : 'Vincular jugador en el vídeo' }] : []),
         ...this._followMenu(anchoring, event),
         { id: ContextMenuSeparator, label: '' },
         { id: 'record-clip', label: 'Grabar Clip', shortcutLabel: 'R' },
@@ -595,7 +764,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         { id: 'save-clip-settings', label: 'Ajustes de Guardar Clip...', shortcutLabel: 'Ctrl+Alt+Mayús+S' },
         { id: ContextMenuSeparator, label: '' },
         { id: 'clip-description-hint', label: 'Mostrar Descripción del Clip', checked: canvas.showClipDescription() },
-        { id: 'clip-description-settings', label: 'Ajustes de Descripción del Clip...' },
+        { id: 'clip-description-settings', label: 'Descripción del clip…' },
         { id: ContextMenuSeparator, label: '' },
         { id: 'performance', label: 'Rendimiento', children: [
           { id: 'hardware-acceleration', label: 'Usar Aceleración por Hardware', checked: canvas.isHardwareAccelerationEnabled('Annotation') },
@@ -609,6 +778,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       if (id.startsWith('player-follow-move-') && this._pendingMove) return this._movePlayer(Number(id.slice('player-follow-move-'.length)), this._pendingMove);
       switch (id) {
         case 'anchor-point-visualization': return canvas.toggleAnchorPoint();
+        case 'pick-player': return anchoring ? this.session.togglePlayerPick(anchoring._id) : undefined;
         case 'player-tracking-hint': return this._playerTracking.toggleHint();
         case 'player-follow-start': return anchoring ? this._startFollow(anchoring) : undefined;
         case 'player-follow-stop': {
@@ -618,7 +788,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         case 'player-tracking-segment': {
           const target = this._workspaceTimeline();
           const seconds = this._video()?.nativeElement.currentTime;
-          if (target && seconds !== undefined) void this._playerTracking.startSegment(target, seconds).catch((error) => window.alert(`No se pudo iniciar el tramo: ${error}`));
+          if (target && seconds !== undefined) void this._playerTracking.startSegment(target, seconds).catch((error) => this._failed('No se pudo iniciar el tramo', error));
           return;
         }
         case 'distance-meters': return canvas.setDistanceUnit(DistanceType.Meters);
@@ -665,7 +835,22 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     return mediaId && !this._playerTracking.isFollowing(mediaId) && !this._playerTracking.isRunning(mediaId) ? item : null;
   });
 
+  /** Se están eligiendo, uno tras otro, los jugadores que une un dibujo. */
+  protected readonly linking = computed(() => {
+    const id = this.session.playerPickId();
+    const items = this.session.items();
+    const item = id ? items.find((v) => v._id === id) : null;
+    return item && linksPlayers(items, item) ? { count: new Set(trackIdsOf(item)).size } : null;
+  });
+
   private _onPlayerPick(itemId: string, pick: PlayerPick): void {
+    if (this.session.playerPickId() !== itemId) return;
+    // Lo que une a varios sigue esperando al siguiente hasta «Listo», Intro o Escape.
+    if (!this.linking()) this.session.playerPickId.set(null);
+    else if (!('trackId' in pick) && this.session.playerPickBoxesOnly() && this._playerTracking.result(this._workspaceTimeline()?.timeline.medias[0]?.id)) {
+      this._statusBar.setMessage(FollowStatusId, 'Ahí no hay un jugador detectado: haz clic dentro de un recuadro');
+      return;
+    }
     if ('trackId' in pick) {
       this._anchorPlayer(itemId, pick.trackId);
       return;
@@ -683,7 +868,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
           ? `Jugador ${id} agregado`
           : `Jugador ${id} agregado sin detectarlo: ajústalo con clic derecho → «Mover jugador ${id} aquí»`);
       })
-      .catch((error) => window.alert(`No se pudo crear el jugador: ${error}`));
+      .catch((error) => this._failed('No se pudo crear el jugador', error));
   }
 
   /** Como la referencia: si ese momento queda fuera del dibujo, el dibujo se alarga hasta ahí. */
@@ -703,7 +888,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     this.playback()?.pause();
     void this._playerTracking.startFollow(target, trackIdsOf(item).map(Number), seconds, item._id)
       .then(({ skipped }) => this._statusBar.setMessage(FollowStatusId, `Siguiendo jugadores… (cualquier clic o tecla lo detiene)${skipped.length ? ` · sin caja en este cuadro: ${skipped.join(', ')}` : ''}`))
-      .catch((error) => window.alert(`No se pudo iniciar el tracking de jugadores: ${error instanceof Error ? error.message : error}`));
+      .catch((error) => this._failed('No se pudo iniciar el tracking de jugadores', error));
   }
 
   /** Mueve a un jugador del dibujo al punto del clic derecho (corrige antes de seguir otra vez). */
@@ -713,7 +898,10 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     if (!target || seconds === undefined) return;
     void this._playerTracking.movePlayerTo(target, trackId, seconds, uv[0], uv[1])
       .then((detected) => this._statusBar.setMessage(FollowStatusId, detected ? `Jugador ${trackId} movido` : `Jugador ${trackId} movido (no se detectó a nadie ahí: caja aproximada)`))
-      .catch((error) => window.alert(`No se pudo mover el jugador: ${error}`));
+      .catch((error) => this._failed('No se pudo mover el jugador', error));
+  }
+  private _failed(title: string, error: unknown): void {
+    this._notifications.addNotification({ type: NotificationType.Error, title, description: [error instanceof Error ? error.message : String(error)] });
   }
 
   private _anchorPlayer(itemId: string, trackId: number): void {
@@ -750,28 +938,25 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       ],
     };
     const done = (promise: Promise<unknown>) => promise
-      .catch((error) => window.alert(error instanceof Error ? error.message : String(error)))
+      .catch((error) => this._failed('No se pudo corregir al jugador', error))
       .finally(() => this._canvasController?.refreshPlayerTracks());
     this._canvasMenu.open(event.clientX, event.clientY, menu, (id) => {
       if (id.startsWith('role:')) return void done(tracking.setRole(target, trackId, id.slice(5) as TrackRole));
       switch (id) {
-        case 'rename': {
-          const name = window.prompt(`Nombre o dorsal del jugador ${trackId}:`, track.name ?? '');
-          if (name !== null) void done(tracking.rename(target, trackId, name));
-          return;
-        }
+        case 'rename':
+          return void this._popups.askText(`Nombre o dorsal del jugador ${trackId}`, track.name ?? '', { optional: true })
+            .then((name) => name === null ? undefined : done(tracking.rename(target, trackId, name)));
         case 'split':
           return void done(tracking.split(target, trackId, seconds).then((created) => tracking.select(created)));
-        case 'merge': {
-          const answer = window.prompt(`¿Con qué número unir al jugador ${trackId}? El otro número desaparece.`, '');
-          const other = answer ? Number(answer.trim()) : Number.NaN;
-          if (Number.isInteger(other)) void done(tracking.merge(target, trackId, other));
-          return;
-        }
+        case 'merge':
+          return void this._popups.askText(`Unir al jugador ${trackId} con otro número`, '', { action: 'Unir', hint: '¿Con qué número? El otro número desaparece.' })
+            .then((answer) => answer && Number.isInteger(Number(answer)) ? done(tracking.merge(target, trackId, Number(answer))) : undefined);
         case 'review-ok': return void done(tracking.confirmReview(target, trackId, seconds));
         case 'delete':
-          if (window.confirm(`¿Borrar al jugador ${trackId}? Se puede deshacer con «Deshacer la última corrección».`)) void done(tracking.removeTrack(target, trackId));
-          return;
+          return void this._popups.showActionPopup(ActionPopupType.ConfirmDeleteElement, { title: `Borrar al jugador ${trackId}`,
+            descriptions: ['Se puede deshacer con «Deshacer la última corrección».'],
+            buttons: [{ id: 'cancel', label: 'Cancelar', isDefault: true }, { id: 'ok', label: 'Borrar' }] })
+            .then(({ actionType }) => actionType === 'ok' ? done(tracking.removeTrack(target, trackId)) : undefined);
         case 'undo': return void done(tracking.undo(target));
       }
     });
@@ -787,8 +972,6 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   /** Hay WebGL2 y el video se dibuja en el lienzo. */
   protected readonly canvasActive = signal(false);
 
-  protected readonly toolGroups = VisualizationToolGroups;
-  protected readonly toolName = toolName;
   protected readonly speeds = SpeedFactorOptions;
   protected readonly error = signal('');
   /** El video no se pudo abrir y se puede intentar convertirlo. */
@@ -812,6 +995,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
 
   protected readonly hasTimeline = computed(() => !!this._workspaceTimeline());
   protected readonly showcaseTitle = computed(() => this._workspaceTimeline()?.timeline.name || 'Presentación');
+  protected readonly presentationName = computed(() => this._workspaceTimeline()?.timeline.name || 'Sin clip');
   protected readonly activeTimelineId = computed(() => this._workspaceTimeline()?.timeline._id ?? null);
   /** Diapositiva, imagen o tablero táctico: su fondo es un dibujo, no hay vídeo que falte (como la referencia). */
   protected readonly drawsOwnBackground = computed(() => {
@@ -821,7 +1005,12 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   protected readonly playing = toSignal(this._from((p) => p.playing$), { initialValue: false });
   protected readonly speed = toSignal(this._from((p) => p.speed$), { initialValue: 1 });
   protected readonly muted = toSignal(this._from((p) => p.mute$), { initialValue: false });
+  protected readonly Math = Math;
   protected readonly timeText = toSignal(this._from((p) => createTimeCodeText$(p)), { initialValue: '00:00:00' });
+  /** El fotograma va aparte y en pequeño: «28:10:00» se leía como horas. */
+  protected readonly clock = computed(() => splitFrame(this.timeText()));
+  protected readonly clockEnd = computed(() => splitFrame(this.endText()));
+  protected readonly endText = toSignal(this._from((p) => p.timeCodeState$.pipe(map((state) => formatTimeCodeText(state.timeCodeEndFocus, state.timeCodeEndFocus)))), { initialValue: '00:00:00' });
   private readonly _state = toSignal(this._from((p) => p.timeCodeState$.pipe(map((s) => ({ time: s.timeCode.timeCount, start: s.timeCodeStartFocus.timeCount, end: s.timeCodeEndFocus.timeCount })))), {
     initialValue: { time: 0, start: 0, end: 0 },
   });
@@ -902,17 +1091,25 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       .filter(Boolean)
       .join(' · ');
   });
+  /** Qué hacer con lo que está activo en la barra; sin nada activo, no hay nada que explicar. */
   protected readonly hint = computed(() => {
-    const tool = this.session.tool();
-    if (!tool) {
-      if (this.session.selectedItems().length === 1 && this.session.selectedItems()[0].innerType === VideoComponentType.Magnifier)
-        return 'Arrastra la lupa para moverla · Esquinas celestes: cambiar su tamaño';
-      return 'Arrastra para mover · Puntos azules: editar la línea o el polígono';
+    if (this.linking()) return 'Haz clic en cada jugador que quieras unir · Otro clic en el último lo quita · Intro para terminar';
+    if (this.session.playerPickId()) return 'Elige un jugador · Clic en el césped crea uno · Esc para cancelar';
+    const armed = this.tray.armed();
+    const brush = this.tray.brush();
+    if (brush) return `Dibuja sobre el vídeo · Esc para soltar el ${brush === 'pen' ? 'lápiz' : 'resaltador'}`;
+    switch (this.session.gesture()) {
+      case 'lasso': return 'Rodea los dibujos que quieras elegir';
+      case 'eraser': return 'Pásalo sobre los dibujos que quieras quitar';
+      case 'laser': return 'Mantén pulsado para dejar estela · No se guarda';
+      case 'place': return `${armed ? this.tray.name(armed) : 'Visualización'}: haz clic en un jugador o en el punto donde va`;
     }
-    if (tool === 'polygon') return 'Clic en cada vértice · Doble clic o "Terminar" para cerrarlo · Escape cancela';
-    if (['text', 'image', 'ring', 'halo', 'radar', 'shape3d', 'magnifier'].includes(tool)) return 'Clic para ponerlo o arrastra para darle tamaño · Duración inicial: 5 s';
+    const tool = this.session.tool();
+    if (!tool) return '';
+    if (tool === 'polygon') return this.session.polygonPoints() ? '' : 'Clic en cada vértice · Doble clic para cerrarlo';
+    if (['text', 'image', 'ring', 'halo', 'radar', 'shape3d', 'magnifier'].includes(tool)) return 'Clic para ponerlo o arrastra para darle tamaño';
     if (tool === 'dragger') return 'Arrastra desde el jugador hasta donde debería estar';
-    return 'Arrastra para dibujar · Escape cancela el gesto · Duración inicial: 5 s';
+    return 'Arrastra para dibujar · Esc para cancelar';
   });
 
   /** Último pedido de presentación ya atendido (los pedidos llegan desde el organizador). */
@@ -924,6 +1121,12 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private readonly _presetThumbnails = inject(VisualizationThumbnailService);
   protected readonly showcaseTarget = computed(() => this._workspaceTimeline());
   private readonly _showcaseWindowService = inject(ShowcaseWindowService);
+  /** Este vídeo se está presentando en la ventana del Showcase: el sonido sale de allí. */
+  protected readonly presentedElsewhere = computed(() => !this.compact() && !this.showcaseWindow() && this._showcaseWindowService.playbackId() === this.playbackId());
+  /** Se pidió ver el vídeo también aquí mientras se presenta. */
+  protected readonly watchHere = signal(false);
+  /** Mientras se presenta en otra ventana, ésta suelta el vídeo: las dos a la vez saturan el decodificador. */
+  protected readonly resting = computed(() => this.presentedElsewhere() && !this.watchHere());
   private readonly _showcaseClient = inject(ShowcaseWindowClientService);
   private readonly _showcaseListService = inject(ShowcaseListService);
   /** Lista armada aquí (presentación dentro de esta ventana, sin la ventana aparte). */
@@ -951,8 +1154,15 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private _autoPlayTimer: ReturnType<typeof setTimeout> | null = null;
   private _autoAdvancing = false;
   private _fieldEditKey = '';
+  /** El cuadro que se corrige a mano. */
+  private _fieldSample: FieldSample | null = null;
 
   constructor() {
+    effect(() => {
+      const selection = this.session.selection().join();
+      // Mientras se eligen los jugadores que une, el panel taparía a algunos: se abre al terminar.
+      if (this.playerFull() && this.studio.enabled() && !this.linking()) untracked(() => this._followSelection(selection));
+    });
     effect(() => {
       const edit = this.fieldTracking.manualEdit();
       if (!edit) {
@@ -966,12 +1176,16 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       if (key === this._fieldEditKey) return;
       this._fieldEditKey = key;
       const timestamp = fieldCalibrationTimestamp(file, mediaTimeAt(edit.timelineTimeMs, this._pauses()), media.video.fromTime ?? 0);
-      const frame = nearestEditableFieldFrame(file, timestamp);
+      const start = this.fieldTracking.editAt(edit.target, timestamp);
+      if (!start) return;
       untracked(() => {
+        this._fieldSample = start.sample;
         this.playback()?.pause();
-        this.fieldCalibration.begin(frame);
-        this.fieldCalibration.select(frame?.observations[0]?.landmark ?? FootballLandmarks[0].id);
-        this.fieldCalibrationMessage.set(frame?.source === 'manual' ? 'Editando la ancla manual existente.' : 'Se cargó la propuesta del modelo; corrige solamente lo necesario.');
+        // Los puntos se marcan sobre la misma imagen que se midió.
+        this.playback()?.seekTime(edit.timelineTimeMs + start.sample.timeMs - timestamp);
+        this.fieldCalibration.begin(start.frame, start.suggested);
+        this.fieldCalibration.select(this.fieldCalibration.manualPoints()[0]?.landmark ?? FootballLandmarks[0].id);
+        this.fieldCalibrationMessage.set(fieldEditMessage(start));
       });
     });
     effect(() => {
@@ -990,6 +1204,15 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
           points.findIndex((point) => point.landmark === selected),
         );
       });
+    });
+    effect(() => {
+      if (!this.presentedElsewhere()) this.watchHere.set(false);
+    });
+    effect(() => {
+      const resting = this.resting();
+      const playback = this.playback();
+      if (playback && !this.compact()) playback.relaxed = resting;
+      if (this.canvasActive()) untracked(() => this._canvasController?.engine.setResting(resting, this.playback()?.timeCode ?? null));
     });
     // «Renderizado directo en GPU» se aplica en el momento al lienzo abierto.
     effect(() => {
@@ -1070,10 +1293,14 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       this.canvasActive();
       const target = this._workspaceTimeline();
       this.session.target.set(target);
-      const own = this.session.items();
+      const own = this._tracks.drawings(this.session.items());
       if (this.showcase.active() && !this.compact()) {
         this._canvasController?.setAnnotations([...own.map(lockedForShowcase), ...this.showcase.liveItems(target)]);
       } else this._canvasController?.setAnnotations(own);
+    });
+    effect(() => {
+      this.canvasActive();
+      this._canvasController?.setVideoVisible(!this._tracks.isHidden('video'));
     });
     // Miniaturas de los presets del Showcase.
     effect(() => {
@@ -1090,14 +1317,23 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       this.canvasActive();
       this._canvasController?.setShowAnchorPoint(this._canvasOptions.showAnchorPoint());
     });
+    // Mientras este reproductor muestre la secuencia, su tracking y su cancha siguen en memoria.
+    const shownMediaId = computed(() => this._workspaceTimeline()?.timeline.medias[0]?.id);
+    effect((onCleanup) => {
+      const id = shownMediaId();
+      onCleanup(this._playerTracking.hold(id));
+      onCleanup(this.fieldTracking.hold(id));
+    });
     // Indicación de tracking de jugadores: se carga el resultado guardado del media al abrir la secuencia.
+    // Solo depende de la secuencia: cargar anota el estado del último proceso, y si el efecto también
+    // dependiera de eso, tras cancelar uno se cargaría sin parar.
     effect(() => {
       const target = this._workspaceTimeline();
-      if (target && !this.preview()) void this._playerTracking.load(target).catch((error) => console.warn('No se pudo leer el tracking de jugadores', error));
+      if (target && !this.preview()) void untracked(() => this._playerTracking.load(target)).catch((error) => console.warn('No se pudo leer el tracking de jugadores', error));
     });
     effect(() => {
       const target = this._workspaceTimeline();
-      if (target && !this.preview()) void this.fieldTracking.load(target).catch((error) => console.warn('No se pudo leer la calibración de campo', error));
+      if (target && !this.preview()) void untracked(() => this.fieldTracking.load(target)).catch((error) => console.warn('No se pudo leer la calibración de campo', error));
     });
     effect(() => {
       this.canvasActive();
@@ -1111,7 +1347,8 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     });
     effect(() => {
       this.canvasActive();
-      const show = this._playerTracking.showHint() || !!this._anchoring();
+      // Al poner una visualización también: sin los recuadros, el clic no sabe sobre qué jugador cae.
+      const show = this._playerTracking.showHint() || !!this.session.playerPickId() || this.session.gesture() === 'place';
       const mediaId = this._workspaceTimeline()?.timeline.medias[0]?.id;
       const hasResult = !!this._playerTracking.result(mediaId);
       this._canvasController?.setPlayerTrackSource(show && hasResult ? this._playerTracking : null);
@@ -1150,13 +1387,25 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         window.removeEventListener('wheel', stop, options);
       });
     });
-    // Anclar el dibujo elegido: con su «Tracking de Jugadores» marcado, un clic sobre la caja de un jugador lo agrega.
-    effect(() => {
+    // Solo interceptar clics cuando se pidió vincular un jugador explícitamente.
+    effect((onCleanup) => {
       this.canvasActive();
       const item = this._anchoring();
       this._playerTracking.setAnchoredTracks(trackIdsOf(item));
-      const id = item?._id ?? null;
-      untracked(() => this._canvasController?.setPlayerPick(id ? (pick) => this._onPlayerPick(id, pick) : null));
+      const requested = this.session.playerPickId();
+      const id = requested && requested === item?._id && !this.session.pickingColor() && !this.session.gesture() ? requested : null;
+      if (requested && !id && !this.compact() && !this.preview()) this.session.playerPickId.set(null);
+      untracked(() => this._canvasController?.setPlayerPick(id ? (pick) => this._onPlayerPick(id, pick) : null, this.session.playerPickBoxesOnly()));
+      if (!id) return;
+      const cancel = (event: KeyboardEvent) => {
+        const done = event.key === 'Enter' && !!this.linking() && !(event.target as Element | null)?.closest?.('button, input, textarea, select, [contenteditable=true]');
+        if ((event.key !== 'Escape' && !done) || event.defaultPrevented || document.querySelector(':popover-open, dialog[open], app-context-menu .menu, app-select-field [role=listbox]')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.session.playerPickId.set(null);
+      };
+      document.addEventListener('keydown', cancel, true);
+      onCleanup(() => document.removeEventListener('keydown', cancel, true));
     });
     effect(() => {
       this.canvasActive();
@@ -1182,6 +1431,9 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       const key = this._mediaKey();
       const livePreview = this.livePreview();
       const snapshot = this._liveSnapshot();
+      // Al abrir o cerrar la presentación se vuelve a montar: descansa, o cambia quién lleva el sonido.
+      this.presentedElsewhere();
+      const resting = this.resting();
       let cancelled = false;
       onCleanup(() => (cancelled = true));
       untracked(() => {
@@ -1192,7 +1444,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         const workspaceTimeline = this._workspaceTimeline();
         const media = workspaceTimeline?.timeline.medias[0];
         // Siguiendo el vivo se ve la vista previa de la fuente: el archivo no se carga.
-        if (!key || !workspaceTimeline || !media || livePreview) {
+        if (!key || !workspaceTimeline || !media || livePreview || resting) {
           return;
         }
         const capturing = !!media.video.isCapturing;
@@ -1244,6 +1496,11 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyedPlayer = true;
+    if (this.playerFull()) {
+      if (this.ownsFullscreen) void setWindowFullscreen(false);
+      this.restorePlayer();
+    }
     document.removeEventListener('fullscreenchange', this._onDocumentFullscreenChange);
     if (this._liveReloadTimer) clearInterval(this._liveReloadTimer);
     if (this._showcaseControlsTimer) clearTimeout(this._showcaseControlsTimer);
@@ -1372,6 +1629,10 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   /** Abrir un clip de la lista: en la ventana del Showcase lo pide a la principal, que tiene el proyecto. */
+  protected endPresentation(): void {
+    void this._showcaseWindowService.close();
+  }
+
   protected openShowcaseClip(id: string): void {
     if (this.showcaseWindow()) return this._showcaseClient.send({ type: 'open', id });
     const target = this._workspaceTimeline();
@@ -1392,7 +1653,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   protected wakeShowcaseControls(): void {
-    if (!this.showcase.active() || this.showcase.touchMode()) return;
+    if (!this.playerFull() && (!this.showcase.active() || this.showcase.touchMode())) return;
     this.controlsAsleep.set(false);
     if (this._showcaseControlsTimer) clearTimeout(this._showcaseControlsTimer);
     this._showcaseControlsTimer = setTimeout(() => this.controlsAsleep.set(true), 3000);
@@ -1407,7 +1668,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     }
     this._detach();
     const media = this._workspaceTimeline()?.timeline.medias[0];
-    this._sync = new MediaElementSync(playback, element, { fromTime: media?.video.fromTime ?? 0, pauses: () => this._pauses(), alwaysMuted: this.secondScreen() });
+    this._sync = new MediaElementSync(playback, element, { fromTime: media?.video.fromTime ?? 0, pauses: () => this._pauses(), alwaysMuted: this.secondScreen() || this.presentedElsewhere() });
     if (media) {
       this._attachedMediaId = media.id;
       this._canvasController?.setMediaElement(media.id, element);
@@ -1474,8 +1735,9 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     const selected = this.fieldCalibration.selected();
     const edit = this.fieldTracking.manualEdit();
     const media = edit?.target.timeline.medias[0];
-    const file = this.fieldTracking.result(media?.id);
-    if (!selected || !file || !this._canvasController) return;
+    const player = this.fieldTracking.player(media?.id);
+    const sample = this._fieldSample;
+    if (!selected || !player || !sample || !this._canvasController) return;
     this.fieldPicking.set(true);
     this.fieldCalibrationMessage.set('Haz clic exactamente sobre la referencia elegida.');
     try {
@@ -1484,10 +1746,10 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
         this.fieldCalibrationMessage.set('El clic quedó fuera de la imagen del video.');
         return;
       }
-      this.fieldCalibration.setPoint(selected, uv[0] * file.videoWidth, uv[1] * file.videoHeight);
-      const current = FootballLandmarks.findIndex((item) => item.id === selected);
-      const next = FootballLandmarks.slice(current + 1).find((item) => !this.fieldCalibration.points().has(item.id));
-      if (next) this.fieldCalibration.select(next.id);
+      const clicked = { x: uv[0] * player.file.videoWidth, y: uv[1] * player.file.videoHeight };
+      const point = player.carry(clicked, this._canvasController.shownVideoMs ?? sample.timeMs, sample.timeMs);
+      this.fieldCalibration.setPoint(selected, point.x, point.y);
+      this.fieldCalibration.selectNext();
       this.fieldCalibrationMessage.set('Punto actualizado. Puedes arrastrar la vista y seguir marcando.');
     } finally {
       this.fieldPicking.set(false);
@@ -1501,10 +1763,10 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
 
   protected async saveFieldCalibration(): Promise<void> {
     const edit = this.fieldTracking.manualEdit();
-    if (!edit || !this.fieldCalibration.canPreview()) return;
+    if (!edit || !this._fieldSample || !this.fieldCalibration.canPreview()) return;
     this.fieldSaving.set(true);
     try {
-      const frame = await this.fieldTracking.saveManualAt(edit.target, edit.timelineTimeMs, this.fieldCalibration.manualPoints());
+      const frame = await this.fieldTracking.saveManualAt(edit.target, this._fieldSample, this.fieldCalibration.manualPoints());
       this.fieldCalibrationMessage.set(frame.state === 'confirmed'
         ? 'Ancla manual confirmada. Tobby la está propagando hacia delante y atrás.'
         : 'Vista previa guardada. Añade al menos seis puntos bien distribuidos para confirmar.');
@@ -1522,6 +1784,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   protected async toggleShowcase(): Promise<void> {
+    if (this.playerFull()) await this.togglePlayerFullscreen();
     // En la ventana del Showcase, salir es cerrarla.
     if (this.showcaseWindow()) {
       try { await getCurrentWindow().close(); } catch { /* Fuera de Tauri no hay ventana que cerrar. */ }
@@ -1550,6 +1813,11 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   }
 
   private async _syncShowcaseFullscreen(): Promise<void> {
+    if (this.playerFull() && isTauri() && !this._settingFullscreen) {
+      const full = await getCurrentWindow().isFullscreen().catch(() => true);
+      if (!full && this.playerFull() && !this._settingFullscreen) this.restorePlayer();
+      return;
+    }
     if (!this.showcase.active() || this._settingFullscreen) return;
     if (this.showcaseWindow()) {
       let windowFullscreen = Boolean(document.fullscreenElement);
@@ -1582,6 +1850,38 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     this._placePreset(presetId, target, null);
   }
 
+  protected fail(reason: unknown): never {
+    throw reason instanceof Error ? reason : new Error(String(reason));
+  }
+
+  /** Clic con una visualización lista en la barra: si es sobre un jugador, queda siguiéndolo. */
+  protected placeArmed(at: { clientX: number; clientY: number }): void {
+    const id = this.tray.armed();
+    if (id) this.placeVisualization(id, at);
+  }
+
+  /** Pone una visualización con el color de la barra, en un solo paso de deshacer. */
+  protected placeVisualization(id: string, at: { clientX: number; clientY: number } | null = null): void {
+    const target = this._workspaceTimeline();
+    const controller = this._canvasController;
+    if (!target || !controller) return;
+    const track = at ? controller.playerTrackAt(at.clientX, at.clientY) : null;
+    const point = at ? controller.input.worldPoint(at.clientX, at.clientY) : null;
+    this.playback()?.pause();
+    void this._visualizations.buildPresetInteractive(id, target, this.session.currentTime(), this.session.aspect(), point).then((documents) => {
+      if (!documents.length) return;
+      this.tray.dress(documents);
+      if (track !== null) this.tray.follow(documents, String(track));
+      this.tray.lengthen(documents);
+      this.editor.save(target, documents);
+      this._visualizations.rememberPreset(id);
+      const roots = documents.filter((item) => !item.parentId);
+      this.session.select(roots.map((item) => item._id));
+      // Lo que une a varios jugadores no termina en el primero.
+      if (at && roots.length === 1 && linksPlayers(documents, roots[0])) this.session.togglePlayerPick(roots[0]._id, true);
+    }).catch((error: unknown) => this.act(() => this.fail(error)));
+  }
+
   /** Pone el preset: en Showcase en la capa temporal; si no, en el proyecto. */
   private _placePreset(presetId: string, target: NonNullable<ReturnType<typeof this._workspaceTimeline>>, at: { x: number; y: number } | null): void {
     const time = this.session.currentTime();
@@ -1590,12 +1890,15 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       void this._visualizations.buildPresetInteractive(presetId, target, time, aspect, at).then((documents) => {
         if (!documents.length) return;
         this.showcase.saveLive(target, documents);
+        this._visualizations.rememberPreset(presetId);
         this.session.select(documents.filter((item) => !item.parentId).map((item) => item._id));
       }).catch((error: unknown) => this.act(() => { throw error; }));
       return;
     }
     void this._visualizations.insertPresetInteractive(presetId, target, time, aspect, at).then((ids) => {
-      if (ids.length) this.session.select(ids);
+      if (!ids.length) return;
+      this.session.select(ids);
+      if (this._playerTracking.result(target.timeline.medias[0]?.id)) this.session.pickLinked(ids);
     }).catch((error: unknown) => this.act(() => { throw error; }));
   }
 
@@ -1648,6 +1951,11 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   /** Atajos de sala: funcionan aunque el foco esté sobre los controles y no sólo sobre el canvas. */
   @HostListener('document:keydown', ['$event'])
   protected onShowcaseKey(event: KeyboardEvent): void {
+    if (this.playerFull() && event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault();
+      void this.togglePlayerFullscreen();
+      return;
+    }
     if (!this.showcase.active() || this.compact()) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
@@ -1769,18 +2077,29 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       newAnnotation: (tool) => {
         const target = this._workspaceTimeline();
         const presetId = this.session.presetDrawing();
-        if (target && presetId) return this._visualizations.drawingSource(presetId, target, playback.time, controller.engine.getAspectRatio());
+        if (!target) return null;
         const extra = tool === 'image' && this._imagePath ? { sprite: { path: this._imagePath } } : {};
-        return target ? this.editor.create(target, tool, playback.time, controller.engine.getAspectRatio(), false, extra) : null;
+        const created = presetId
+          ? this._visualizations.drawingSource(presetId, target, playback.time, controller.engine.getAspectRatio())
+          : this.editor.create(target, tool, playback.time, controller.engine.getAspectRatio(), false, extra);
+        // Lo del catálogo conserva sus colores; lo que sale de la barra lleva el suyo.
+        if (created && !this.showcase.active() && (!presetId || this.tray.armed())) this.tray.dress([created]);
+        return created;
       },
       saveAnnotation: (document) => {
         const target = this._workspaceTimeline();
         if (target && document.timelineId === target.timeline._id && document.workspaceId === target.workspace.id) {
           // Lo que va colgado de una visualización dibujada (ej. el texto de la distancia).
           const companions = this.session.presetDrawing() ? this._visualizations.takeDrawingCompanions(document._id) : [];
-          const created = [document, ...companions];
+          const created = [document, ...companions.map(companion => {
+            if (companion.parentId !== document._id || companion.innerType !== 'text' || !companion.options?.['text']?.text?.includes('%distance.')) return companion;
+            return { ...companion, startTime: document.startTime, endTime: document.endTime,
+              options: { ...companion.options, startTime: document.startTime, endTime: document.endTime } };
+          })];
           if (this.showcase.active() && !this.compact()) this.showcase.saveLive(target, created);
           else this.editor.save(target, created);
+          const preset = this.session.presetDrawing();
+          if (preset) this._visualizations.rememberPreset(preset);
         }
       },
       duplicateAnnotation: (id, dx, dy) => {
@@ -1791,8 +2110,14 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
       },
       onPolygonChange: (points) => this.session.polygonPoints.set(points),
       onDrawingFinished: () => {
+        // El lápiz sigue en la mano (y sin elegir cada trazo) hasta soltarlo.
+        if (this.tray.brush()) {
+          controller.input.setSelection([]);
+          return 'freehand';
+        }
         this.session.tool.set(null);
         this.session.presetDrawing.set(null);
+        return null;
       },
       onDrawingRejected: (reason) => {
         if (reason === 'field-calibration-required') {
@@ -1861,6 +2186,16 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
   private _from<T>(select: (p: Playback) => Observable<T>): Observable<T> {
     return this._playback$.pipe(switchMap((p) => (p ? select(p) : EMPTY)));
   }
+}
+
+/** De dónde salen los puntos con que se abre la corrección a mano de la cancha. */
+export function fieldEditMessage({ frame, suggested }: Pick<FieldEditStart, 'frame' | 'suggested'>): string {
+  if (frame?.observations.length) {
+    return frame.source === 'manual' ? 'Editando la ancla manual existente.' : 'Se cargó la propuesta del modelo; corrige solamente lo necesario.';
+  }
+  return suggested.length
+    ? 'Estos puntos son de la calibración actual. Si está corrida, marca al menos seis bien distribuidos: se guardarán solo los tuyos.'
+    : 'Aquí no hay cancha calibrada: marca al menos seis puntos bien distribuidos.';
 }
 
 const FollowStatusId = 'player-follow';

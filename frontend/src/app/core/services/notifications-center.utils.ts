@@ -1,4 +1,5 @@
 import { NotificationType } from '../components/notifications-center/notification-center.model';
+import { errorText } from '../utils/describe-error';
 import { classifyDiskError, type NotificationButton, type NotificationsCenterService } from './notifications-center.service';
 
 /** No repetir la misma notificacion de error dentro de esta ventana de tiempo (ms). */
@@ -17,9 +18,10 @@ export function resetNotificationErrorHistory(): void {
 
 /**
  * Convierte un error en una notificacion (sin disco, I/O o desconocido),
- * evitando repetir el mismo error si llegan muchos seguidos.
+ * evitando repetir el mismo error si llegan muchos seguidos. `saving`: lo que falló fue guardar el proyecto,
+ * y entonces lo importante es que el cambio no se ha perdido.
  */
-export function displayNotificationFromError(notificationsCenterService: NotificationsCenterService, error: unknown): void {
+export function displayNotificationFromError(notificationsCenterService: NotificationsCenterService, error: unknown, saving = false): void {
   const errorMessage = (error as { message?: string })?.message || String(error);
   const now = Date.now();
   if (now - (history.get(errorMessage) ?? 0) < RepeatedErrorWindow) {
@@ -32,6 +34,15 @@ export function displayNotificationFromError(notificationsCenterService: Notific
     key = 'noDiskSpace';
   } else if (key === 'unknownError' && IoErrors.some((v) => errorMessage.includes(v))) {
     key = 'ioError';
+  }
+  if (saving) {
+    console.error('No se pudo guardar', error);
+    notificationsCenterService.addNotification({
+      title: 'notifications.saveError.title',
+      description: [errorText(error), 'notifications.saveError.description'],
+      type: NotificationType.Error,
+    });
+    return;
   }
   notificationsCenterService.addNotification({
     title: `notifications.${key}.title`,

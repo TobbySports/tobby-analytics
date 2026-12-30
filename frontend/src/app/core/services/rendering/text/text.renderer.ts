@@ -414,6 +414,7 @@ export class TextRenderer extends BaseObjectRenderer<TextOptions> {
           return id !== null ? (this.context.playerDistanceCovered?.(this.mediaId, id, o.startTime ?? time, time) ?? null) : null;
         },
         ...(this.context.getUnits?.() ?? {}),
+        noMeasure: this.context.noMeasureText,
       },
       this._variables,
     );

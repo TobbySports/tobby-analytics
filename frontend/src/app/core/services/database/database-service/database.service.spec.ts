@@ -107,7 +107,45 @@ describe('DatabaseService', () => {
     const opened = await service.open(PATH, DatabaseConsumerId.Organizer);
     fake.failures.set('workspace_db_put', 'disco lleno');
     opened!.dbs.updateMany(DatabaseType.Container, ['c'], [{}]);
-    await opened!.dbs.flush();
+    await expect(opened!.dbs.flush()).rejects.toBe('disco lleno');
     expect(errors).toEqual(['disco lleno']);
+    fake.failures.clear();
+    await opened!.dbs.flush();
+  });
+
+  it('flush avisa si un proyecto no se pudo guardar y aun así guarda los demás', async () => {
+    const other = 'C:/partidos/Otro/Otro.tobbyworkspace';
+    fake.files.set(other, { id: 'ws2', name: 'Otro', version: '1', createdAt: 5 });
+    const a = await service.open(PATH, DatabaseConsumerId.Organizer);
+    const b = await service.open(other, DatabaseConsumerId.Organizer);
+    fake.openWorkspaces.delete('ws1');
+    a!.dbs.updateMany(DatabaseType.Container, ['a'], [{}]);
+    b!.dbs.updateMany(DatabaseType.Container, ['b'], [{}]);
+    await expect(service.flush()).rejects.toContain('no esta abierto');
+    expect(fake.workspaces.get('ws2')!.get('container')!.has('b')).toBe(true);
+    fake.openWorkspaces.add('ws1');
+    await service.flush();
+    expect(fake.workspaces.get('ws1')!.get('container')!.has('a')).toBe(true);
+  });
+
+  it('si no se puede guardar al soltarlo, el proyecto conserva los cambios y se reabre con ellos', async () => {
+    const opened = await service.open(PATH, DatabaseConsumerId.Organizer);
+    fake.failures.set('workspace_db_put', 'disco lleno');
+    opened!.dbs.updateMany(DatabaseType.Container, ['c'], [{ name: 'Mío' }]);
+    await expect(service.release(opened!.token)).rejects.toBe('disco lleno');
+    fake.failures.clear();
+    const again = await service.open(PATH, DatabaseConsumerId.Organizer);
+    expect(again!.dbs.getById(DatabaseType.Container, 'c')?.name).toBe('Mío');
+    await service.release(again!.token);
+    expect(fake.workspaces.get('ws1')!.get('container')!.get('c').name).toBe('Mío');
+  });
+
+  it('un proyecto con escrituras fallidas igual se puede borrar', async () => {
+    const opened = await service.open(PATH, DatabaseConsumerId.Organizer);
+    fake.failures.set('workspace_db_put', 'disco lleno');
+    opened!.dbs.updateMany(DatabaseType.Container, ['c'], [{}]);
+    await service.removeWorkspace(PATH);
+    expect(service.get('ws1')).toBeNull();
+    expect(fake.removedPaths).toEqual(['C:/partidos/Final']);
   });
 });

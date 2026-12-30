@@ -1,4 +1,6 @@
 import { Component, computed, inject, input, output } from '@angular/core';
+import { barTone } from '../../core/components/timeline/timeline-bar-tone';
+import { IconComponent } from '../../shared/ui/icon.component';
 import { CodingService } from '../../core/services/coding/coding.service';
 import type { CodingFilters } from './utils/coding-filter.utils';
 
@@ -12,50 +14,46 @@ function formatDuration(ms: number): string {
 
 /**
  * Bloque «Filtros» de la codificación, como la referencia (coding-filters-options):
- * «Filtro por ID» con fichas de códigos, etiquetas e importaciones (× quita, + agrega) y
- * «Filtro por Texto» con los botones de dónde buscar (código, etiqueta, notas) y la caja
- * de texto. Debajo, cuántos eventos pasan y cuánto duran.
+ * fichas de códigos, etiquetas e importaciones (× quita, + agrega) y una caja de texto con dónde
+ * buscar (código, etiqueta, notas). Al final, cuántos eventos pasan y cuánto duran. En una fila,
+ * para no quitarle alto a la línea de tiempo.
  */
 @Component({
   selector: 'app-coding-filters',
+  imports: [IconComponent],
   template: `
     <section class="filters" aria-label="Filtros">
-      <div class="row">
-        <span class="title">Filtro por ID</span>
-        <div class="chips">
-          @for (chip of chips(); track chip.key) {
-            <span class="chip" [style.--chip]="chip.color">
-              {{ chip.label }}
-              <button type="button" class="remove" [attr.aria-label]="'Quitar ' + chip.label + ' del filtro'" (click)="remove(chip.kind, chip.id)">×</button>
-            </span>
-          }
-          <button type="button" class="add" aria-label="Agregar al filtro" title="Agregar código, etiqueta o importación" (click)="add.emit($event)">+</button>
-        </div>
-      </div>
-      <div class="row">
-        <span class="title">Filtro por Texto</span>
-        <span class="search-by" role="group" aria-label="Buscar en">
-          <button type="button" [attr.aria-pressed]="filters().searchByCode" title="Buscar en códigos" (click)="toggle('searchByCode')">Código</button>
-          <button type="button" [attr.aria-pressed]="filters().searchByTag" title="Buscar en etiquetas" (click)="toggle('searchByTag')">Etiqueta</button>
-          <button type="button" [attr.aria-pressed]="filters().searchByNotes" title="Buscar en notas" (click)="toggle('searchByNotes')">Notas</button>
-        </span>
-        <input type="search" aria-label="Texto a buscar" placeholder="Escribe para buscar en códigos, etiquetas y notas"
-          [value]="filters().searchString" (input)="setText($any($event.target).value)">
-      </div>
+      <tb-icon name="filter"/>
+      @for (chip of chips(); track chip.key) {
+        <span class="chip" [style.--chip]="chip.color">{{ chip.label }}<button type="button" class="remove" [title]="'Quitar ' + chip.label" [attr.aria-label]="'Quitar ' + chip.label + ' del filtro'" (click)="remove(chip.kind, chip.id)"><tb-icon name="close"/></button></span>
+      }
+      <button type="button" class="add" aria-label="Agregar al filtro" title="Agregar código, etiqueta o importación" (click)="add.emit($event)"><tb-icon name="add"/>@if (!chips().length) {Código o etiqueta}</button>
+      <input type="search" aria-label="Texto a buscar" placeholder="Buscar en códigos, etiquetas y notas"
+        [value]="filters().searchString" (input)="setText($any($event.target).value)">
+      <span class="search-by" role="group" aria-label="Buscar en">
+        <button type="button" [attr.aria-pressed]="filters().searchByCode" title="Buscar en códigos" (click)="toggle('searchByCode')">Código</button>
+        <button type="button" [attr.aria-pressed]="filters().searchByTag" title="Buscar en etiquetas" (click)="toggle('searchByTag')">Etiqueta</button>
+        <button type="button" [attr.aria-pressed]="filters().searchByNotes" title="Buscar en notas" (click)="toggle('searchByNotes')">Notas</button>
+      </span>
       <p class="summary" role="status">{{ count() }} evento{{ count() === 1 ? '' : 's' }} · {{ duration() }}</p>
     </section>
   `,
   styles: `
-    .filters { display: grid; gap: .3rem; padding: .35rem .5rem; border-bottom: 1px solid #d5dde0; font-size: .85rem; }
-    .row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
-    .title { min-width: 7.5rem; font-weight: 600; }
-    .chips { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; flex: 1; min-height: 1.6rem; padding: .15rem .3rem; border-radius: .25rem; background: #1d2a3a; }
-    .chip { display: inline-flex; align-items: center; gap: .2rem; padding: .05rem .4rem; border-radius: 1rem; background: var(--chip, #5b6b7a); color: #fff; }
-    .remove, .add { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 .2rem; }
-    .add { color: #fff; font-weight: 700; }
-    .search-by button[aria-pressed='true'] { background: #164c44; color: #fff; }
-    input[type='search'] { flex: 1; min-width: 12rem; }
-    .summary { margin: 0; opacity: .75; }
+    .filters { display:flex; flex-wrap:wrap; align-items:center; gap:5px 8px; padding:5px 12px; border-top:1px solid var(--edge,#343a44); background:var(--surface,#191c22); color:var(--ink,#f1f4f8); font-size:var(--label,12px); --icon:14px }
+    .filters > tb-icon { color:var(--muted,#adb6c5) }
+    button { display:inline-flex; align-items:center; gap:4px; height:23px; margin:0; padding:0 9px; border:0; border-radius:5px; background:none; color:inherit; font:inherit; cursor:pointer }
+    button:focus-visible, input:focus-visible { outline:2px solid var(--focus,#89f8ca); outline-offset:-1px }
+    .chip { display:inline-flex; align-items:center; height:23px; padding-left:9px; border-radius:12px; background:var(--chip); color:#fff; --icon:11px }
+    .remove { padding:0 7px 0 5px; border-radius:12px; opacity:.75 }
+    .remove:hover { opacity:1 }
+    .add { border:1px dashed var(--edge,#343a44); color:var(--muted,#adb6c5) }
+    .add:hover { border-color:var(--mint,#63edb0); color:var(--mint,#63edb0) }
+    input { flex:1; min-width:11rem; height:23px; box-sizing:border-box; padding:0 9px; border:1px solid var(--edge,#343a44); border-radius:5px; background:var(--base,#101216); color:inherit; font:inherit }
+    input::placeholder { color:var(--muted,#adb6c5) }
+    .search-by { display:flex; border-radius:6px; background:var(--raised,#23272f) }
+    .search-by button { color:var(--muted,#adb6c5) }
+    .search-by button[aria-pressed='true'] { background:var(--selected,#21463e); color:var(--ink,#f1f4f8) }
+    .summary { margin:0; color:var(--muted,#adb6c5); font-variant-numeric:tabular-nums }
   `,
 })
 export class CodingFiltersComponent {
@@ -74,7 +72,7 @@ export class CodingFiltersComponent {
     const tags = new Map(this._coding.tags().map((tag) => [tag._id, tag]));
     const imports = new Map(this._coding.imports().map((item) => [item._id, item]));
     return [
-      ...f.codeIds.map((id) => ({ kind: 'codeIds' as const, id, key: `c|${id}`, label: codes.get(id)?.name ?? 'Código', color: (codes.get(id)?.options as { color?: { color?: string } } | undefined)?.color?.color ?? '#5b6b7a' })),
+      ...f.codeIds.map((id) => ({ kind: 'codeIds' as const, id, key: `c|${id}`, label: codes.get(id)?.name ?? 'Código', color: barTone((codes.get(id)?.options as { color?: { color?: string } } | undefined)?.color?.color ?? '#5b6b7a').fill })),
       ...f.tagIds.map((id) => ({ kind: 'tagIds' as const, id, key: `t|${id}`, label: tags.get(id)?.name ?? 'Etiqueta', color: '#3d5a80' })),
       ...f.importIds.map((id) => ({ kind: 'importIds' as const, id, key: `i|${id}`, label: imports.get(id)?.name || 'Importación', color: '#6b4f8a' })),
     ];

@@ -68,6 +68,9 @@ export interface DrawingStyleFields {
   thickness?: string;
 }
 
+/** Duración con la que nacía el texto de una distancia, aunque su línea durara más. */
+const FactoryTextMs = 1000;
+
 const StyleFields: Readonly<Partial<Record<VideoComponentType, DrawingStyleFields>>> = {
   [VideoComponentType.Circle]: { color: 'fillColor', border: 'borderColor', thickness: 'borderWidth' },
   [VideoComponentType.ShapePlanar]: { color: 'color', border: 'strokeColor', thickness: 'strokeWidth' },
@@ -205,7 +208,19 @@ export class AnnotationEditorService {
 
   private _all(target: WorkspaceTimeline): AnnotationDocument[] {
     this.revision();
-    return this.databases.get(target.workspace.id)?.getByIndex(DatabaseType.Annotation, DatabaseIndexName.TimelineId, target.timeline._id) ?? [];
+    const documents = this.databases.get(target.workspace.id)?.getByIndex(DatabaseType.Annotation, DatabaseIndexName.TimelineId, target.timeline._id) ?? [];
+    const byId = new Map(documents.map((item) => [item._id, item]));
+    // Los textos de distancia creados antes de sincronizar sus intervalos
+    // terminan al segundo (la duración de fábrica), aunque la línea siga visible.
+    // Con otra duración es que alguien lo recortó a propósito: se respeta.
+    // Ajustar la lectura mantiene juntos el lienzo, la línea de tiempo y el export.
+    return documents.map((item) => {
+      if (item.innerType !== VideoComponentType.Text || !item.parentId || !item.options?.['text']?.text?.includes('%distance.')) return item;
+      const parent = byId.get(item.parentId);
+      if (parent?.innerType !== VideoComponentType.Line || item.startTime !== parent.startTime || item.endTime >= parent.endTime || item.endTime - item.startTime !== FactoryTextMs) return item;
+      return { ...item, startTime: parent.startTime, endTime: parent.endTime,
+        options: { ...item.options, startTime: parent.startTime, endTime: parent.endTime } };
+    });
   }
 
   /**
@@ -408,8 +423,9 @@ export class AnnotationEditorService {
   /**
    * Varios intervalos a la vez (mover una selección): un solo paso de deshacer. Lo que cuelga de
    * cada dibujo lo acompaña (ver `followInterval`), salvo lo que también viene en `changes`.
+   * Los cambios seguidos con el mismo `stepId` (una tecla repetida) se deshacen juntos.
    */
-  updateIntervals(target: WorkspaceTimeline, changes: readonly { id: string; startTime: number; endTime: number }[], anyDrawing = false): void {
+  updateIntervals(target: WorkspaceTimeline, changes: readonly { id: string; startTime: number; endTime: number }[], anyDrawing = false, stepId: string | null = null): void {
     const items = this.items(target);
     const next = new Map<string, AnnotationDocument>();
     const explicit = new Set(changes.map(({ id }) => id));
@@ -429,7 +445,7 @@ export class AnnotationEditorService {
         if (followed.startTime !== child.startTime || followed.endTime !== child.endTime) next.set(child._id, withInterval(child, followed));
       }
     }
-    if (next.size) this.save(target, [...next.values()]);
+    if (next.size) this.save(target, [...next.values()], [], stepId);
   }
 
   /**
@@ -487,8 +503,7 @@ export class AnnotationEditorService {
    * familia de fuente se busca un estilo que tenga; un destello nuevo dura lo
    * que su animación. Devuelve los dibujos cambiados (sin guardarlos).
    */
-  buildOptions(target: WorkspaceTimeline, id: string, changes: readonly { path: string; value: unknown }[]): AnnotationDocument[] {
-    const all = this.items(target);
+  buildOptions(target: WorkspaceTimeline, id: string, changes: readonly { path: string; value: unknown }[], all: readonly AnnotationDocument[] = this.items(target)): AnnotationDocument[] {
     const item = all.find((v) => v._id === id);
     if (!item?.options) throw new Error('El dibujo ya no existe');
     const affected = new Map<string, AnnotationDocument>();
@@ -541,6 +556,20 @@ export class AnnotationEditorService {
       next.dateUpdate = now;
       return true;
     });
+  }
+
+  /** Cambios de varios dibujos a la vez, en orden: cada uno parte de lo que dejó el anterior (sin guardarlos). */
+  buildChanges(target: WorkspaceTimeline, changes: readonly { id: string; path: string; value: unknown }[]): AnnotationDocument[] {
+    let all: readonly AnnotationDocument[] = this.items(target);
+    const next = new Map<string, AnnotationDocument>();
+    for (let i = 0; i < changes.length;) {
+      const { id } = changes[i];
+      const same = [];
+      while (changes[i]?.id === id) same.push(changes[i++]);
+      for (const document of this.buildOptions(target, id, same, all)) next.set(document._id, document);
+      all = all.map((item) => next.get(item._id) ?? item);
+    }
+    return [...next.values()];
   }
 
   /** Guarda cambios del panel (un paso de deshacer). */
@@ -703,13 +732,23 @@ export class AnnotationEditorService {
     this.save(target, [...updated.values()]);
   }
 
-  /** Como la referencia (groupStandard) en su versión por defecto: el grupo nuevo con los elegidos. */
+  /**
+   * Agrupa los elegidos en un grupo nuevo. Los dibujos planos se mueven juntos (grupo enlazado).
+   * Con alguno de la cancha, o si sólo algunos usan chroma key, el grupo es estándar, como en la
+   * referencia (groupStandard): sólo los reúne y cada uno conserva su lugar.
+   */
   group(target: WorkspaceTimeline, ids: readonly string[]): string {
     const items = this.items(target).filter(item => ids.includes(item._id) && !item.parentId && item.options);
     if (items.length < 2) throw new Error('Selecciona al menos dos dibujos sin agrupar');
     const group = AnnotationDatabase.GetDefaultDocument(`annotation|${crypto.randomUUID()}`, target.workspace.id);
     group.timelineId = target.timeline._id;
     group.innerType = VideoComponentType.Group;
+    const drawings = this.selectedTree(target, items.map(item => item._id)).filter(item => item.type !== AnnotationType.Group);
+    const count = (option: 'is3d' | 'isChromaKey') => drawings.filter(item => item.options?.[option]?.checked).length;
+    const onField = count('is3d');
+    const chroma = count('isChromaKey');
+    const standard = onField > 0 || (chroma > 0 && chroma < drawings.length);
+    if (standard) group.type = AnnotationType.Group;
     group.name = 'Grupo';
     group.startTime = Math.min(...items.map(item => item.startTime));
     group.endTime = Math.max(...items.map(item => item.endTime));
@@ -718,23 +757,34 @@ export class AnnotationEditorService {
     group.mediaId = items[0].mediaId;
     group.options = createGroupVideoAnnotationOptions({ position: { x: { value: 0 }, y: { value: 0 }, z: { value: 0 } }, startTime: group.startTime, endTime: group.endTime }, null, group._id, 'db', null);
     group.options['order'] = group.order;
+    group.options['is3d'] = { ...(group.options['is3d'] ?? {}), checked: onField > 0 && onField === drawings.length };
+    group.options['isChromaKey'] = { ...(group.options['isChromaKey'] ?? {}), checked: !standard && chroma > 0 };
     const children = items.map(item => ({ ...structuredClone(item), parentId: group._id, options: { ...structuredClone(item.options), parentDataId: group._id, parentAnnotationId: group._id } }));
     this.save(target, [group, ...children]);
     return group._id;
   }
 
-  ungroup(target: WorkspaceTimeline, id: string): string[] {
-    const group = this.items(target).find(item => item._id === id && item.innerType === VideoComponentType.Group);
-    if (!group) return [];
-    const children = this.items(target).filter(item => item.parentId === id).map(item => {
+  /** Deshace los grupos elegidos (uno dentro de otro también) en un solo paso; devuelve lo que contenían. */
+  ungroup(target: WorkspaceTimeline, ids: string | readonly string[]): string[] {
+    const chosen = new Set(typeof ids === 'string' ? [ids] : ids);
+    const items = this.items(target);
+    const groups = new Map(items.filter(item => chosen.has(item._id) && item.innerType === VideoComponentType.Group).map(item => [item._id, item]));
+    if (!groups.size) return [];
+    const children = items.filter(item => !groups.has(item._id) && groups.has(item.parentId ?? '')).map(item => {
       const next = structuredClone(item);
-      next.parentId = group.parentId;
-      next.options!['parentDataId'] = group.parentId;
-      next.options!['parentAnnotationId'] = group.parentId;
-      for (const axis of ['x', 'y', 'z']) next.options!['position'][axis].value += group.options!['position'][axis].value;
+      const seen = new Set<string>();
+      for (let group = groups.get(next.parentId ?? ''); group && !seen.has(group._id); group = groups.get(next.parentId ?? '')) {
+        seen.add(group._id);
+        next.parentId = group.parentId;
+        // La posición de un grupo de la otra escena está en otras unidades (pantalla o cancha): no movía a la pieza.
+        const sameScene = !!next.options!['is3d']?.checked === !!group.options!['is3d']?.checked;
+        if (sameScene) for (const axis of ['x', 'y', 'z']) next.options!['position'][axis].value += group.options!['position'][axis].value;
+      }
+      next.options!['parentDataId'] = next.parentId;
+      next.options!['parentAnnotationId'] = next.parentId;
       return next;
     });
-    this.save(target, children, [group]);
+    this.save(target, children, [...groups.values()]);
     return children.map(item => item._id);
   }
 
@@ -771,9 +821,18 @@ export class AnnotationEditorService {
     this._change(target, id, (next) => (next.options!['isVisible'] = { ...(next.options!['isVisible'] ?? {}), checked: visible }));
   }
 
-  /** Bloqueado: no se mueve ni se edita con el ratón. */
-  setLocked(target: WorkspaceTimeline, id: string, locked: boolean): void {
-    this._change(target, id, (next) => (next.options!['isLocked'] = { ...(next.options!['isLocked'] ?? {}), checked: locked }));
+  /** Bloqueado: no se mueve ni se edita con el ratón. Varios a la vez son un solo paso de deshacer. */
+  setLocked(target: WorkspaceTimeline, ids: string | readonly string[], locked: boolean): void {
+    const chosen = new Set(typeof ids === 'string' ? [ids] : ids);
+    const changed = this.items(target)
+      .filter((item) => chosen.has(item._id) && item.options && !!item.options['isLocked']?.checked !== locked)
+      .map((item) => {
+        const next = structuredClone(item);
+        next.options!['isLocked'] = { ...(next.options!['isLocked'] ?? {}), checked: locked };
+        next.dateUpdate = Date.now();
+        return next;
+      });
+    if (changed.length) this.save(target, changed);
   }
 
   /** Con chroma key el dibujo queda por debajo de los jugadores (pinta el césped). */
@@ -789,21 +848,38 @@ export class AnnotationEditorService {
     });
   }
 
-  /** Sube o baja un dibujo entre sus hermanos (lo de más arriba se dibuja encima). */
-  moveOrder(target: WorkspaceTimeline, id: string, direction: 'up' | 'down'): void {
+  /**
+   * Sube o baja un puesto los dibujos elegidos entre sus hermanos (lo de más arriba se dibuja
+   * encima). Varios juntos se mueven en bloque, sin cambiar el orden entre ellos: de uno en uno,
+   * dos vecinos se intercambiaban y quedaban igual. Un solo paso de deshacer.
+   */
+  moveOrder(target: WorkspaceTimeline, ids: string | readonly string[], direction: 'up' | 'down'): void {
+    const chosen = new Set(typeof ids === 'string' ? [ids] : ids);
     const all = this.items(target);
-    const item = all.find((v) => v._id === id);
-    if (!item) return;
-    const siblings = all.filter((v) => (v.parentId ?? null) === (item.parentId ?? null)).sort((a, b) => a.order - b.order);
-    const index = siblings.findIndex((v) => v._id === id);
-    const other = siblings[direction === 'up' ? index + 1 : index - 1];
-    if (!other) return;
-    const a = structuredClone(item);
-    const b = structuredClone(other);
-    [a.order, b.order] = [other.order === item.order ? other.order + (direction === 'up' ? 1 : -1) : other.order, item.order];
-    a.options!['order'] = a.order;
-    b.options!['order'] = b.order;
-    this.save(target, [a, b]);
+    const parentOf = (item: AnnotationDocument) => item.parentId ?? null;
+    const changed: AnnotationDocument[] = [];
+    for (const parent of new Set(all.filter((item) => chosen.has(item._id)).map(parentOf))) {
+      const before = all.filter((item) => parentOf(item) === parent).sort((a, b) => a.order - b.order);
+      const siblings = [...before];
+      const [from, to, step] = direction === 'up' ? [siblings.length - 2, -1, -1] : [1, siblings.length, 1];
+      for (let at = from; at !== to && at >= 0 && at < siblings.length; at += step) {
+        const next = at - step;
+        if (chosen.has(siblings[at]._id) && !chosen.has(siblings[next]._id)) [siblings[at], siblings[next]] = [siblings[next], siblings[at]];
+      }
+      if (siblings.every((item, at) => item === before[at])) continue;
+      // Los mismos puestos de antes; si dos dibujos compartían el suyo, se separan.
+      let last = -Infinity;
+      siblings.forEach((item, at) => {
+        const order = Math.max(before[at].order, last + 1);
+        last = order;
+        if (order === item.order) return;
+        const next = structuredClone(item);
+        next.order = order;
+        if (next.options) next.options['order'] = order;
+        changed.push(next);
+      });
+    }
+    if (changed.length) this.save(target, changed);
   }
 
   /** Copia en memoria (con los hijos) para pegar en esta u otra secuencia. */
@@ -845,6 +921,29 @@ export class AnnotationEditorService {
     return copies.filter((item) => !item.parentId || !copies.some((v) => v._id === item.parentId)).map((item) => item._id);
   }
 
+  /**
+   * Parte en dos, en `time`, los dibujos elegidos que están ahí. Cada mitad conserva sus ajustes, sus jugadores y lo que
+   * cuelga de ella, y en el corte no hay transición: el vídeo se ve igual que antes. Un solo paso de deshacer.
+   * Devuelve los de la derecha.
+   */
+  split(target: WorkspaceTimeline, ids: readonly string[], time: number): string[] {
+    const at = Math.round(time);
+    const crosses = (item: AnnotationDocument) => item.startTime < at && item.endTime > at;
+    const roots = this.items(target).filter((item) => ids.includes(item._id) && item.options && crosses(item));
+    const tree = this.selectedTree(target, roots.map((item) => item._id));
+    // Lo que dentro de un grupo empieza después del corte pasa entero a la mitad de la derecha.
+    const later = tree.filter((item) => item.endTime > at);
+    const left = tree.filter(crosses).map((item) => withoutTransition(withInterval(item, { startTime: item.startTime, endTime: at }), 'Out'));
+    const right = this._cloneTree(target, later, 0, 0, 0).map((copy, index) => {
+      const item = later[index];
+      copy.order = item.order;
+      if (copy.options) copy.options['order'] = item.order;
+      return crosses(item) ? withoutTransition(withInterval(copy, { startTime: at, endTime: item.endTime }), 'In') : copy;
+    });
+    this.save(target, [...left, ...right], later.filter((item) => !crosses(item)));
+    return right.filter((_, index) => roots.includes(later[index])).map((item) => item._id);
+  }
+
   save(target: WorkspaceTimeline, documents: AnnotationDocument[], removed: AnnotationDocument[] = [], groupId: string | null = null, recordHistory = true): void {
     if ([...documents, ...removed].some(item => item.workspaceId !== target.workspace.id || item.timelineId !== target.timeline._id)) throw new Error('El dibujo pertenece a otra secuencia');
     this.saveInWorkspace(target.workspace.id, documents, removed, groupId, recordHistory);
@@ -854,6 +953,9 @@ export class AnnotationEditorService {
    * Guarda dibujos de cualquier secuencia de un proyecto (lo usa el organizador
    * al crear, duplicar o borrar secuencias), con su paso de deshacer.
    */
+  /** Lo que acaba de cambiar deshacer o rehacer; `revived`: volvió algo que no estaba. */
+  readonly travelled = signal<{ workspaceId: string; ids: readonly string[]; revived: boolean } | null>(null);
+
   private _forward: ((save: ForwardedAnnotationSave) => void) | null = null;
 
   /**
@@ -882,7 +984,13 @@ export class AnnotationEditorService {
       this._forward({ workspaceId, documents: structuredClone(documents), removed: structuredClone(removed), groupId, recordHistory });
       return;
     }
-    if (recordHistory) this.history.add({ groupId, undo: () => apply(before), redo: () => apply(after) });
+    const travel = (changes: DocumentChange[], from: DocumentChange[]) => {
+      apply(changes);
+      const ids = changes.filter(change => change.document).map(change => change.id);
+      const revived = from.some((change, index) => !change.document && !!changes[index].document);
+      this.travelled.set({ workspaceId, ids, revived });
+    };
+    if (recordHistory) this.history.add({ groupId, undo: () => travel(before, after), redo: () => travel(after, before) });
   }
 
   private _change(target: WorkspaceTimeline, id: string, change: (next: AnnotationDocument) => void): void {
@@ -948,6 +1056,12 @@ function withInterval(item: AnnotationDocument, { startTime, endTime }: Interval
     copy.options['endTime'] = endTime;
   }
   return copy;
+}
+
+function withoutTransition(item: AnnotationDocument, side: 'In' | 'Out'): AnnotationDocument {
+  const key = `hasTransition${side}`;
+  if (item.options?.[key]) item.options[key] = { ...item.options[key], checked: false };
+  return item;
 }
 
 /**

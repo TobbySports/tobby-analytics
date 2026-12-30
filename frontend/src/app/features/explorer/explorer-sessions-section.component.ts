@@ -1,3 +1,4 @@
+import { IconComponent } from '../../shared/ui/icon.component';
 import { Component, inject } from '@angular/core';
 import { ContextMenuService } from '../../core/services/context-menu.service';
 import { ExplorerService } from './core/explorer.service';
@@ -7,9 +8,10 @@ import { relativeDay } from './explorer-format';
 /** Lista de sesiones (como la referencia): nueva, restaurar, y con clic derecho guardar, renombrar o eliminar. */
 @Component({
   selector: 'app-explorer-sessions-section',
+  imports: [IconComponent],
   template: `
     <h3 class="caps">Sesiones</h3>
-    <button type="button" class="new-session" title="Inicia una nueva sesión con una selección y consulta vacías." (click)="flows.newSession()">+ Nueva Sesión</button>
+    <button type="button" class="new-session" title="Inicia una nueva sesión con una selección y consulta vacías." (click)="flows.newSession()"><tb-icon name="add"/>Sesión nueva</button>
     <div class="sessions" role="list" aria-label="Sesiones">
       @for (session of explorer.sessions(); track session.id) {
         @let current = session.id === explorer.currentSessionId();
@@ -17,7 +19,7 @@ import { relativeDay } from './explorer-format';
             (click)="flows.loadSession(session.id)" (contextmenu)="openMenu($event, session.id)">
           <strong>{{ session.name }}</strong>
           <small>
-            @if (current) { Sesión Actual @if (explorer.isDirty()) { · <em>Cambios sin guardar</em> } }
+            @if (current) { Sesión actual @if (explorer.isDirty()) { · <em>Cambios sin guardar</em> } }
             @else { Última apertura: {{ day(session.lastOpened) }} }
           </small>
         </button>

@@ -79,13 +79,17 @@ export interface RingOptions extends AnnotationBaseRendererOptions {
   width: ValueField;
   height: ValueField;
   color: ColorField;
+  /** Resplandor alrededor de la línea (0..1); los anillos guardados antes no lo llevan. */
+  glow?: ValueField;
 }
 
 /** Medio ancho del anillo por unidad de `width` (como la referencia: 0,01 × 5). */
-const RingHalfWidthUnit = 0.05;
+export const RingHalfWidthUnit = 0.05;
 /** Grosor del anillo por unidad de `height` (siempre, como la referencia). */
 const RingThicknessUnit = 0.025;
 const RingDivisions = 32;
+/** Hasta dónde llega el resplandor desde el borde de la línea (en radios). */
+const RingGlowReach = 0.24;
 
 /**
  * Puntos de un anillo de radio 1, como la referencia: sin segmentos es un
@@ -145,11 +149,24 @@ export class RingRenderer extends BaseObjectRenderer<RingOptions> {
     side: THREE.DoubleSide,
     depthWrite: false,
   });
+  /** Pleno junto a la línea y se apaga hacia los dos lados. */
+  private readonly _glowMaterial = colorMaterial(
+    `
+    float t = clamp(1.0 - abs(vUv.x * 2.0 - 1.0), 0.0, 1.0);
+    gl_FragColor = vec4(color, opacity * glow * (0.35 * t + 0.65 * t * t * t));
+  `,
+    { glow: { value: 0 } },
+  );
   readonly ringMesh = new THREE.Mesh(new THREE.BufferGeometry(), this._material);
+  /** Sin resplandor no tiene geometría: no cuesta nada ni cambia los anillos de siempre. */
+  readonly glowMesh = new THREE.Mesh(new THREE.BufferGeometry(), this._glowMaterial);
   private _geometryKey = '';
+  private _glowKey = '';
 
   constructor(context: RenderingContext, rendererId: string, options: RingOptions, type = VideoComponentType.Ring, renderingType = RenderingType.Annotation) {
     super(context, rendererId, options, type, renderingType);
+    this.addMesh(this.glowMesh, 'ring-glow', false, false, this.groupObject);
+    (this.glowMesh.userData as RendererUserData).excludeFromFit = true;
     this.addMesh(this.ringMesh, 'ring', true, false, this.groupObject);
     this.updateGeometry();
     this.updateMaterial();
@@ -165,18 +182,40 @@ export class RingRenderer extends BaseObjectRenderer<RingOptions> {
       const parts: RibbonData[] = ringArcs(o.segments.value, o.gap.value).map((arc) => buildRibbon(arc, { width, thickness, closed: o.segments.value <= 0 }));
       toBufferGeometry(mergeRibbons(parts), this.ringMesh.geometry);
     }
+    this._updateGlow(width / 2);
     const factor = this.getPlayerScale();
     const radius = Math.max(factor * o.radius.value, 1e-6);
     // El grosor no se escala con el radio (como la referencia).
     this.ringMesh.scale.set(radius / factor, radius / factor, 1);
+    this.glowMesh.scale.copy(this.ringMesh.scale);
     this.groupObject.scale.set(factor, factor, 1);
     placeByAnchor(this.groupObject, radius, o.anchorPointVisualization);
     this.markRenderAsDirty();
   }
 
+  private _updateGlow(halfWidth: number): void {
+    const reach = (this.options.glow?.value ?? 0) > 0 ? Math.min(halfWidth + RingGlowReach, 0.98) : 0;
+    const key = String(reach);
+    if (key === this._glowKey) return;
+    this._glowKey = key;
+    this.glowMesh.geometry.dispose();
+    if (!reach) {
+      this.glowMesh.geometry = new THREE.BufferGeometry();
+      return;
+    }
+    const band = new THREE.RingGeometry(1 - reach, 1 + reach, 64, 8);
+    // U de adentro (0) hacia afuera (1); la línea queda en el medio.
+    const uv = band.getAttribute('uv') as THREE.BufferAttribute;
+    const position = band.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (Math.hypot(position.getX(i), position.getY(i)) - 1 + reach) / (2 * reach), 0);
+    this.glowMesh.geometry = band;
+  }
+
   override updateMaterial(): void {
     setColor(this._material, this.options.color.color, this.opacity);
     this._material.uniforms['lit'].value = this.is3d;
+    setColor(this._glowMaterial, this.options.color.color, this.opacity);
+    this._glowMaterial.uniforms['glow'].value = Math.min(1, Math.max(0, this.options.glow?.value ?? 0));
     this.markRenderAsDirty();
   }
 
@@ -194,7 +233,9 @@ export class RingRenderer extends BaseObjectRenderer<RingOptions> {
 
   protected override onDestroy(): void {
     this.ringMesh.geometry.dispose();
+    this.glowMesh.geometry.dispose();
     this._material.dispose();
+    this._glowMaterial.dispose();
   }
 }
 

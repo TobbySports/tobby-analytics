@@ -1,6 +1,7 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { Component, Directive, ElementRef, TemplateRef, computed, contentChildren, effect, inject, input, signal, viewChild } from '@angular/core';
 import { FlexibleLayoutService } from '../../core/services/flexible-layout.service';
+import { StudioComponent } from './studio.component';
 
 /** Un panel: `<ng-template appLayoutPanel="id" panelTitle="Título">…</ng-template>`. */
 @Directive({ selector: 'ng-template[appLayoutPanel]' })
@@ -27,10 +28,13 @@ const PanelMime = 'application/x-tobby-panel';
  */
 @Component({
   selector: 'app-flexible-layout',
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, StudioComponent],
   template: `
+    @if (layout.studio.enabled()) {
+      <app-studio [templates]="templates()" />
+    } @else {
     <div class="bar">
-      <span>Arrastra el título de un panel para moverlo; los bordes entre columnas cambian su ancho.</span>
+      <button (click)="layout.studio.enabled.set(true)">Volver al estudio</button>
       <span class="layout-actions">
         <label>Disposición
           <select #preset (change)="applyPreset(preset.value); preset.value = ''" aria-label="Elegir disposición de paneles">
@@ -79,6 +83,7 @@ const PanelMime = 'application/x-tobby-panel';
         }
       }
     </div>
+    }
   `,
   styles: `
     :host { display: block; }

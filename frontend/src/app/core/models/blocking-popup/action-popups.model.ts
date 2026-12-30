@@ -72,6 +72,34 @@ export const ActionPopupContents = {
       isDefault: true
     }]
   },
+  [ActionPopupType.CloseWithoutSaving]: {
+    title: 'play.popups.closeWithoutSaving.title',
+    descriptions: ['play.popups.closeWithoutSaving.description', 'play.popups.closeWithoutSaving.question'],
+    buttons: [{
+      id: '',
+      label: 'play.popups.closeWithoutSaving.back',
+      color: 'var(--ocean-blue)',
+      isDefault: true
+    }, {
+      id: 'ok',
+      label: 'play.popups.closeWithoutSaving.action',
+      color: 'var(--dangerms)'
+    }]
+  },
+  [ActionPopupType.CloseWhileWorking]: {
+    title: 'play.popups.closeWhileWorking.title',
+    descriptions: ['play.popups.closeWhileWorking.question'],
+    buttons: [{
+      id: '',
+      label: 'play.popups.closeWhileWorking.back',
+      color: 'var(--ocean-blue)',
+      isDefault: true
+    }, {
+      id: 'ok',
+      label: 'play.popups.closeWhileWorking.action',
+      color: 'var(--dangerms)'
+    }]
+  },
   [ActionPopupType.ResetTracking]: {
     title: 'play.popups.resetTracking.title',
     descriptions: ['play.popups.resetTracking.description'],

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FieldCalibrationFrame, LocalFieldCalibration } from '../../core/services/rendering/binary-data/local-field-calibration.model';
-import { fieldCalibrationStripVisuals } from './field-calibration-strip.utils';
+import { fieldCalibrationStripVisuals, fieldCancelLabel } from './field-calibration-strip.utils';
 
 function frame(timestamp_ms: number, state: FieldCalibrationFrame['state'], source: FieldCalibrationFrame['source'], scene_id = 0): FieldCalibrationFrame {
   return {
@@ -91,5 +91,13 @@ describe('franja de calibración del campo', () => {
     // Una comprobación mala suelta no alcanza para dudar del tramo.
     const isolated = fieldCalibrationStripVisuals({ ...file, alignment: [check(0, 0.3), check(200, 1.1), check(400, 0.3)] });
     expect(isolated.segments.map(({ kind }) => kind)).toEqual(['propagated']);
+  });
+});
+
+describe('Calibración en marcha en el menú', () => {
+  it('muestra el avance de la medida de la cancha y, después, el porcentaje', () => {
+    expect(fieldCancelLabel(null)).toBe('Cancelar calibración (0 %)');
+    expect(fieldCancelLabel({ progress: 0, message: 'midiendo la cancha: 32 de 90' })).toBe('Cancelar · midiendo la cancha: 32 de 90');
+    expect(fieldCancelLabel({ progress: 0.354, message: 'DirectML GPU 0 · cancha en 125 de 125 cuadros' })).toBe('Cancelar calibración (35 %)');
   });
 });

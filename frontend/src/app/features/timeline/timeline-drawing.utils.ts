@@ -1,4 +1,3 @@
-import type { TimelineItemState } from '../../core/components/timeline/timeline.component';
 import type { AnnotationDocument } from '../../core/services/database/annotation-database';
 import { formatSequenceTime } from '../../core/utils/time.utils';
 
@@ -20,26 +19,23 @@ function transitionDuration(options: Record<string, any>, kind: 'In' | 'Out', it
   return Math.min(Math.max(0, itemDuration), duration);
 }
 
-function state(id: TimelineItemState['id'], label: string, text: string): TimelineItemState {
-  return { id, label, text };
-}
-
-/** Convierte opciones persistidas del dibujo en estados legibles por la línea de tiempo. */
+/** Lo que la línea de tiempo muestra de un dibujo: sus transiciones y, en la ayuda, todo lo demás. */
 export function drawingTimelineVisual(item: AnnotationDocument, hasChildren: boolean): {
   transitionIn: number;
   transitionOut: number;
-  states: readonly TimelineItemState[];
   hint: string;
 } {
   const options = item.options ?? {};
   const duration = Math.max(0, item.endTime - item.startTime);
   const transitionIn = transitionDuration(options, 'In', duration);
   const transitionOut = transitionDuration(options, 'Out', duration);
-  const states: TimelineItemState[] = [];
-  if (checked(options, 'isLocked')) states.push(state('locked', 'Bloqueado', '🔒'));
-  if (hasChildren) states.push(state('group', 'Grupo', 'G'));
-  if (checked(options, 'isChromaKey')) states.push(state('chroma', 'Chroma', 'C'));
-  if (checked(options, 'is3d')) states.push(state('3d', '3D', '3D'));
+  const states = [
+    ...(checked(options, 'isLocked') ? ['bloqueado'] : []),
+    ...(options['isVisible']?.checked === false ? ['oculto'] : []),
+    ...(hasChildren ? ['grupo'] : []),
+    ...(checked(options, 'isChromaKey') ? ['detrás de los jugadores (croma)'] : []),
+    ...(checked(options, 'is3d') ? ['fijado a la cancha'] : []),
+  ];
 
   const details = [
     item.name || 'Dibujo',
@@ -48,6 +44,6 @@ export function drawingTimelineVisual(item: AnnotationDocument, hasChildren: boo
   ];
   if (transitionIn) details.push(`entrada ${formatSequenceTime(transitionIn, 2)}`);
   if (transitionOut) details.push(`salida ${formatSequenceTime(transitionOut, 2)}`);
-  if (states.length) details.push(states.map((value) => value.label).join(', '));
-  return { transitionIn, transitionOut, states, hint: details.join(' · ') };
+  if (states.length) details.push(states.join(', '));
+  return { transitionIn, transitionOut, hint: details.join(' · ') };
 }

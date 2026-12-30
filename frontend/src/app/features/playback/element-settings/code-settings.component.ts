@@ -1,3 +1,4 @@
+import { MessageComponent } from '../../../shared/ui/message.component';
 import { Component, computed, inject, input } from '@angular/core';
 import { CodingService } from '../../../core/services/coding/coding.service';
 import type { CodingCodeDocument } from '../../../core/services/database/coding-databases';
@@ -32,6 +33,7 @@ export function shortcutFromKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | '
  */
 @Component({
   selector: 'app-code-settings',
+  imports: [MessageComponent],
   template: `
     @if (code(); as c) {
       <section class="code-settings" aria-label="Ajustes de código">
@@ -50,7 +52,7 @@ export function shortcutFromKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | '
           <input type="text" readonly placeholder="Atajo" [value]="shortcut()" (keydown)="captureShortcut($event)"
                  title="Pulsa las teclas · Retroceso para borrar">
         </label>
-        @if (shortcutError()) { <p role="alert" class="error">{{ shortcutError() }}</p> }
+        <tb-message [text]="shortcutError()"/>
 
         <h3>Guardado de Código</h3>
         <label>Tipo
@@ -96,7 +98,6 @@ export function shortcutFromKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | '
     label.disabled { opacity: .55; }
     .info { margin: 0; display: flex; justify-content: space-between; gap: .5rem; }
     .info span, .value { opacity: .8; }
-    .error { margin: 0; color: #b42318; }
     label.check { display: flex; gap: .5rem; }
     .hint { margin: 0; font-size: .85rem; opacity: .75; }
   `,

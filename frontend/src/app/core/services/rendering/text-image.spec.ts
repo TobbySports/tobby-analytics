@@ -107,7 +107,11 @@ describe('variables de texto', () => {
 
   it('sin tracking muestra valores neutros y con datos convierte unidades', () => {
     const base = { time: 0, startTime: 0, endTime: 0 };
-    expect(replaceTextVariables('%name% %speed.kmh.1% %distance.m.0%', base)).toBe('Name 0.0 km/h 0.0 m');
+    expect(replaceTextVariables('%name% %speed.kmh.1% %distance.m.0%', base)).toBe('Name – km/h – m');
+    expect(replaceTextVariables('%distance-covered.yd.1% %dimension.m.width.home.0%', base)).toBe('– yd – m');
+    // Un cero medido sí se muestra; las miniaturas llevan su número de ejemplo.
+    expect(replaceTextVariables('%speed.kmh.1% %distance.m.1%', { ...base, speed: () => 0, distance: () => 0 })).toBe('0.0 km/h 0.0 m');
+    expect(replaceTextVariables('%speed.kmh.1%', { ...base, noMeasure: '0.0' })).toBe('0.0 km/h');
     expect(replaceTextVariables('%speed.mph.0%', { ...base, speed: () => 10 })).toBe('22 mph');
     expect(replaceTextVariables('%distance.yd.1%', { ...base, distance: () => 10 })).toBe('10.9 yd');
     expect(replaceTextVariables('%speed.default-kmh.0%', { ...base, speed: () => 5, speedUnit: SpeedType.Mph })).toBe('11 mph');
@@ -322,7 +326,7 @@ describe('imagenes', () => {
     rendering.markAsReady('u', VideoComponentType.Text);
     const text = rendering.getRenderer('u', VideoComponentType.Text) as TextRenderer;
     text.update(null);
-    expect(text.textMesh.text).toBe('0.0 mph 0.0 yd');
+    expect(text.textMesh.text).toBe('– mph – yd');
   });
 
   it('las variables físicas leen velocidad, distancia y recorrido del tracking calibrado', () => {

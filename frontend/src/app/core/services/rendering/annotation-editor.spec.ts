@@ -32,7 +32,12 @@ let visualizations$: BehaviorSubject<VisualizationsSettings>;
 let target: WorkspaceTimeline;
 beforeEach(() => {
   saved = new Map();
+  // El registro de recuperación pasa por el almacenamiento local antes de escribir el proyecto.
+  const local = new Map<string, unknown>();
   vi.mocked(invoke).mockReset().mockImplementation(async (command, args: any) => {
+    if (command === 'local_storage_get') return structuredClone(local.get(args.id) ?? null);
+    if (command === 'local_storage_put') return void local.set(args.id, structuredClone(args.data));
+    if (command === 'local_storage_remove') return void local.delete(args.id);
     if (command === 'workspace_db_get_all') return args.dbType === DatabaseType.Annotation ? [...saved.values()] : [];
     if (command === 'workspace_db_apply') for (const change of args.changes) {
       if (change.document) saved.set(change.id, structuredClone(change.document));
@@ -61,6 +66,20 @@ describe('editor persistente de anotaciones', () => {
     expect(() => editor.updateInterval(target, circle._id, 8000, 7000)).toThrow();
     await TestBed.inject(UndoRedoService).undo();
     expect(editor.items(target)[0]).toMatchObject({ startTime: 1200, endTime: 6200 });
+  });
+  it('el texto viejo de una distancia dura lo que su línea; recortado a propósito, se respeta', () => {
+    const line = editor.create(target, 'arrow', 1000, 16 / 9);
+    const text = editor.create(target, 'text', 1000, 16 / 9);
+    const saved = (endTime: number) => {
+      const child = structuredClone(text);
+      Object.assign(child, { parentId: line._id, endTime });
+      Object.assign(child.options!, { startTime: 1000, endTime });
+      child.options!['text'].text = '%distance.default-m%';
+      editor.save(target, [child]);
+      return editor.items(target).find((item) => item._id === text._id)!;
+    };
+    expect(saved(2000)).toMatchObject({ startTime: 1000, endTime: line.endTime });
+    expect(saved(3000).endTime).toBe(3000);
   });
   it('crea formas independientes con dimensiones visibles y tiempos en milisegundos', () => {
     const circle = editor.create(target, 'circle', 1200, 16 / 9);
@@ -207,6 +226,42 @@ describe('grupos, puntos y otros dibujos', () => {
     expect(editor.items(target).every((d) => !d.parentId)).toBe(true);
     await history.undo();
     expect(editor.items(target).some((d) => d._id === groupId)).toBe(true);
+  });
+
+  it('agrupa juntos los dibujos planos; con alguno de la cancha, o si no todos usan chroma key, cada uno conserva su lugar', () => {
+    const make = (is3d: boolean, isChromaKey: boolean) => {
+      const item = structuredClone(editor.create(target, 'circle', 0, 1));
+      item.options = { ...item.options, is3d: { checked: is3d }, isChromaKey: { checked: isChromaKey } };
+      editor.save(target, [item]);
+      return item._id;
+    };
+    const kind = (...ids: string[]) => {
+      const id = editor.group(target, ids);
+      const group = editor.items(target).find((d) => d._id === id)!;
+      return [group.type, group.options!['is3d'].checked, group.options!['isChromaKey'].checked];
+    };
+    expect(kind(make(false, false), make(false, false))).toEqual([AnnotationType.Video, false, false]);
+    expect(kind(make(false, true), make(false, true))).toEqual([AnnotationType.Video, false, true]);
+    expect(kind(make(false, true), make(false, false))).toEqual([AnnotationType.Group, false, false]);
+    expect(kind(make(true, true), make(true, false))).toEqual([AnnotationType.Group, true, false]);
+    expect(kind(make(true, false), make(false, false))).toEqual([AnnotationType.Group, false, false]);
+  });
+
+  it('desagrupar suma la posición del grupo sólo a los dibujos que ese grupo movía', () => {
+    const flat = editor.create(target, 'circle', 0, 1);
+    const onField = structuredClone(editor.create(target, 'circle', 0, 1));
+    onField.options!['is3d'] = { checked: true };
+    editor.save(target, [onField]);
+    const x = (id: string) => editor.items(target).find((d) => d._id === id)!.options!['position'].x.value;
+    const [flatX, fieldX] = [x(flat._id), x(onField._id)];
+    // Un grupo como los de antes: plano, con un dibujo de cancha adentro, y movido en la pantalla.
+    const id = editor.group(target, [flat._id, onField._id]);
+    const group = structuredClone(editor.items(target).find((d) => d._id === id)!);
+    group.options!['position'].x.value = 0.2;
+    editor.save(target, [group]);
+    editor.ungroup(target, group._id);
+    expect(x(flat._id)).toBeCloseTo(flatX + 0.2);
+    expect(x(onField._id)).toBeCloseTo(fieldX);
   });
 
   it('agrupar bajo un dibujo (parental): los elegidos toman su intervalo y no forman ciclos; un solo deshacer', async () => {
@@ -403,6 +458,29 @@ describe('todas las herramientas y las operaciones de la lista', () => {
     expect(editor.items(target)).toHaveLength(3 + 3 + 1);
   });
 
+  it('dividir en la aguja: dos mitades del mismo dibujo, y un solo deshacer las vuelve a unir', async () => {
+    const circle = editor.create(target, 'circle', 1000, 1); // 1–6 s
+    const [right] = editor.split(target, [circle._id], 3000);
+    const interval = (id: string) => editor.items(target).filter((d) => d._id === id).map((d) => [d.startTime, d.endTime, d.options!['startTime'], d.options!['endTime']]);
+    expect(interval(circle._id)).toEqual([[1000, 3000, 1000, 3000]]);
+    expect(interval(right)).toEqual([[3000, 6000, 3000, 6000]]);
+    // La aguja ya no cae dentro de ninguna: no hay nada que partir.
+    expect(editor.split(target, [circle._id, right], 3000)).toEqual([]);
+    await TestBed.inject(UndoRedoService).undo();
+    expect(editor.items(target)).toHaveLength(1);
+    expect(interval(circle._id)).toEqual([[1000, 6000, 1000, 6000]]);
+  });
+
+  it('dividir un grupo: lo que empieza después del corte pasa entero a la mitad de la derecha', () => {
+    const a = editor.create(target, 'circle', 0, 1); // 0–5 s
+    const b = editor.create(target, 'arrow', 4000, 1); // 4–9 s
+    const group = editor.group(target, [a._id, b._id]);
+    const [right] = editor.split(target, [group], 3000);
+    const children = (id: string) => editor.items(target).filter((d) => d.parentId === id).map((d) => [d.startTime, d.endTime]).sort((x, y) => x[0] - y[0]);
+    expect(children(group)).toEqual([[0, 3000]]);
+    expect(children(right)).toEqual([[3000, 5000], [4000, 9000]]);
+  });
+
   it('puntos del polígono: al menos tres', () => {
     const polygon = editor.create(target, 'polygon', 0, 1);
     const withPoints = polygonFromPoints(polygon, [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }]);
@@ -577,7 +655,9 @@ describe('catálogo de visualizaciones incluidas', () => {
   it('sin cancha calibrada no inserta lo que necesita cancha o seguimiento', async () => {
     const presets = TestBed.inject(VisualizationService);
     await presets.builtinsReady;
-    expect(presets.builtins()).toHaveLength(70);
+    // Las 70 del catálogo y las 6 de trazo fino de la barra flotante.
+    expect(presets.builtins()).toHaveLength(76);
+    expect(presets.builtins().filter((p) => p.id.startsWith('builtin|simple-'))).toHaveLength(6);
     expect(() => presets.insertPreset('builtin|offside', target, 0, 1)).toThrow('seguimiento');
     expect(() => presets.insertPreset('builtin|zone-14', target, 0, 1)).toThrow('cancha calibrada');
     expect(presets.unavailableReason('builtin|ring-1', target)).toBeNull();
@@ -633,7 +713,7 @@ describe('catálogo de visualizaciones incluidas', () => {
     const presets = TestBed.inject(VisualizationService);
     await presets.builtinsReady;
     const usable = presets.builtins().filter((p) => !presets.unavailableReason(p.id, target));
-    expect(usable).toHaveLength(57);
+    expect(usable).toHaveLength(63);
     for (const preset of usable) {
       const image = presets.needsImage(preset.id) ? { path: 'C:/x.png', width: 2, height: 1 } : null;
       const docs = presets.buildPreset(preset.id, target, 3000, 16 / 9, null, image);
@@ -792,5 +872,113 @@ describe('pausas (como Metrica)', () => {
     await history.undo(); // y deshacer de nuevo la saca
     expect(editor.sequencePauses(target)).toHaveLength(0);
     expect(db.getById(DatabaseType.Timeline, 'tl')!.end).toBe(60_000);
+  });
+});
+
+describe('varios dibujos a la vez: un solo deshacer', () => {
+  const byId = (id: string) => editor.items(target).find((d) => d._id === id)!;
+  const history = () => TestBed.inject(UndoRedoService);
+  const stack = () => [...editor.items(target)].sort((a, b) => a.order - b.order).map((d) => d.name);
+  const make = (...names: string[]) => names.map((name, i) => {
+    const item = editor.create(target, 'circle', i * 1000, 1);
+    editor.rename(target, item._id, name);
+    return item._id;
+  });
+
+  it('dos vecinos suben y bajan en bloque, sin intercambiarse ni pasar del borde', async () => {
+    const [, b, c] = make('A', 'B', 'C', 'D');
+    editor.moveOrder(target, [b, c], 'up');
+    expect(stack()).toEqual(['A', 'D', 'B', 'C']);
+    editor.moveOrder(target, [b, c], 'up');
+    expect(stack()).toEqual(['A', 'D', 'B', 'C']);
+    editor.moveOrder(target, [c, b], 'down');
+    editor.moveOrder(target, [c, b], 'down');
+    expect(stack()).toEqual(['B', 'C', 'A', 'D']);
+    for (let i = 0; i < 3; i++) await history().undo();
+    expect(stack()).toEqual(['A', 'B', 'C', 'D']);
+    expect(editor.items(target).every((d) => d.options!['order'] === d.order)).toBe(true);
+  });
+
+  it('si dos compartían puesto, se separan sin alterar a los demás', () => {
+    const [a, b, c] = make('A', 'B', 'C');
+    editor.save(target, [a, b].map((id) => ({ ...structuredClone(byId(id)), order: 5 })).concat({ ...structuredClone(byId(c)), order: 6 }));
+    editor.moveOrder(target, stack()[0] === 'A' ? a : b, 'up');
+    expect(new Set(editor.items(target).map((d) => d.order)).size).toBe(3);
+    expect(stack()[2]).toBe('C');
+  });
+
+  it('bloquear varios se deshace de una vez', async () => {
+    const ids = make('A', 'B', 'C');
+    editor.setLocked(target, ids, true);
+    expect(ids.every((id) => byId(id).options!['isLocked'].checked)).toBe(true);
+    await history().undo();
+    expect(ids.some((id) => byId(id).options!['isLocked']?.checked)).toBe(false);
+  });
+
+  it('desagrupa todos los grupos elegidos, también uno dentro de otro, en un paso', async () => {
+    const [a, b, c, d, e] = make('A', 'B', 'C', 'D', 'E');
+    const inner = editor.group(target, [a, b]);
+    const outer = editor.group(target, [inner, c]);
+    const other = editor.group(target, [d, e]);
+    expect(editor.ungroup(target, [outer, inner, other]).sort()).toEqual([a, b, c, d, e].sort());
+    expect(editor.items(target).every((item) => !item.parentId && item.options!['parentDataId'] === null)).toBe(true);
+    await history().undo();
+    expect(byId(a).parentId).toBe(inner);
+    expect(byId(inner).parentId).toBe(outer);
+    expect(byId(d).parentId).toBe(other);
+  });
+
+  it('una tecla repetida se deshace entera; otro paso, aparte', async () => {
+    const [a] = make('A');
+    for (let i = 1; i <= 5; i++) editor.updateIntervals(target, [{ id: a, startTime: i * 40, endTime: 5000 + i * 40 }], true, 'teclas|1');
+    editor.updateIntervals(target, [{ id: a, startTime: 400, endTime: 5400 }], true, 'teclas|2');
+    await history().undo();
+    expect(byId(a).startTime).toBe(200);
+    await history().undo();
+    expect(byId(a).startTime).toBe(0);
+    await history().redo();
+    expect(byId(a).startTime).toBe(200);
+  });
+
+  describe('la selección sigue al deshacer', () => {
+    const open = () => {
+      const session = TestBed.inject(DrawingSessionService);
+      session.target.set(target);
+      return session;
+    };
+    const settle = async (action: Promise<void>) => { await action; TestBed.tick(); };
+
+    it('lo borrado vuelve elegido, y deshacer un duplicado no deja elegido algo que no existe', async () => {
+      const [a, b] = make('A', 'B');
+      const session = open();
+      session.select([a, b]);
+      session.remove();
+      await settle(history().undo());
+      expect([...session.selection()].sort()).toEqual([a, b].sort());
+      session.duplicate();
+      await settle(history().undo());
+      expect(session.selection().every((id) => !!byId(id))).toBe(true);
+    });
+
+    it('al deshacer un grupo quedan elegidos sus dibujos; al rehacerlo, el grupo', async () => {
+      const [a, b] = make('A', 'B');
+      const session = open();
+      session.select([a, b]);
+      session.group();
+      const [group] = session.selection();
+      await settle(history().undo());
+      expect([...session.selection()].sort()).toEqual([a, b].sort());
+      await settle(history().redo());
+      expect(session.selection()).toEqual([group]);
+    });
+
+    it('deshacer un movimiento no cambia lo elegido', async () => {
+      const [a, b] = make('A', 'B');
+      const session = open();
+      editor.updateIntervals(target, [{ id: a, startTime: 500, endTime: 5500 }], true);
+      session.select([b]);
+      await settle(history().undo());
+      expect(session.selection()).toEqual([b]);
+    });
   });
 });

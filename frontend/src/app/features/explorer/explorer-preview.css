@@ -1,6 +1,6 @@
 .explorer app-explorer-event-preview { display: contents; }
 .explorer .preview-panel { position: absolute; right: 0; top: 0; bottom: 3.6rem; z-index: 4; width: min(560px, 46vw); display: flex; flex-direction: column; background: var(--x-panel); border-left: 1px solid var(--x-line); box-shadow: -12px 0 30px rgb(0 0 0 / .4); }
-.explorer .collapse-tab { position: absolute; left: -24px; top: 50%; transform: translateY(-50%); width: 24px; height: 48px; border: 0; border-radius: .35rem 0 0 .35rem; background: #2b5a8a; color: #fff; cursor: pointer; }
+.explorer .collapse-tab { position: absolute; left: -24px; top: 50%; transform: translateY(-50%); width: 24px; height: 48px; border: 0; border-radius: .35rem 0 0 .35rem; background: var(--raised); color: var(--ink); cursor: pointer; }
 .explorer .preview-head { display: flex; align-items: center; gap: .3rem; padding: .6rem .8rem; border-bottom: 1px solid var(--x-line); }
 .explorer .preview-head h3 { margin: 0; font-size: 1rem; }
 .explorer .preview-player { background: #000; color: var(--x-text); }

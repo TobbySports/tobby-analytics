@@ -1,3 +1,4 @@
+import { IconComponent } from '../../shared/ui/icon.component';
 import { Component, computed, inject, output, signal, ViewEncapsulation } from '@angular/core';
 import { ExplorerImportService } from './explorer-import.service';
 import { LocalStorageService } from '../../core/services/local-storage/local-storage.service';
@@ -6,39 +7,39 @@ import { ExplorerSessionsSectionComponent } from './explorer-sessions-section.co
 import { formatClock, relativeDay } from './explorer-format';
 
 /**
- * «Seleccionar Proyectos», la primera pantalla del Explorador (como la
+ * «Seleccionar proyectos», la primera pantalla del Explorador (como la
  * referencia): soltar o elegir proyectos, ver los cargados con sus
  * secuencias de codificación (y elegir cuáles entran), los recientes y las
  * sesiones.
  */
 @Component({
   selector: 'app-explorer-workspaces',
-  imports: [ExplorerSessionsSectionComponent],
+  imports: [ExplorerSessionsSectionComponent, IconComponent],
   template: `
     <header class="head">
-      <h2>Seleccionar Proyectos</h2>
-      <p>Importar secuencias de codificación al Explorador.</p>
+      <h2>Seleccionar proyectos</h2>
+      <p>Elige de qué proyectos y secuencias quieres buscar eventos.</p>
     </header>
     <div class="body">
       <section class="main">
         <div class="drop" [class.over]="dragOver()" (dragover)="onDragOver($event)" (dragleave)="dragOver.set(false)" (drop)="onDrop($event)">
-          <span class="glyph" aria-hidden="true">⌕</span>
-          <strong>Arrastrar y Soltar Archivos o Carpetas</strong>
+          <span class="glyph"><tb-icon name="folderOpen"/></span>
+          <strong>Arrastra aquí archivos o carpetas</strong>
           <span>Arrastra y suelta proyectos, vídeos/XMLs o contenedores de Tobby.</span>
           <span class="details">Compatible: carpetas de proyectos, pares de Vídeo + XML, lotes de XML, contenedores de Tobby y secuencias de codificación existentes.</span>
-          <button type="button" class="primary" (click)="choose()">Elegir Archivos o Carpetas</button>
+          <button type="button" class="primary" (click)="choose()">Elegir archivos o carpetas</button>
         </div>
 
         <div class="loaded-head">
-          <h3>Proyectos Cargados</h3>
-          <span class="muted">{{ countLabel(explorer.loadedWorkspaces().length, 'Proyecto', 'Proyectos') }} • {{ countLabel(totalSequences(), 'Secuencia', 'Secuencias') }}</span>
-          <button type="button" class="link" (click)="explorer.selectAllTimelines()">Seleccionar Todo</button>
+          <h3>Proyectos cargados</h3>
+          <span class="muted">{{ countLabel(explorer.loadedWorkspaces().length, 'proyecto', 'proyectos') }} • {{ countLabel(totalSequences(), 'secuencia', 'secuencias') }}</span>
+          <button type="button" class="link" (click)="explorer.selectAllTimelines()">Seleccionar todo</button>
           <span class="dot">•</span>
-          <button type="button" class="link" (click)="explorer.deselectAllTimelines()">Deseleccionar Todo</button>
+          <button type="button" class="link" (click)="explorer.deselectAllTimelines()">Quitar la selección</button>
         </div>
         <div class="loaded" role="list" aria-label="Proyectos cargados">
           @for (name of explorer.opening(); track name) {
-            <div class="workspace opening" role="listitem"><span class="spinner" aria-hidden="true"></span> {{ name }}</div>
+            <div class="workspace opening" role="listitem"><span class="tb-spinner" aria-hidden="true"></span> Abriendo {{ name }}</div>
           }
           @for (ws of explorer.loadedWorkspaces(); track ws.id) {
             @let timelines = explorer.codingTimelines(ws.id);
@@ -46,19 +47,19 @@ import { formatClock, relativeDay } from './explorer-format';
             <div class="workspace" role="listitem">
               <div class="workspace-row">
                 <button type="button" class="chevron" [attr.aria-expanded]="explorer.isExpanded(ws.id)" [attr.aria-label]="(explorer.isExpanded(ws.id) ? 'Contraer ' : 'Expandir ') + ws.name" (click)="explorer.toggleExpanded(ws.id)">{{ explorer.isExpanded(ws.id) ? '▾' : '▸' }}</button>
-                <span class="folder" aria-hidden="true">🗀</span>
+                <span class="folder"><tb-icon name="folder"/></span>
                 @let isExplorer = ws.id === explorer.explorerWorkspaceId();
                 <span class="name" [title]="ws.path">{{ isExplorer ? 'Explorador' : ws.name }}</span>
-                <span class="muted">{{ countLabel(timelines.length, 'Secuencia', 'Secuencias') }} • {{ clock(explorer.totalDuration(timelines)) }} Total</span>
-                <button type="button" class="link" (click)="explorer.selectAllWorkspaceTimelines(ws.id)">Seleccionar Todo</button>
+                <span class="muted">{{ countLabel(timelines.length, 'secuencia', 'secuencias') }} • {{ clock(explorer.totalDuration(timelines)) }} Total</span>
+                <button type="button" class="link" (click)="explorer.selectAllWorkspaceTimelines(ws.id)">Seleccionar todo</button>
                 <span class="dot">•</span>
-                <button type="button" class="link" (click)="explorer.deselectAllWorkspaceTimelines(ws.id)">Deseleccionar Todo</button>
+                <button type="button" class="link" (click)="explorer.deselectAllWorkspaceTimelines(ws.id)">Quitar la selección</button>
                 @if (isExplorer) {
                   <!-- Como la referencia: en el proyecto del Explorador se pueden borrar las secuencias importadas. -->
                   <span class="dot">•</span>
-                  <button type="button" class="link danger" [disabled]="!selected.size" (click)="importer.removeSelected(ws.id)">Eliminar Seleccionados</button>
+                  <button type="button" class="link danger" [disabled]="!selected.size" (click)="importer.removeSelected(ws.id)">Eliminar seleccionados</button>
                 } @else {
-                  <button type="button" class="icon" [attr.aria-label]="'Quitar ' + ws.name + ' del Explorador'" title="Quitar del Explorador" (click)="explorer.closeWorkspace(ws.id)">✕</button>
+                  <button type="button" class="icon" [attr.aria-label]="'Quitar ' + ws.name + ' del Explorador'" title="Quitar del Explorador" (click)="explorer.closeWorkspace(ws.id)"><tb-icon name="close"/></button>
                 }
               </div>
               @if (explorer.isExpanded(ws.id)) {
@@ -78,12 +79,12 @@ import { formatClock, relativeDay } from './explorer-format';
       </section>
 
       <aside class="side">
-        <h3 class="caps">Proyectos Recientes</h3>
+        <h3 class="caps">Proyectos recientes</h3>
         <div class="recents">
           @for (recent of recents(); track recent.id) {
             @let loaded = isLoaded(recent.path);
             <button type="button" class="recent" [class.is-loaded]="loaded" [disabled]="loaded" title="Cargar proyecto" (click)="explorer.openWorkspace(recent.path)">
-              <span class="folder" aria-hidden="true">🗀</span>
+              <span class="folder"><tb-icon name="folder"/></span>
               <span><strong>{{ recent.name }}</strong><small>Último uso: {{ day(recent.lastOpened) }}</small></span>
             </button>
           } @empty {
@@ -95,7 +96,7 @@ import { formatClock, relativeDay } from './explorer-format';
     </div>
     <footer class="foot">
       <button type="button" class="ghost" (click)="cancelled.emit()">Cancelar</button>
-      <button type="button" class="primary" [disabled]="!explorer.canSearch()" (click)="explorer.setView(view.Search)">Continuar al Explorador de Eventos ›</button>
+      <button type="button" class="primary" [disabled]="!explorer.canSearch()" (click)="explorer.setView(view.Search)">Continuar a los eventos</button>
     </footer>
   `,
   styleUrl: './explorer-workspaces.css',

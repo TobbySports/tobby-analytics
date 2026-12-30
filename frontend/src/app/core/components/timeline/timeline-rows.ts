@@ -1,7 +1,16 @@
 import type { TimelineItem, TimelineLane } from './timeline.component';
 
 /** Una fila: un encabezado o varias barras que no se superponen. */
-export interface TimelineRow { key: string; heading?: 'event' | 'drawing' | 'pause'; items: TimelineItem[]; depth: number; lane?: TimelineLane }
+export interface TimelineRow {
+  key: string;
+  heading?: 'event' | 'drawing' | 'pause';
+  items: TimelineItem[];
+  depth: number;
+  lane?: TimelineLane;
+  /** Pista a la que pertenece, y si es su primera fila. */
+  track?: 'event' | 'drawing';
+  first?: boolean;
+}
 
 interface Interval { start: number; end: number }
 /** Dónde quedó una barra: su fila (`row`) y la que es suya (`home`), si otra la empujó. */

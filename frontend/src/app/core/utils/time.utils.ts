@@ -62,3 +62,9 @@ export function formatSequenceTime(milliseconds: number, decimals = 0): string {
   const fraction = precision ? `,${String(ticks % units).padStart(precision, '0')}` : '';
   return `${prefix}:${String(seconds % 60).padStart(2, '0')}${fraction}`;
 }
+
+/** Duración para leer de un vistazo: «8,4 s» o, desde un minuto, «1:05». */
+export function formatShortDuration(milliseconds: number): string {
+  if (milliseconds >= 59_950) return formatSequenceTime(milliseconds);
+  return `${(Math.max(0, milliseconds) / 1000).toFixed(1).replace('.', ',')} s`;
+}

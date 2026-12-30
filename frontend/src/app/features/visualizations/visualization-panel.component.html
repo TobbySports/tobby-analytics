@@ -1,0 +1,131 @@
+<section class="catalog" aria-label="Visualizaciones" (keydown)="key($event)">
+  <div class="catalog-header">
+    <label class="search-box">
+      <tb-icon name="search"/>
+      <input class="search" aria-label="Buscar visualización" type="search" placeholder="Buscar visualización" [ngModel]="query()" (ngModelChange)="query.set($event)"
+        (search)="query.set($any($event.target).value ?? '')" (keyup.escape)="query.set($any($event.target).value ?? '')">
+    </label>
+    <nav class="filters" aria-label="Categorías">
+      <select aria-label="Filtrar por categoría" [ngModel]="filter()" (ngModelChange)="filter.set($event)">
+        <option value="all">Todo</option>
+        <option value="favorites">Favoritos</option>
+        <option value="recent">Recientes</option>
+        <option value="showcase">Presentación</option>
+        @for (category of categories; track category.id) {
+          <option [value]="category.id">{{ category.name }}</option>
+        }
+        <option value="mine">Mis presets</option>
+        @for (group of visualizations.groups(); track group.id) {
+          <option [value]="'group:' + group.id">{{ group.name }}</option>
+        }
+      </select>
+      <button title="Favoritos" aria-label="Favoritos" [attr.aria-pressed]="filter() === 'favorites'" (click)="quickFilter('favorites')"><tb-icon name="star"/></button>
+      <button title="Recientes" aria-label="Recientes" [attr.aria-pressed]="filter() === 'recent'" (click)="quickFilter('recent')"><tb-icon name="clock"/></button>
+      <button title="Presentación" aria-label="Presentación" [attr.aria-pressed]="filter() === 'showcase'" (click)="quickFilter('showcase')"><tb-icon name="present"/></button>
+      <button title="Mis presets" aria-label="Mis presets" [attr.aria-pressed]="filter() === 'mine'" (click)="quickFilter('mine')"><tb-icon name="project"/></button>
+    </nav>
+  </div>
+  <div class="main">
+    <div class="result-count" aria-live="polite">
+      <span>{{ visible().length }} {{ visible().length === 1 ? 'visualización' : 'visualizaciones' }}</span>
+      @if (query() || filter() !== 'all') { <button (click)="filter.set('all'); query.set('')">Limpiar filtros</button> }
+    </div>
+    <ul #grid class="grid" (scroll)="loadMore($event)">
+      @for (preset of displayed(); track preset.id) {
+        @let reason = unavailable(preset);
+        <li class="card" [class.selected]="selectedId() === preset.id" [class.unavailable]="!!reason"
+          [attr.draggable]="!!session.target() && !reason" (dragstart)="dragStart($event, preset)">
+          <button class="thumb" (click)="select(preset)" (dblclick)="run(() => insert(preset))" [attr.aria-label]="'Seleccionar ' + preset.name"
+            [title]="reason || preset.name" [attr.aria-pressed]="selectedId() === preset.id">
+            <span class="preview">
+              @if (thumbnails.images().get(preset.id); as image) {
+                <img [src]="image" alt="" width="160" height="90" loading="lazy" draggable="false">
+              } @else {
+                <tb-icon name="layers"/>
+              }
+              @if (reason) { <span class="badge">{{ isBuiltin(preset) && preset.requiresTracking ? 'Seguimiento' : 'Cancha' }}</span> }
+            </span>
+            <span class="name">{{ preset.name }}</span>
+          </button>
+          <button class="favorite-mark" [attr.aria-label]="'Favorito ' + preset.name" title="Marcar o quitar favorito"
+            [attr.aria-pressed]="visualizations.favoriteIds().has(preset.id)" (click)="toggleFavorite(preset.id)">
+            {{ visualizations.favoriteIds().has(preset.id) ? '★' : '☆' }}
+          </button>
+        </li>
+      } @empty {
+        <li class="empty">{{ emptyMessage() }}</li>
+      }
+      @if (displayed().length < visible().length) {
+        <li class="more"><button (click)="more()">Mostrar más</button></li>
+      }
+    </ul>
+    @if (selected(); as preset) {
+      <div class="selection" aria-label="Visualización seleccionada">
+        <div class="selection-heading">
+          <strong>{{ preset.name }}</strong>
+          <button aria-label="Cerrar selección" title="Cerrar selección" (click)="selectedId.set(null)"><tb-icon name="close"/></button>
+        </div>
+        @if (unavailable(preset); as reason) { <p class="unavailable-note">{{ reason }}.</p> }
+        @else if (!session.target()) { <p class="unavailable-note">Abre una secuencia para añadir esta visualización.</p> }
+        @else if (measureNotice(); as notice) { <p class="unavailable-note">{{ notice }}.</p> }
+        @else if (isDrawable()) { <p class="file-help">Activa la herramienta y dibuja sobre el vídeo.</p> }
+        @else { <p class="file-help">Arrastra al vídeo para elegir la posición.</p> }
+        <div class="selection-actions">
+          <button class="insert" [disabled]="!session.target() || isTracking(preset) || busy()" title="Añadir al vídeo (V)" (click)="insertById(preset.id)">
+            <tb-icon name="add"/>{{ isDrawable() ? 'Dibujar en vídeo' : 'Añadir al vídeo' }}
+          </button>
+          <button title="Favorito (F)" aria-label="Marcar favorito" [attr.aria-pressed]="visualizations.favoriteIds().has(preset.id)" (click)="toggleFavorite(preset.id)"><tb-icon name="star"/></button>
+          <button [disabled]="isTracking(preset) && !visualizations.showcaseIds().has(preset.id)" title="Usar en presentación" aria-label="Usar en presentación" [attr.aria-pressed]="visualizations.showcaseIds().has(preset.id)" (click)="toggleShowcase(preset.id)"><tb-icon name="present"/></button>
+          @if (!isBuiltin(preset)) {
+            <button (click)="renaming.set(preset.id)">Renombrar</button>
+            <button (click)="removeById(preset.id)">Quitar</button>
+          }
+        </div>
+        @if (renaming() === preset.id) {
+          <input class="rename" aria-label="Nombre del preset" [value]="preset.name" (keydown.enter)="finishRename(preset.id, $any($event.target).value, false)" (keydown.escape)="renaming.set(null)">
+        }
+        @if (!isBuiltin(preset)) {
+          <label class="preset-group">Grupo
+            <select [attr.aria-label]="'Grupo de ' + preset.name" [ngModel]="preset.groupId" (ngModelChange)="setGroup(preset.id, $event)">
+              <option [ngValue]="null">Sin grupo</option>
+              @for (group of visualizations.groups(); track group.id) { <option [ngValue]="group.id">{{ group.name }}</option> }
+            </select>
+          </label>
+        }
+      </div>
+    }
+    <details #files class="save">
+      <summary>Presets propios y archivos .tbbpreset</summary>
+      <p class="file-help">Guarda los dibujos seleccionados o intercambia presets, grupos e imágenes con otros proyectos.</p>
+      <form class="row" (ngSubmit)="save()">
+        <label>Nombre <input name="presetName" [(ngModel)]="presetName" placeholder="Ej. Presión alta"></label>
+        <label>Grupo
+          <select name="presetGroup" [(ngModel)]="presetGroup">
+            <option [ngValue]="null">Sin grupo</option>
+            @for (group of visualizations.groups(); track group.id) { <option [ngValue]="group.id">{{ group.name }}</option> }
+          </select>
+        </label>
+        <button type="submit" [disabled]="!session.selection().length || !presetName.trim()">Guardar</button>
+      </form>
+      <div class="row">
+        <label title="Con el panel en uso: Ctrl+Mayús+N">Nuevo grupo <input #groupField [(ngModel)]="groupName" name="groupName" (keydown.enter)="groupName.trim() && addGroup()"></label>
+        <button [disabled]="!groupName.trim()" (click)="addGroup()">Crear grupo</button>
+        @if (currentGroup(); as group) {
+          @if (renaming() === group.id) {
+            <input aria-label="Nombre del grupo" [value]="group.name" (keydown.enter)="finishRename(group.id, $any($event.target).value, true)" (keydown.escape)="renaming.set(null)">
+          } @else {
+            <button (click)="renaming.set(group.id)">Renombrar grupo</button>
+          }
+          <button (click)="removeGroup(group.id)">Quitar grupo</button>
+          <button title="Con el panel en uso: Ctrl+Mayús+E" (click)="exportPresets(group.id)">Exportar grupo (.tbbpreset)…</button>
+        }
+      </div>
+      <div class="row">
+        <button title="Con el panel en uso: Ctrl+Mayús+I" (click)="importPresets()">Importar .tbbpreset…</button>
+        <button title="Con el panel en uso: Ctrl+Mayús+E" (click)="exportPresets(null)" [disabled]="!visualizations.presets().length">Exportar todos (.tbbpreset)…</button>
+        @if (notice()) { <span role="status">{{ notice() }}</span> }
+      </div>
+    </details>
+    <tb-message [text]="error()" [closable]="true" (closed)="error.set('')"/>
+  </div>
+</section>

@@ -2,13 +2,21 @@ import { TestBed } from '@angular/core/testing';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { LocalFieldCalibrationQueue } from './local-field-calibration-queue.class';
-import type { FieldCalibrationEvent } from './local-field-calibration.model';
+import { LocalFieldCalibrationQueue, validateCalibrationFile } from './local-field-calibration-queue.class';
+import type { FieldCalibrationEvent, LocalFieldCalibration } from './local-field-calibration.model';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
 const Id = 'field-media-1';
+
+it('admite calibraciones anteriores, la revisión con ajuste por pintura y la de planos seguidos', () => {
+  const file = { frames: [], fps: 12.5, videoWidth: 1280, videoHeight: 720 } as unknown as LocalFieldCalibration;
+  for (const version of [1, 2, 3, 4]) {
+    expect(() => validateCalibrationFile({ ...file, version })).not.toThrow();
+  }
+  expect(() => validateCalibrationFile({ ...file, version: 5 })).toThrow(/incompatible/);
+});
 
 function evento(status: FieldCalibrationEvent['status'], progress: number, message: string | null = null): FieldCalibrationEvent {
   return { id: Id, status, progress, message, outputPath: 'tracking/media-1.cancha.json' } as FieldCalibrationEvent;

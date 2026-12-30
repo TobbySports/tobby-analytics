@@ -34,12 +34,13 @@ import { PlayerTracksOverlay, type PlayerTrackSource } from './tracking/player-t
 import { steadyFoot } from './tracking/steady-foot';
 import type { FieldCalibrationPlayer } from './binary-data/field-calibration-player';
 import { fieldCalibrationVertices } from './tracking/field-calibration.overlay';
-import { Lens } from './lens';
 import { fieldCalibrationCamera } from './tracking/field-calibration.camera';
+import { placeVideoGuide } from './tracking/video-guide';
 import { TrailRenderer, type TeamBounds, type TrackingOverlaySource, type TrailSample, teamBoundsOf } from './effects/tracking-overlays.renderers';
 import { SurfaceRenderer, type SurfaceFrames, type SurfaceSource } from './effects/surface.renderer';
-import { readBinaryFile, SurfaceHandler, SurfaceLibrary } from './binary-data/surface-player';
+import { readSurfaceFile, SurfaceHandler, SurfaceLibrary } from './binary-data/surface-player';
 import { getAbsolutePath } from '../../utils/workspace.utils';
+import { awakeRanges } from './awake-range';
 import { mediaTimeAt, type SequencePause } from '../playback/pauses';
 
 /**
@@ -47,6 +48,9 @@ import { mediaTimeAt, type SequencePause } from '../playback/pauses';
  * actualiza todo, cada tick actualiza lo que haga falta y dibuja, y la
  * calidad sigue la preferencia del reproductor.
  */
+/** Espera antes de volver a leer una superficie que falló (el archivo podía estar ocupado). */
+const SurfaceRetryMs = 5000;
+
 /** Dibujos de línea que en 3D guardan sus puntos en coordenadas de cancha. */
 const FieldLineTypes: readonly VideoComponentType[] = [VideoComponentType.Line, VideoComponentType.Polygon, VideoComponentType.Freehand];
 
@@ -109,8 +113,8 @@ export interface PlaybackCanvasOptions {
   newAnnotation?(tool: DrawingTool): AnnotationDocument | null;
   /** Aviso de cuantos vertices tiene el poligono en curso (0 = ninguno). */
   onPolygonChange?(points: number): void;
-  /** Vuelve a selección después de completar cualquier dibujo. */
-  onDrawingFinished?(): void;
+  /** Vuelve a selección después de completar cualquier dibujo; si devuelve una herramienta, sigue con esa. */
+  onDrawingFinished?(): DrawingTool | null | void;
   /** Explica por qué un dibujo dependiente de la cancha no pudo guardarse. */
   onDrawingRejected?(reason: 'field-calibration-required'): void;
   saveAnnotation?(document: AnnotationDocument): void;
@@ -185,7 +189,8 @@ export class PlaybackCanvasController {
   private _videoRenderers: VideoRenderer[] = [];
   private _clipDescription: ClipDescriptionRenderer | null = null;
   private _chromaKey: ChromaKeyRenderer | null = null;
-  private readonly _chromaPieces: ChromaPieceCache = new WeakMap();
+  private readonly _timedCopies = new WeakMap<AnnotationDocument, AnnotationDocument>();
+  private readonly _loosePieces: LoosePieceCache = new WeakMap();
   private _chromaColors: readonly ChromaKeyColor[] = [];
   private _anchorMarker: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial> | null = null;
   private _showAnchorPoint = false;
@@ -220,8 +225,30 @@ export class PlaybackCanvasController {
     getFieldLength: () => this._fieldCalibrationPlayer?.file.fieldLengthM ?? null,
   };
   /** Superficies de los medias: se leen la primera vez que una anotación las pide. */
-  private readonly _surfaceLibrary = new SurfaceLibrary(readBinaryFile);
+  private readonly _surfaceLibrary = new SurfaceLibrary(readSurfaceFile);
+  /** Las superficies de la secuencia abierta; `null` mientras se leen. */
   private readonly _surfaceHandlers = new Map<string, SurfaceHandler | null>();
+  /** Desde cuándo se puede volver a intentar con las que no se pudieron leer. */
+  private readonly _surfaceRetries = new Map<string, number>();
+  private readonly _surfaceLoads = new Set<Promise<void>>();
+
+  get surfacesPending(): boolean { return this._surfaceLoads.size > 0; }
+
+  /** Exportación debe esperar datos reales, también cuando la superficie aparece a mitad del clip. */
+  async waitForSurfaces(timeoutMs = 15000): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all([...this._surfaceLoads]),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('La lectura de superficies no terminó a tiempo')), timeoutMs);
+        }),
+      ]);
+      if (this._surfaceRetries.size) throw new Error('No se pudo leer una superficie. Revisa su archivo antes de exportar.');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   private readonly _surfaceSource: SurfaceSource = {
     getSurface: (mediaId, surfaceId, index) => this._surface(mediaId, surfaceId, index),
   };
@@ -336,6 +363,7 @@ export class PlaybackCanvasController {
       () => {
         this._updateAnnotationVisibility();
         this._updatePlayerTracks();
+        this._placeFieldGuides();
       },
       // La cámara calibrada (que sigue al zoom y al desplazamiento) va antes de actualizar
       // los dibujos: los que siguen jugadores la usan para llevar los pies al césped.
@@ -351,18 +379,24 @@ export class PlaybackCanvasController {
     this.input.setPanFilter((hit) => !this._tool && this.engine.getCamera2dZoom() > 1 && (!hit || this.engine.getRendererObject(hit.rendererId)?.type === VideoComponentType.Video));
     this.input.selectionTarget = (id, inner) => this.selectionTarget(id, inner);
     this._subscriptions.add(this.input.selection$.subscribe(ids => {
+      const changed = this._selected.length > 0 || ids.length > 0;
       this._selected = ids;
       this._refreshHandles();
       this._refreshAnchorMarker();
+      // Quitar las esquinas y la marca también se tiene que ver, aunque no quede nada elegido.
+      if (!changed) return;
+      this.engine.markRenderAsDirty();
+      this.engine.render();
     }));
     this._subscriptions.add(this.input.events$.subscribe((event) => this._onInput(event)));
     return true;
   }
 
   setAnnotations(documents: readonly AnnotationDocument[]): void {
-    const originals = documents.filter((item) => item.options && this._drawing.hasType(item.innerType));
+    const originals = documents.filter((item) => item.options && this._drawing.hasType(item.innerType)).map((item) => withOwnTimes(item, this._timedCopies));
     // Se dibujan las copias por jugador; el lienzo guarda (y arrastra) los dibujos tal cual.
-    const { documents: supported, loose } = looseRadarGroups(detachChromaPieces(expandTrackCopies(originals, this._trackCopies), this._chromaPieces));
+    const { documents: gathered, loose } = looseRadarGroups(expandTrackCopies(originals, this._trackCopies));
+    const supported = detachPieces(gathered, this._loosePieces);
     const byId = new Map(supported.map((item) => [item._id, item]));
     for (const [id, item] of this._rendered) {
       const next = byId.get(id);
@@ -398,6 +432,7 @@ export class PlaybackCanvasController {
       this._drawing.setParentId(item._id, item.innerType, parentId, parent?.innerType ?? null);
       this._drawing.updateHierarchy(item._id, item.innerType);
     }
+    for (const [id, range] of awakeRanges(supported)) this._drawing.getRenderer(id, byId.get(id)!.innerType)?.setAwakeRange(range);
     this._refreshHandles();
     this._refreshAnchorMarker();
     // Un cambio de ajustes (ej. los jugadores que sigue) se dibuja aunque no cambie el cuadro.
@@ -436,8 +471,7 @@ export class PlaybackCanvasController {
   }
 
   private _finishDrawingTool(): void {
-    this._tool = null;
-    this._options.onDrawingFinished?.();
+    this._tool = this._options.onDrawingFinished?.() || null;
   }
 
   /**
@@ -467,7 +501,7 @@ export class PlaybackCanvasController {
    * como estaba (no se descarta).
    */
   private _withFieldPosition(document: AnnotationDocument, creating = false): AnnotationDocument | null {
-    if (document.parentId) return document;
+    if (!this._onlyInGroups(document, true)) return document;
     // Las formas planas 3D también viven en coordenadas del césped. Sin una cámara
     // calibrada su gesto usa la cámara genérica y termina guardado fuera del vídeo.
     if (document.innerType === VideoComponentType.ShapePlanar && document.options?.['is3d']?.checked) {
@@ -492,12 +526,14 @@ export class PlaybackCanvasController {
    * lleva al césped desde donde se ve el dibujo (antes se sumaba tal cual y saltaba; en una
    * línea con jugador, unos 35 m por un arrastre corto). Si sigue a un jugador, su posición
    * es un desplazamiento desde los pies y se le suma lo mismo. Sin cámara calibrada, se
-   * mueve en pantalla.
+   * mueve en pantalla. La pieza de un grupo se mueve igual que un dibujo suelto; la que cuelga
+   * de otro dibujo (el texto de un rótulo), en el espacio de ese dibujo.
    */
   private _translateForDrag(original: AnnotationDocument, dx: number, dy: number): AnnotationDocument {
     const options = original.options;
-    if (original.parentId || original.innerType === VideoComponentType.Shape3d || !options?.['is3d']?.checked || !this._hasActiveFieldCalibration()) {
-      return translateAnnotation(original, dx, dy);
+    if (!this._onlyInGroups(original) || original.innerType === VideoComponentType.Shape3d || !options?.['is3d']?.checked || !this._hasActiveFieldCalibration()) {
+      const local = this._parentDelta(original, dx, dy);
+      return translateAnnotation(original, local.x, local.y);
     }
     const position = options['position'] as { x: { value: number }; y: { value: number }; z?: { value: number } } | undefined;
     if (!position) return original;
@@ -505,9 +541,20 @@ export class PlaybackCanvasController {
     const onScreen = this.engine.canvasPointOfGround(anchor.x, anchor.y);
     const moved = onScreen ? this.engine.groundPointAtCanvas(onScreen.x + dx, onScreen.y + dy) : null;
     if (!moved) return original;
+    const local = this._parentDelta(original, moved.x - anchor.x, moved.y - anchor.y);
     const next = structuredClone(original);
-    next.options!['position'] = { ...position, x: { value: position.x.value + moved.x - anchor.x }, y: { value: position.y.value + moved.y - anchor.y } };
+    next.options!['position'] = { ...position, x: { value: position.x.value + local.x }, y: { value: position.y.value + local.y } };
     return next;
+  }
+
+  /** No cuelga de otro dibujo: está suelto o sólo dentro de grupos (con `standard`, de los que no mueven a sus piezas). */
+  private _onlyInGroups(item: AnnotationDocument, standard = false): boolean {
+    let current: AnnotationDocument | undefined = item;
+    for (let depth = 0; current?.parentId && depth < 32; depth++) {
+      current = this._annotations.get(current.parentId);
+      if (current && (standard ? current.type !== AnnotationType.Group : current.innerType !== VideoComponentType.Group)) return false;
+    }
+    return true;
   }
 
   /** Lugar del mundo del dibujo que se arrastra, al empezar el arrastre. */
@@ -526,7 +573,13 @@ export class PlaybackCanvasController {
   private _fieldTimeMs(media: TimelineMedia): number {
     const expected = this._videoTimeMs(this._playback.time, media);
     const shown = this._videoRenderers[0]?.displayedSeconds;
-    return typeof shown === 'number' && Math.abs(shown * 1000 - expected) < 1500 ? shown * 1000 : expected;
+    return typeof shown === 'number' && Number.isFinite(shown) ? Math.round(shown * 1e6) / 1000 : expected;
+  }
+
+  /** Milisegundo del archivo de la imagen que se ve (null sin video). */
+  get shownVideoMs(): number | null {
+    const media = this._bridge.workspaceTimeline?.timeline.medias[0];
+    return media ? this._fieldTimeMs(media) : null;
   }
 
   private _hasActiveFieldCalibration(): boolean {
@@ -718,7 +771,7 @@ export class PlaybackCanvasController {
         return;
       }
       this.input.setGestureCursor(null);
-      next = this._translateForDrag(original, delta.x, delta.y);
+      next = this._translateForDrag(original, event.delta.x, event.delta.y);
     }
     this._preview(this._withFieldPosition(next));
     if (event.kind === 'dragend') {
@@ -945,7 +998,7 @@ export class PlaybackCanvasController {
    * seleccionado) y un clic sobre el video donde no hay caja ni dibujo da ese punto de la
    * imagen (0..1) para crear un jugador ahí (como `addTrackByCoords` de la referencia).
    */
-  setPlayerPick(handler: ((pick: PlayerPick) => void) | null): void {
+  setPlayerPick(handler: ((pick: PlayerPick) => void) | null, keepSelection = false): void {
     this._playerPick = handler;
     // Como los triángulos de la referencia: el clic sobre la caja de un jugador no cambia la selección.
     this.input.clickInterceptor = handler
@@ -956,8 +1009,8 @@ export class PlaybackCanvasController {
             this._playerPick({ trackId });
             return true;
           }
-          // Sobre otro dibujo: se selecciona como siempre.
-          if (this.input.pick(clientX, clientY)) return false;
+          // Sobre otro dibujo: se selecciona como siempre, salvo que se estén uniendo jugadores (sería un clic fallado).
+          if (!keepSelection && this.input.pick(clientX, clientY)) return false;
           const uv = this.videoUvAt(clientX, clientY);
           if (!uv) return false;
           this._playerPick({ u: uv[0], v: uv[1] });
@@ -1204,13 +1257,17 @@ export class PlaybackCanvasController {
     if (!this._playerTracks) return false;
     const video = this._videoRenderers[0] ?? null;
     const mediaId = video?.media?.id ?? null;
-    return this._playerTracks.update(video, mediaId, mediaId ? (this._elements.get(mediaId) ?? null) : null);
+    return this._playerTracks.update(video, mediaId, mediaId ? (this._elements.get(mediaId) ?? null) : null, this._chromaKey?.rootGroupObject ?? null);
   }
 
   /** Marca el punto de anclaje del dibujo seleccionado (donde se ubica y gira). */
   setShowAnchorPoint(show: boolean): void {
+    const shown = !!this._anchorMarker;
     this._showAnchorPoint = show;
     this._refreshAnchorMarker();
+    if (!shown || this._anchorMarker) return;
+    this.engine.markRenderAsDirty();
+    this.engine.render();
   }
 
   get anchorMarker(): THREE.Object3D | null {
@@ -1222,6 +1279,8 @@ export class PlaybackCanvasController {
     this._chromaColors = colors;
     this._ensureChromaKey();
     this._chromaKey?.setColors(colors);
+    this._updatePlayerTracks();
+    this._placeFieldGuides();
     this.engine.render();
   }
 
@@ -1251,7 +1310,7 @@ export class PlaybackCanvasController {
     this._finishVideoPointPick(null);
   }
 
-  /** Puntos manuales encima de la textura del video; al ser hijos del plano
+  /** Puntos manuales encima de la imagen del video; van pegados a ella, así que
    * conservan su posición durante zoom, paneo y cambio de tamaño. */
   setFieldCalibrationPoints(
     points: readonly { x: number; y: number }[],
@@ -1276,8 +1335,8 @@ export class PlaybackCanvasController {
       marker.renderOrder = 100_000;
       group.add(marker);
     });
-    video.mesh.add(group);
     this._fieldCalibrationMarkers = group;
+    this._placeFieldGuides();
     this.engine.markRenderAsDirty('field-calibration-points');
   }
 
@@ -1309,16 +1368,34 @@ export class PlaybackCanvasController {
     const surface = surfaces.find((s) => s.id === surfaceId) ?? surfaces[index >= 0 && index < surfaces.length ? index : 0];
     if (!surface?.filePath) return null;
     const frameOffset = media.video.videoFirstFrame || 0;
-    const key = [mediaId, surface.id, surface.filePath, surface.dateUpdate, frameOffset].join('|');
+    const identity = `${mediaId}|${surface.id}|`;
+    const key = identity + [surface.filePath, surface.dateUpdate, frameOffset].join('|');
     if (this._surfaceHandlers.has(key)) return this._surfaceHandlers.get(key) ?? null;
+    if (performance.now() < (this._surfaceRetries.get(key) ?? 0)) return null;
+    // Si se volvió a importar, la versión anterior ya no se usa.
+    for (const old of this._surfaceHandlers.keys()) if (old.startsWith(identity)) this._surfaceHandlers.delete(old);
     this._surfaceHandlers.set(key, null);
-    void this._surfaceLibrary.load(getAbsolutePath(workspace, surface), String(surface.dateUpdate)).then((file) => {
-      if (!file || !this._surfaceHandlers.has(key)) return;
+    const loading = this._surfaceLibrary.load(getAbsolutePath(workspace, surface), String(surface.dateUpdate)).then((file) => {
+      if (!this._surfaceHandlers.has(key)) return;
+      if (!file) {
+        this._surfaceHandlers.delete(key);
+        this._surfaceRetries.set(key, performance.now() + SurfaceRetryMs);
+        return;
+      }
+      this._surfaceRetries.delete(key);
       this._surfaceHandlers.set(key, new SurfaceHandler(file.header, file.data, frameOffset));
       for (const renderer of this.engine.renderers) if (renderer instanceof SurfaceRenderer) renderer.markUpdateAsDirty();
       this.engine.markRenderAsDirty('surface');
-    });
+    }).finally(() => this._surfaceLoads.delete(loading));
+    this._surfaceLoads.add(loading);
     return null;
+  }
+
+  /** Cada superficie puede pesar decenas de MB: solo quedan las de la secuencia abierta. */
+  private _clearSurfaces(): void {
+    this._surfaceHandlers.clear();
+    this._surfaceRetries.clear();
+    this._surfaceLoads.clear();
   }
 
   private _reloadTrackingTrails(): void {
@@ -1374,15 +1451,13 @@ export class PlaybackCanvasController {
             view,
           )
         : null,
-      rect && player.lens
-        ? new Lens(player.lens.k, rect.x + rect.width / 2, rect.y + rect.height / 2, rect.width / 2)
-        : null);
+      (rect && player.opticsAt(timeMs)?.on(rect, player.file.videoHeight)) ?? null);
     }
     if (!this._showFieldCalibrationOverlay) {
       this._clearFieldCalibrationOverlay();
       return;
     }
-    if (timeMs === this._fieldCalibrationTime && this._fieldCalibrationOverlay?.parent === video.mesh) return;
+    if (timeMs === this._fieldCalibrationTime && this._fieldCalibrationOverlay) return;
     const vertices = fieldCalibrationVertices(player, timeMs);
     if (!vertices.length) {
       this._clearFieldCalibrationOverlay();
@@ -1400,9 +1475,18 @@ export class PlaybackCanvasController {
     }
     overlay.geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
     overlay.geometry.computeBoundingSphere();
-    if (overlay.parent !== video.mesh) video.mesh.add(overlay);
+    this._placeFieldGuides();
     this._fieldCalibrationTime = timeMs;
     this.engine.markRenderAsDirty('field-calibration');
+  }
+
+  /** Deja las líneas y los puntos de la cancha sobre la imagen, por encima del croma si hay. */
+  private _placeFieldGuides(): void {
+    const video = this._videoRenderers[0];
+    if (!video) return;
+    for (const guide of [this._fieldCalibrationOverlay, this._fieldCalibrationMarkers]) {
+      if (guide && placeVideoGuide(guide, video.mesh, this._chromaKey?.rootGroupObject ?? null)) this.engine.markRenderAsDirty('field-guides');
+    }
   }
 
   private _clearFieldCalibrationOverlay(): void {
@@ -1459,12 +1543,14 @@ export class PlaybackCanvasController {
     this._chromaKey = new ChromaKeyRenderer(this._context, `chroma|${media.id}`, options);
     this._chromaKey.create();
     this._chromaKey.markAsReady();
+    this._applyVideoVisibility();
   }
 
   private _refreshAnchorMarker(): void {
     const item = this._selected.length === 1 ? this._annotations.get(this._selected[0]) : null;
     const renderer = item && !this._followsPlayer(item) ? this._drawing.getRenderer(item._id, item.innerType) : null;
-    if (!this._showAnchorPoint || !renderer) {
+    // Un grupo estándar no tiene lugar propio: sus piezas se ubican solas.
+    if (!this._showAnchorPoint || !renderer || item?.type === AnnotationType.Group) {
       if (this._anchorMarker) {
         this._anchorMarker.removeFromParent();
         this._anchorMarker.geometry.dispose();
@@ -1542,7 +1628,8 @@ export class PlaybackCanvasController {
   /**
    * Qué se selecciona al tocar un dibujo, como la referencia (ObjectInputController):
    * se sube por los padres hasta el de más arriba, pero no se entra a un grupo
-   * estándar (sus piezas se eligen y mueven solas). Con `inner`, la pieza misma.
+   * estándar (sus piezas se eligen y mueven solas) ni a uno de la otra escena, que no
+   * la mueve (`detachPieces`). Con `inner`, la pieza misma.
    */
   selectionTarget(id: string, inner: boolean): string | null {
     id = trackCopySource(id);
@@ -1553,7 +1640,7 @@ export class PlaybackCanvasController {
     while (item.parentId && !visited.has(item._id)) {
       visited.add(item._id);
       const parent = this._annotations.get(item.parentId);
-      if (!parent || parent.type === AnnotationType.Group) break;
+      if (!parent || parent.type === AnnotationType.Group || (parent.innerType === VideoComponentType.Group && isOnField(parent) !== isOnField(item))) break;
       item = parent;
     }
     return item._id;
@@ -1626,6 +1713,7 @@ export class PlaybackCanvasController {
     this._annotations.clear();
     this._rendered.clear();
     this._trackCopies.clear();
+    this._clearSurfaces();
     this._destroyVideos();
     this._canvasRenderer?.destroy();
     this._canvasRenderer = null;
@@ -1659,6 +1747,20 @@ export class PlaybackCanvasController {
     this.engine.setCamera2dBounds(rect ?? { x: 0, y: 0, width: this.engine.getAspectRatio(), height: 1 });
   }
 
+  /** Muestra u oculta la imagen del vídeo; los dibujos siguen ahí. */
+  setVideoVisible(visible: boolean): void {
+    if (this._videoVisible === visible) return;
+    this._videoVisible = visible;
+    this._applyVideoVisibility();
+    this.engine.render();
+  }
+  private _videoVisible = true;
+
+  /** El croma vuelve a pintar trozos del vídeo por encima de los dibujos: va con él. */
+  private _applyVideoVisibility(): void {
+    for (const renderer of [...this._videoRenderers, this._chromaKey]) if (renderer && renderer.shown !== this._videoVisible) renderer.setVisible(this._videoVisible);
+  }
+
   /** La vista avisa que `<video>` reproduce ese media (o que ya no hay). */
   setMediaElement(mediaId: string, element: HTMLVideoElement | null): void {
     if (element) {
@@ -1681,6 +1783,7 @@ export class PlaybackCanvasController {
       return;
     }
     this._timelineId = key;
+    this._clearSurfaces();
     this._creation = null;
     this._polygon = null;
     this._tool = null;
@@ -1698,6 +1801,7 @@ export class PlaybackCanvasController {
     }
     this._reloadRadarTracks();
     this._ensureChromaKey();
+    this._applyVideoVisibility();
     this._updateCameraBounds();
     this.engine.seek(this._playback.timeCode);
     this.engine.render();
@@ -1713,6 +1817,8 @@ export class PlaybackCanvasController {
   }
 
   private _destroyVideos(): void {
+    // Son de este video: sin esto pasarían al siguiente.
+    this._clearFieldCalibrationPoints();
     this._chromaKey?.destroy();
     this._chromaKey = null;
     this._videoRenderers.forEach((v) => v.destroy());
@@ -1840,7 +1946,20 @@ export function looseRadarGroups(documents: readonly AnnotationDocument[]): { do
   return { documents: documents.filter((item) => !removed.has(item._id) && !inHiddenGroup(item)), loose };
 }
 
-type ChromaPieceCache = WeakMap<AnnotationDocument, { group: AnnotationDocument; piece: AnnotationDocument }>;
+/**
+ * El dibujo con sus opciones en el tiempo de su barra. Hay dibujos guardados cuyas opciones se
+ * quedaron con la duración de fábrica (1 s): su transición de salida los borraba antes de tiempo.
+ */
+function withOwnTimes(item: AnnotationDocument, cache: WeakMap<AnnotationDocument, AnnotationDocument>): AnnotationDocument {
+  const { startTime, endTime } = optionsOf(item);
+  const stale = (typeof startTime === 'number' && startTime !== item.startTime) || (typeof endTime === 'number' && endTime !== item.endTime);
+  if (!stale) return item;
+  let copy = cache.get(item);
+  if (!copy) cache.set(item, copy = { ...item, options: { ...item.options, startTime: item.startTime, endTime: item.endTime } } as AnnotationDocument);
+  return copy;
+}
+
+type LoosePieceCache = WeakMap<AnnotationDocument, { groups: readonly AnnotationDocument[]; piece: AnnotationDocument }>;
 
 /** Un grupo que sólo reúne piezas: sin giro, escala, transparencia ni transiciones propias. */
 function onlyGathers(group: AnnotationDocument): boolean {
@@ -1852,38 +1971,70 @@ function onlyGathers(group: AnnotationDocument): boolean {
     && !['transitionsIn', 'transitionsOut', 'transitionsLoop'].some((key) => o[key]?.values?.length);
 }
 
+/** No puede ir dentro del dibujo de más arriba: usa chroma key y ese grupo no, o es de la otra escena. */
+function needsOwnRoot(item: AnnotationDocument, root: AnnotationDocument): boolean {
+  if (root.type === AnnotationType.Group && optionsOf(item)['isChromaKey']?.checked && !optionsOf(root)['isChromaKey']?.checked) return true;
+  const is3d = optionsOf(item)['is3d']?.checked;
+  return is3d !== undefined && is3d !== isOnField(root);
+}
+
+/** La pieza como raíz: con la posición y el jugador de sus grupos, y sin verse fuera del tiempo de ellos. */
+function loosePiece(item: AnnotationDocument, groups: readonly AnnotationDocument[], cache: LoosePieceCache): AnnotationDocument {
+  const cached = cache.get(item);
+  if (cached && cached.groups.length === groups.length && cached.groups.every((group, i) => group === groups[i])) return cached.piece;
+  const { inheritedTrackIds, ...options } = optionsOf(item);
+  // Con jugadores propios su lugar ya no dependía del grupo. La posición de un grupo de la otra
+  // escena está en otras unidades (pantalla o cancha) y no le sirve.
+  const movers = ownTracks(item).length ? [] : groups.filter((group) => isOnField(group) === isOnField(item));
+  const position = { ...options['position'] };
+  for (const axis of ['x', 'y', 'z']) {
+    const value = movers.reduce((sum, group) => sum + (optionsOf(group)['position']?.[axis]?.value ?? 0), position[axis]?.value ?? 0);
+    position[axis] = { ...position[axis], value };
+  }
+  const tracking = inheritedTrackIds?.length ? { isTracking: { ...options['isTracking'], checked: true }, trackIds: { ...options['trackIds'], values: [...inheritedTrackIds] } } : {};
+  const startTime = Math.max(item.startTime, ...groups.map((group) => group.startTime));
+  const endTime = Math.min(item.endTime, ...groups.map((group) => group.endTime));
+  const parentId = groups[groups.length - 1].parentId ?? null;
+  const piece = { ...item, parentId, startTime, endTime, options: { ...options, position, ...tracking, startTime, endTime } } as AnnotationDocument;
+  cache.set(item, { groups, piece });
+  return piece;
+}
+
 /**
- * Piezas con chroma key dentro de un grupo estándar que no lo usa (el anillo de «ID + Anillo»,
- * las franjas de «Tercios»). El motor ordena cada dibujo raíz entero, así que con el grupo como
- * raíz quedaban encima del recorte y tapaban a los jugadores. Como la referencia, donde esos
- * grupos no se dibujan, la pieza pasa a ser raíz, con la posición y el jugador de su grupo.
+ * Piezas que no pueden dibujarse dentro de su grupo, porque el motor toma la escena (plana o de
+ * cancha) y el orden del dibujo de más arriba:
+ * - con chroma key en un grupo que no lo usa (el anillo de «ID + Anillo», las franjas de
+ *   «Tercios»): quedaban encima del recorte y tapaban a los jugadores;
+ * - de la otra escena (una Zona 14 en un grupo plano): sus metros se leían como pantalla y salía
+ *   del césped, encogida en una esquina.
+ * Como la referencia, donde los grupos estándar no se dibujan, la pieza pasa a ser raíz en su
+ * mismo lugar. También las de un grupo que está dentro de otro.
  */
-export function detachChromaPieces(documents: readonly AnnotationDocument[], cache: ChromaPieceCache = new WeakMap()): AnnotationDocument[] {
-  const usesChroma = (item: AnnotationDocument) => !!optionsOf(item)['isChromaKey']?.checked;
+export function detachPieces(documents: readonly AnnotationDocument[], cache: LoosePieceCache = new WeakMap()): AnnotationDocument[] {
+  /** Un dibujo ya resuelto, el que le da la escena y los grupos que hay entre ambos (null si alguno lo transforma). */
+  type Place = { item: AnnotationDocument; root: AnnotationDocument; groups: AnnotationDocument[] | null };
+  const byId = new Map(documents.map((item) => [item._id, item]));
   const withRadar = new Set(documents.filter((item) => item.innerType === VideoComponentType.FieldRadar).map((item) => item.parentId));
-  const groups = new Map(documents
-    .filter((item) => item.type === AnnotationType.Group && !item.parentId && !usesChroma(item) && !withRadar.has(item._id)
-      && optionsOf(item)['isVisible']?.checked !== false && onlyGathers(item))
-    .map((item) => [item._id, item]));
-  if (!groups.size) return [...documents];
-  return documents.map((item) => {
-    const group = item.parentId ? groups.get(item.parentId) : undefined;
-    if (!group || !usesChroma(item)) return item;
-    const cached = cache.get(item);
-    if (cached?.group === group) return cached.piece;
-    const { inheritedTrackIds, ...options } = optionsOf(item);
-    // Con jugadores propios su lugar ya no dependía del grupo.
-    const offset = ownTracks(item).length ? null : optionsOf(group)['position'];
-    const position = { ...options['position'] };
-    for (const axis of ['x', 'y', 'z']) position[axis] = { ...position[axis], value: (position[axis]?.value ?? 0) + (offset?.[axis]?.value ?? 0) };
-    const tracking = inheritedTrackIds?.length ? { isTracking: { ...options['isTracking'], checked: true }, trackIds: { ...options['trackIds'], values: [...inheritedTrackIds] } } : {};
-    // No se ve fuera del tiempo de su grupo.
-    const startTime = Math.max(item.startTime, group.startTime);
-    const endTime = Math.min(item.endTime, group.endTime);
-    const piece = { ...item, parentId: null, startTime, endTime, options: { ...options, position, ...tracking, startTime, endTime } } as AnnotationDocument;
-    cache.set(item, { group, piece });
-    return piece;
-  });
+  const opens = (group: AnnotationDocument) => group.innerType === VideoComponentType.Group && !withRadar.has(group._id)
+    && optionsOf(group)['isVisible']?.checked !== false && onlyGathers(group);
+  const places = new Map<string, Place>();
+  const placeOf = (item: AnnotationDocument, depth = 0): Place => {
+    const known = places.get(item._id);
+    if (known) return known;
+    const parent = item.parentId && depth < 32 ? byId.get(item.parentId) : undefined;
+    let place: Place = { item, root: item, groups: [] };
+    if (parent) {
+      const above = placeOf(parent, depth + 1);
+      const groups = above.groups && opens(parent) ? [above.item, ...above.groups] : null;
+      if (groups && needsOwnRoot(item, above.root)) {
+        const piece = loosePiece(item, groups, cache);
+        place = { item: piece, root: piece, groups: [] };
+      } else place = { item, root: above.root, groups };
+    }
+    places.set(item._id, place);
+    return place;
+  };
+  return documents.map((item) => placeOf(item).item);
 }
 
 /** Dibujos que unen a los jugadores que siguen (no se copian: pasan por todos). */
@@ -1892,6 +2043,8 @@ const JoinerTypes: ReadonlySet<string> = new Set([VideoComponentType.Line, Video
 type TrackCopy = AnnotationDocument & { _from?: AnnotationDocument; _track?: string };
 
 const optionsOf = (item: AnnotationDocument) => (item.options ?? {}) as Record<string, any>;
+/** De cancha (3D): su posición y sus medidas van en unidades del campo, no de la pantalla. */
+const isOnField = (item: AnnotationDocument) => !!optionsOf(item)['is3d']?.checked;
 const ownTracks = (item: AnnotationDocument): string[] => (optionsOf(item)['isTracking']?.checked ? (optionsOf(item)['trackIds']?.values ?? []) : []);
 
 /**

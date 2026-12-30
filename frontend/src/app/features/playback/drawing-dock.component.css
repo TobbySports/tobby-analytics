@@ -1,0 +1,116 @@
+:host {
+  font-family:var(--font-ui,inherit);
+  position:absolute; inset:clamp(10px,3%,20px) 1.2%; z-index:4; pointer-events:none; container-type:inline-size;
+  --bar:#0f1014f5; --line:#ffffff4d; --hair:#ffffff26; --on:#63edb0;
+}
+button { margin:0; border:0; padding:0; background:none; color:inherit; font:inherit; cursor:pointer }
+button:disabled { opacity:.38; cursor:default }
+
+/* Medida de un botón: la barra entera cabe siempre en el ancho del vídeo. */
+.dock, .hint { --u:max(20px,min(4.8cqw,clamp(31px,4.35cqw,46px))) }
+.dock {
+  position:absolute; display:flex; align-items:center; width:max-content; max-width:100%; height:calc(var(--u)*1.22);
+  padding:0 calc(var(--u)*.24) 0 calc(var(--u)*.1); box-sizing:border-box; overflow:auto hidden; scrollbar-width:none;
+  pointer-events:auto; user-select:none; color:#f4f5f7; background:var(--bar);
+  border:1px solid var(--line); border-radius:calc(var(--u)*.32); box-shadow:0 6px 22px #0008;
+}
+.dock > * { flex:none }
+.dock button { display:inline-grid; place-items:center; height:calc(var(--u)*.86); border-radius:calc(var(--u)*.2) }
+.dock button:enabled:hover { background:#ffffff14 }
+.tool { width:var(--u) }
+.tool tb-icon { --icon:calc(var(--u)*.6) }
+.handle { width:calc(var(--u)*.8); color:#aeb3bb; cursor:grab; touch-action:none; --icon:calc(var(--u)*.56) }
+.handle tb-icon ::ng-deep svg { stroke-width:3.1 }
+.handle:active { cursor:grabbing }
+.dock .tool[aria-pressed=true]:not(.family *) { background:#1c4437; box-shadow:inset 0 0 0 1.5px var(--on) }
+.split { width:1px; height:calc(var(--u)*.68); margin:0 calc(var(--u)*.34); background:var(--line) }
+
+/* Flecha, anillo, forma y texto: el botón encendido lleva su recuadro y el pico de las variantes. */
+.family { position:relative; display:inline-flex; align-items:center; height:calc(var(--u)*.86); border:1.5px solid transparent; border-radius:calc(var(--u)*.2) }
+.family .caret { position:absolute; right:0; bottom:0; width:calc(var(--u)*.36); height:calc(var(--u)*.36); opacity:0; --icon:calc(var(--u)*.3) }
+.family:hover .caret, .caret:focus-visible, .caret[aria-expanded=true] { opacity:1 }
+.family:is(.on,.ring) { margin:0 calc(var(--u)*.06) }
+.family:is(.on,.ring) .tool { width:calc(var(--u)*.98); border-radius:calc(var(--u)*.18) 0 0 calc(var(--u)*.18) }
+.family:is(.on,.ring) .caret { position:static; width:calc(var(--u)*.5); height:100%; opacity:1; --icon:calc(var(--u)*.42); border-radius:0 calc(var(--u)*.18) calc(var(--u)*.18) 0 }
+.family.ring { border-color:var(--hair) }
+.family.on { border-color:var(--on); background:#0c1512 }
+.family:is(.on,.ring) .tool tb-icon { color:var(--ink) }
+.family.ring .tool tb-icon { --icon:calc(var(--u)*.8) }
+.family.ring .tool tb-icon ::ng-deep svg { stroke-width:2.1 }
+
+.color { position:relative; width:calc(var(--u)*.88); height:calc(var(--u)*.86) }
+.dock .color button { width:100%; height:100% }
+.color button::before { content:''; width:calc(var(--u)*.5); height:calc(var(--u)*.5); border-radius:50%; background:var(--c) }
+.color.on button::before { outline:2px solid #fff; outline-offset:max(2px,calc(var(--u)*.07)) }
+.color input { position:absolute; inset:0; width:100%; height:100%; margin:0; padding:0; opacity:0; pointer-events:none; cursor:pointer }
+.color.on input { pointer-events:auto }
+.color:has(input:focus-visible) { outline:2px solid var(--on); border-radius:calc(var(--u)*.2) }
+.add { position:relative; display:inline-grid; place-items:center; width:calc(var(--u)*.6); height:calc(var(--u)*.6); margin:0 calc(var(--u)*.12) 0 calc(var(--u)*.14); border:1.5px solid #c9ccd2; border-radius:50%; cursor:pointer; --icon:calc(var(--u)*.4) }
+.add:hover { border-color:#fff; background:#ffffff14 }
+.add input { position:absolute; inset:0; width:100%; height:100%; margin:0; padding:0; opacity:0; cursor:pointer }
+.more { position:sticky; right:0; width:calc(var(--u)*.83); color:#cbd0d7; background:var(--bar); box-shadow:calc(var(--u)*.24) 0 var(--bar); --icon:calc(var(--u)*.55); z-index:1 }
+.dock .more:enabled:hover { background:#303339 }
+.folded { padding:0 calc(var(--u)*.1) }
+
+.hint { position:absolute; top:calc(var(--u)*1.22 + 7px); left:50%; transform:translateX(-50%); margin:0; padding:4px 11px; border-radius:12px; color:#e6e9ee; background:#0f1014cc; font-size:var(--caption,11px); width:max-content; max-width:95%; text-align:center; box-sizing:border-box }
+.hint.low { top:0 }
+
+/* Desplegables: van en la capa superior, encima de todo. */
+.panel {
+  position:fixed; inset:auto; margin:0; box-sizing:border-box; overflow:visible; pointer-events:auto;
+  color:#f4f5f7; background:#12151aF7; border:1px solid var(--line); border-radius:13px; box-shadow:0 12px 34px #000a;
+}
+.panel strong { display:block; font-weight:600 }
+/* Medido en 1672 px de ventana y con todo en `em`: en una más chica se achica parejo. */
+.variants { width:min(19.1em,calc(100vw - 16px)); max-height:var(--panel-height,calc(100dvh - 16px)); padding:.75em .7em .5em; font-size:clamp(12.5px,.98vw,18px) }
+.variants:popover-open { display:flex; flex-direction:column }
+.variants header, .variants .rest { flex:none }
+.variants::before { content:''; position:absolute; left:calc(var(--tip,50%) - 8px); width:15px; height:15px; rotate:45deg; background:#12151a; border:solid var(--line); border-width:1px 0 0 1px; top:-8.5px }
+.variants[data-side=above]::before { top:auto; bottom:-8.5px; rotate:225deg }
+.variants header { display:flex; align-items:center; gap:.1em; padding:0 .5em .62em }
+.variants strong { flex:1; font-size:1.25em; color:#fff }
+.dot { display:grid; place-items:center; width:1.5em; height:1.5em; border-radius:50% }
+.dot::before { content:''; width:.82em; height:.82em; border-radius:50%; background:var(--c) }
+.dot:hover::before { scale:1.15 }
+.dot[aria-pressed=true]::before { outline:1.5px solid #fff; outline-offset:2px }
+.list { min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin }
+.list.long { max-height:26em; margin-right:-.35em; padding-right:.35em }
+.list.long::-webkit-scrollbar { width:6px }
+.list.long::-webkit-scrollbar-thumb { background:#59606c; border-radius:3px }
+.variant { position:relative; display:flex; align-items:center; height:2.62em; border:1px solid transparent; border-top-color:#ffffff30; padding:0 .3em 0 .15em }
+.variant > button:first-child { flex:1; min-width:0; display:flex; align-items:center; height:100%; text-align:left; color:inherit }
+.variant:not(.off):hover { background:#ffffff0f }
+.variant.on { margin:-1px 0 -1px; height:calc(2.62em + 1px); background:linear-gradient(90deg,#1b4a3c,#1f5142); border-color:#3f8f72; border-radius:.45em; z-index:1 }
+.variant.on + .variant { border-top-color:transparent }
+.variant.off { opacity:.45 }
+.mini { display:grid; place-items:center; flex:none; width:4.75em; height:2.2em; margin-right:.7em; --icon:1.75em }
+.mini img { width:4.1em; height:1.85em; object-fit:contain; mix-blend-mode:lighten; filter:brightness(1.2) }
+.text { flex:1; min-width:0; color:#f4f5f7; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.check { color:var(--on); --icon:1.3em; margin:0 .25em }
+.check ::ng-deep svg { stroke-width:2.3 }
+.star { display:grid; place-items:center; flex:none; width:2em; height:2em; border-radius:.4em; color:#f4f5f7; --icon:1.3em }
+.star:hover { background:#ffffff1c }
+.star.on { color:#ffd21f }
+.star.on ::ng-deep svg { fill:currentColor }
+.rest { display:flex; align-items:center; gap:.5em; width:100%; height:2.3em; margin-top:.1em; padding:0 .6em; border-top:1px solid #ffffff30; color:#aeb6c2; font-size:.88em; --icon:1.15em }
+.rest:hover { color:#fff }
+.rest span { flex:1; text-align:left; opacity:.7 }
+
+.palette { width:min(268px,95vw); max-height:min(460px,75dvh,var(--panel-height,100dvh)); overflow:auto; padding:10px; }
+.palette strong { padding:10px 7px 5px; color:#9aa2af; font-size:11px }
+.palette button { display:inline-flex; align-items:center; gap:9px; min-height:30px; padding:3px 8px; border-radius:7px; font-size:var(--label,12px) }
+.palette button:enabled:hover { background:#ffffff14 }
+.palette button[aria-pressed=true] { color:var(--on) }
+.actions { display:grid; grid-template-columns:repeat(3,1fr); gap:2px }
+.actions ::ng-deep button { justify-content:center; border:0; background:none; color:inherit; font:inherit; font-size:var(--label,12px); cursor:pointer }
+.actions ::ng-deep button:disabled { opacity:.4; cursor:default }
+.actions ::ng-deep .wide { grid-column:span 2 }
+.row { display:flex }
+.row button:first-child { flex:1 }
+.pin { color:#8c94a1 }
+@media (pointer:coarse) {
+  .dock, .hint { --u:clamp(38px,4.6cqw,48px) }
+  .family:not(.on,.ring) .caret { position:static; width:20px; height:100%; opacity:1; --icon:17px }
+  .variant, .palette button { min-height:40px }
+  .variant .star { min-width:36px; min-height:36px }
+}

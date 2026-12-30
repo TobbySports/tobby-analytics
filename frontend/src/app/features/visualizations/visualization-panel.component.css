@@ -1,0 +1,62 @@
+:host {
+  display:block; height:var(--catalog-height, min(650px,75vh)); min-height:280px;
+  color:var(--ink,#f1f4f8); background:var(--surface,#191c22); color-scheme:dark;
+  font:400 var(--label,12px)/1.4 var(--font-ui,system-ui);
+  --line:var(--edge,#343a44); --sub:var(--muted,#adb6c5); --accent:var(--mint,#63edb0);
+  --well:var(--base,#101216); --icon:16px;
+}
+.catalog,.main { display:flex; flex-direction:column; min-height:0 }
+.catalog { height:100% }
+.main { flex:1 }
+.catalog-header { padding:10px 10px 0 }
+.filters,.search-box,.selection-actions,.selection-heading,.result-count,.preset-group,.row { display:flex; align-items:center; gap:5px }
+.search-box,.filters { min-width:0 }
+.search-box { background:var(--well); border:1px solid var(--line); border-radius:6px; color:var(--sub); padding-left:9px }
+.search-box:focus-within { border-color:var(--accent) }
+.filters { margin-top:7px }
+button, select, input {
+  box-sizing:border-box; max-width:100%; min-width:0; font:inherit; color:inherit;
+  background:var(--well); border:1px solid var(--line); border-radius:6px;
+  padding:4px 7px; margin:0; min-height:var(--control,32px)
+}
+button,select { cursor:pointer }
+button { display:inline-flex; align-items:center; justify-content:center; gap:5px; background:transparent; color:var(--sub) }
+button:disabled { cursor:default; opacity:.5 }
+button:enabled:hover { color:var(--ink,#fff); background:var(--hover,#303640) }
+button[aria-pressed=true]:not(.thumb,.favorite-mark) { color:var(--accent); background:var(--selected,#21463e) }
+.search { flex:1; border:none; background:transparent; padding-left:2px; outline:none; min-height:30px }
+.filters select,.selection-heading strong,.preset-group select { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.result-count { padding:3px 10px; color:var(--sub); font-size:var(--caption,11px); justify-content:space-between; min-height:22px }
+.result-count button,.selection-heading button { padding:2px; min-height:22px; border:none }
+.result-count button { color:var(--accent) }
+.grid {
+  flex:1 1 auto; min-height:0; display:grid; grid-template-columns:repeat(auto-fill,minmax(min(108px,100%),1fr));
+  align-content:start; align-items:start; gap:7px; padding:2px 10px 10px; margin:0; list-style:none;
+  overflow:auto; overscroll-behavior:contain
+}
+.card { position:relative; min-width:0 }
+.thumb { width:100%; display:block; text-align:left; padding:0; overflow:hidden; border-radius:7px; background:var(--raised,#23272f); color:inherit }
+.card[draggable=true] .thumb { cursor:grab }
+.card.selected .thumb { border-color:var(--accent); color:var(--accent); background:var(--selected,#21463e) }
+.preview { display:grid; place-items:center; aspect-ratio:16/9; position:relative; background:#090b0f; color:var(--sub); --icon:22px }
+.preview img { position:absolute; width:100%; height:100%; object-fit:contain }
+.name { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; margin:5px 6px; overflow:hidden; overflow-wrap:anywhere; white-space:normal; line-height:1.25 }
+.badge { position:absolute; left:4px; bottom:4px; padding:1px 4px; border-radius:4px; background:#292116f5; color:#ffd080; font-size:11px }
+.favorite-mark { position:absolute; top:3px; right:3px; width:24px; min-height:24px; padding:0; background:#17191ddd; border:none; font-size:16px }
+.favorite-mark[aria-pressed=true] { color:var(--favorite,#ffda62) }
+.empty,.more { grid-column:1/-1; text-align:center; padding:15px 0; color:var(--sub) }
+.selection,.save { border-top:1px solid var(--line); padding:6px 10px; overflow:auto; flex:none }
+.selection { background:var(--raised,#23272f); max-height:44% }
+.selection-heading { font-size:var(--body,13px) }
+.selection-actions,.row { flex-wrap:wrap; margin:6px 0 }
+.selection-actions .insert { flex:1 0 55%; border:none; color:var(--on-mint,#08281f); background:var(--accent); font-weight:600 }
+.selection-actions .insert:enabled:hover { background:var(--focus,#89f8ca); color:#08281f }
+.file-help,.unavailable-note { margin:3px 0; color:var(--sub); font-size:var(--caption,11px) }
+.unavailable-note { color:#ffd080 }
+.save summary { cursor:pointer; padding:3px 0; font-weight:600 }
+.save[open] { flex:1 }
+.main:has(.save[open]) > :is(.result-count,.grid,.selection) { display:none }
+.row { padding:6px 0; border-bottom:1px solid var(--line) }
+.row label { display:grid; gap:3px; flex:1 1 115px; min-width:0 }
+tb-message { margin:0 10px }
+@media(pointer:coarse) { .favorite-mark {width:34px; min-height:34px} }

@@ -5,6 +5,8 @@ import { Z_INDEX } from '../../constants/z-index.constants';
 import { BlockingPopupType, ComponentPopupType } from '../../models/blocking-popup/blocking-popup.model';
 import { BlockingPopupService, type ActionPopupContent, type BlockingPopupButton, type BlockingPopupData } from '../../services/blocking-popup.service';
 import { LanguageService, type Translation } from '../../services/language.service';
+import { PitchLimits, UsualPitch, isValidPitch, type PitchDimensions } from '../../services/pitch-size';
+import { StudioState } from '../../services/studio-state';
 import { ShortcutService } from '../../services/shortcut.service';
 
 /** Datos de la ventana de progreso (`ComponentPopupType.BlockingProgress`). */
@@ -23,6 +25,10 @@ export interface RenamePopupData {
   name: string;
   /** Texto del botón que confirma (por defecto «Renombrar»; «Crear» al crear algo nuevo). */
   action?: string;
+  /** Aclaración bajo el título. */
+  hint?: string;
+  /** Se puede dejar vacío. */
+  optional?: boolean;
 }
 
 /** Datos de «Ajustes de guardar clip» (`ComponentPopupType.SaveClipSettings`), en ms; devuelve `('ok', { preTime, postTime })`. */
@@ -38,6 +44,12 @@ export interface SharingSettingsPopupData {
   /** 'highest' … 'lowest'. */
   quality: string;
   hasAudio: boolean;
+}
+
+/** Datos de «Medidas de la cancha» (`ComponentPopupType.PitchSize`); devuelve `('ok', medidas)` o `('measure')` para medirla con el video. */
+export interface PitchSizePopupData extends PitchDimensions {
+  /** De dónde salieron las medidas. */
+  origin: string;
 }
 
 /** Contenido de las ventanas personalizadas (icono, título subrayado, descripciones con formato). */
@@ -57,7 +69,7 @@ interface CustomContent extends ActionPopupContent {
   selector: 'app-blocking-popup',
   template: `
     @if (popup(); as p) {
-      <div class="backdrop" [class.clear]="p.clearBackdrop" [style.z-index]="zIndex()">
+      <div class="backdrop" [class.studio-shell]="studio.enabled()" [class.clear]="p.clearBackdrop" [style.z-index]="zIndex()">
         <div #dialog class="dialog" [class.transparent]="p.transparent" role="dialog" aria-modal="true" aria-labelledby="blocking-title" aria-describedby="blocking-body" tabindex="-1">
           @if (p.isClosable) {
             <button type="button" class="x" aria-label="Cerrar" (click)="p.dismiss()">✕</button>
@@ -86,7 +98,7 @@ interface CustomContent extends ActionPopupContent {
                   <progress max="1" [value]="progress()" aria-label="Progreso"></progress>
                   <span class="percent">{{ (progress() * 100).toFixed(0) }} %</span>
                 } @else {
-                  <span class="spinner" role="progressbar" aria-label="Trabajando"></span>
+                  <span class="tb-spinner waiting" role="progressbar" aria-label="Trabajando"></span>
                 }
               </div>
               @if (progressData()?.cancel) {
@@ -96,10 +108,11 @@ interface CustomContent extends ActionPopupContent {
             @case ('rename') {
               <h2 id="blocking-title">{{ t(renameData()?.title || 'Renombrar') }}</h2>
               <form id="blocking-body" (submit)="$event.preventDefault(); confirmRename(p)">
+                @if (renameData()?.hint) { <p>{{ renameData()!.hint }}</p> }
                 <input aria-label="Nombre nuevo" data-default [value]="renameData()?.name ?? ''" (input)="renameValue.set($any($event.target).value)">
                 <div class="buttons">
                   <button type="button" (click)="p.dismiss()">Cancelar</button>
-                  <button type="submit" class="primary" [disabled]="!renameValue().trim()">{{ renameData()?.action || 'Renombrar' }}</button>
+                  <button type="submit" class="primary" [disabled]="!renameData()?.optional && !renameValue().trim()">{{ renameData()?.action || 'Renombrar' }}</button>
                 </div>
               </form>
             }
@@ -125,6 +138,25 @@ interface CustomContent extends ActionPopupContent {
                 <div class="buttons">
                   <button type="button" (click)="p.dismiss()">Cancelar</button>
                   <button type="submit" class="primary">Aceptar</button>
+                </div>
+              </form>
+            }
+            @case ('pitch-size') {
+              <h2 id="blocking-title">Medidas de la cancha</h2>
+              <form id="blocking-body" class="clip-settings" novalidate (submit)="$event.preventDefault(); confirmPitch(p)">
+                <p>{{ pitchData()?.origin }}</p>
+                <div class="pair">
+                  <label>Largo (m) <input type="number" [min]="pitchLimits.length[0]" [max]="pitchLimits.length[1]" step="0.1" data-default aria-label="Largo en metros" [value]="pitch().lengthM" (input)="patchPitch({ lengthM: +$any($event.target).value })"></label>
+                  <label>Ancho (m) <input type="number" [min]="pitchLimits.width[0]" [max]="pitchLimits.width[1]" step="0.1" aria-label="Ancho en metros" [value]="pitch().widthM" (input)="patchPitch({ widthM: +$any($event.target).value })"></label>
+                </div>
+                @if (!pitchValid()) {
+                  <p class="wrong" role="alert">El largo va de {{ pitchLimits.length[0] }} a {{ pitchLimits.length[1] }} m y el ancho, de {{ pitchLimits.width[0] }} a {{ pitchLimits.width[1] }} m. El largo es siempre mayor.</p>
+                }
+                <p class="note">Valen para todos los clips de este video. Al guardar, este se vuelve a calibrar si usaba otras; los demás las toman la próxima vez que los calibres.</p>
+                <div class="buttons">
+                  <button type="button" (click)="p.dismiss()">Cancelar</button>
+                  <button type="button" title="Recorre momentos de todo el video, mide la cancha otra vez y calibra este clip" (click)="p.dismiss('measure')">Medir con el video</button>
+                  <button type="submit" class="primary" [disabled]="!pitchValid()">Guardar</button>
                 </div>
               </form>
             }
@@ -165,13 +197,30 @@ interface CustomContent extends ActionPopupContent {
     .clip-settings label { display: block; margin: .4rem 0; }
     .clip-settings select { display: block; width: 100%; margin: 0; }
     .clip-settings .check input { width: auto; margin-right: .4rem; }
-    .spinner { display: block; width: 2rem; height: 2rem; margin: .75rem auto; border: 3px solid #cbd4d7; border-top-color: #164c44; border-radius: 50%; animation: spin .9s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+    .pair { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+    .note { font-size: .85rem; opacity: .8; }
+    .wrong { color: var(--danger, #b42318); }
+    /* En el estudio, con sus colores y sus medidas. */
+    .studio-shell {
+      & .dialog { padding: 20px 22px; background: #1b1f26; color: var(--ink); border: 1px solid #4a515d; border-radius: var(--radius-panel); box-shadow: 0 24px 64px #000b; font: 400 var(--body)/1.5 var(--font-ui); color-scheme: dark; }
+      & .dialog.transparent { background: #1b1f26e6; }
+      & h2 { font-size: var(--title); font-weight: 600; }
+      & .x { width: var(--compact); height: var(--compact); padding: 0; border-radius: var(--radius); cursor: pointer; }
+      & .x:hover, & .buttons button:enabled:hover { background: var(--hover); }
+      & .buttons { gap: var(--space-2); margin-top: 20px; }
+      & .buttons button { min-height: var(--control); padding: 0 var(--space-4); border: 1px solid var(--edge); border-radius: var(--radius); background: transparent; color: var(--ink); font: 500 var(--body)/1.2 var(--font-ui); cursor: pointer; }
+      & .buttons button:disabled { opacity: .45; cursor: default; }
+      & .buttons .primary, & .buttons .primary:enabled:hover { background: var(--mint); border-color: var(--mint); color: var(--on-mint); font-weight: 600; }
+      & .buttons .danger, & .buttons .danger:enabled:hover { background: #d0403a; border-color: #d0403a; color: #fff; }
+      & :is(input:not([type=checkbox]), select) { min-height: var(--control); padding: var(--space-1) var(--space-2); background: var(--base); color: var(--ink); border: 1px solid var(--edge); border-radius: var(--radius); font: inherit; }
+      & input[type=checkbox], & progress { accent-color: var(--mint); }
+    }
+    .waiting { display: block; --spinner: 2rem; margin: .75rem auto; color: var(--mint, #164c44); }
   `,
 })
 export class BlockingPopupComponent {
   private readonly _service = inject(BlockingPopupService);
+  protected readonly studio = inject(StudioState);
   private readonly _language = inject(LanguageService);
   private readonly _shortcuts = inject(ShortcutService);
   /** Los atajos los pausó esta ventana (se reanudan al cerrarla). */
@@ -185,6 +234,10 @@ export class BlockingPopupComponent {
   protected readonly progress = signal(0);
   protected readonly sharing = signal<SharingSettingsPopupData>({ layers: 'video-annotations', quality: 'medium', hasAudio: false });
   protected patchSharing(change: Partial<SharingSettingsPopupData>): void { this.sharing.update((value) => ({ ...value, ...change })); }
+  protected readonly pitchLimits = PitchLimits;
+  protected readonly pitch = signal<PitchDimensions>(UsualPitch);
+  protected patchPitch(change: Partial<PitchDimensions>): void { this.pitch.update((value) => ({ ...value, ...change })); }
+  protected readonly pitchValid = computed(() => isValidPitch(this.pitch()));
   protected readonly clipPre = signal(0);
   protected readonly clipPost = signal(0);
   protected readonly clipSettingsValid = computed(() => [this.clipPre(), this.clipPost()].every((v) => Number.isFinite(v) && v >= 0));
@@ -192,7 +245,7 @@ export class BlockingPopupComponent {
   private _shown: BlockingPopupData | null = null;
   private _progressSubscription: Subscription | null = null;
 
-  protected readonly kind = computed<'action' | 'progress' | 'rename' | 'clip-settings' | 'sharing-settings' | null>(() => {
+  protected readonly kind = computed<'action' | 'progress' | 'rename' | 'clip-settings' | 'sharing-settings' | 'pitch-size' | null>(() => {
     const p = this.popup();
     if (!p) return null;
     if (p.type !== BlockingPopupType.Component) return 'action';
@@ -200,12 +253,14 @@ export class BlockingPopupComponent {
     if (p.innerType === ComponentPopupType.Rename) return 'rename';
     if (p.innerType === ComponentPopupType.SaveClipSettings) return 'clip-settings';
     if (p.innerType === ComponentPopupType.SharingSettings) return 'sharing-settings';
+    if (p.innerType === ComponentPopupType.PitchSize) return 'pitch-size';
     return null;
   });
   protected readonly content = computed(() => (this.kind() === 'action' ? (this.popup()!.content as CustomContent) : null));
   protected readonly buttons = computed<BlockingPopupButton[]>(() => this.content()?.buttons ?? [{ id: 'ok', label: 'Aceptar', isDefault: true }]);
   protected readonly progressData = computed(() => (this.kind() === 'progress' ? (this.popup()!.data as BlockingProgressData) : null));
   protected readonly renameData = computed(() => (this.kind() === 'rename' ? (this.popup()!.data as RenamePopupData) : null));
+  protected readonly pitchData = computed(() => (this.kind() === 'pitch-size' ? (this.popup()!.data as PitchSizePopupData) : null));
 
   constructor() {
     // En captura, antes que los atajos de la app: con una ventana abierta no corren.
@@ -246,6 +301,8 @@ export class BlockingPopupComponent {
       }
       this.renameValue.set(this.renameData()?.name ?? '');
       if (this.kind() === 'sharing-settings') this.sharing.set({ ...(popup.data as SharingSettingsPopupData) });
+      const pitch = this.pitchData();
+      if (pitch) this.pitch.set({ lengthM: pitch.lengthM, widthM: pitch.widthM });
       if (this.kind() === 'clip-settings') {
         const data = popup.data as SaveClipSettingsPopupData;
         this.clipPre.set(data.preTime / 1000);
@@ -272,7 +329,11 @@ export class BlockingPopupComponent {
 
   protected confirmRename(popup: BlockingPopupData): void {
     const value = this.renameValue().trim();
-    if (value) popup.dismiss('ok', value);
+    if (value || this.renameData()?.optional) popup.dismiss('ok', value);
+  }
+
+  protected confirmPitch(popup: BlockingPopupData): void {
+    if (this.pitchValid()) popup.dismiss('ok', this.pitch());
   }
 
   protected confirmClipSettings(popup: BlockingPopupData): void {

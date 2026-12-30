@@ -15,6 +15,12 @@ export function formatTimeCodeText(timeCode: ReadonlyTimeCode, timeCodeEnd: Read
   return timeCode.toString(showHours, true, true, true);
 }
 
+/** «27:46:08» → minutos y segundos por un lado y fotograma por otro. */
+export function splitFrame(text: string): { time: string; frame: string } {
+  const at = text.lastIndexOf(':');
+  return { time: text.slice(0, at), frame: text.slice(at + 1) };
+}
+
 export function createTimeCodeText$(playback: Playback): Observable<string> {
   return playback.timeCodeState$.pipe(map((state) => formatTimeCodeText(state.timeCode, state.timeCodeEndFocus)));
 }

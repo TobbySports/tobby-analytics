@@ -580,6 +580,24 @@ describe('controladores', () => {
   });
 });
 
+describe('RenderEngine: dibujos fuera de su tiempo', () => {
+  it('no los actualiza, y al acercarse los pone al día antes de mostrarlos', () => {
+    const engine = createEngine();
+    const context = createContext(engine);
+    const [near, always] = ['cerca', 'siempre'].map((id) => { const box = new Box(context, id); box.create(); box.markAsReady(); return box; });
+    near.setAwakeRange({ start: 4000, end: 6000 });
+    const at = (timeCount: number) => { const before = [near.updates, always.updates]; engine.seek({ timeCount } as any); return [near.updates - before[0], always.updates - before[1]]; };
+    expect(at(1000)).toEqual([0, 1]);
+    expect(at(4000)).toEqual([1, 1]);
+    expect(at(6000)).toEqual([1, 1]);
+    expect(at(6001)).toEqual([0, 1]);
+    near.setAwakeRange(null);
+    expect(at(5000)).toEqual([0, 1]);
+    near.setAwakeRange(undefined);
+    expect(at(5000)).toEqual([1, 1]);
+  });
+});
+
 describe('RenderEngine.requestRender', () => {
   it('junta varias peticiones del mismo cuadro en un solo dibujo y se cancela al desmontar', () => {
     const frames: FrameRequestCallback[] = [];

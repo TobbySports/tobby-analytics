@@ -1,3 +1,4 @@
+import { simpleVisualizations } from './visualization-simple';
 import { VisualizationGroupType } from '../../features/visualizations/models/visualization-group.model';
 import { withTrackRoleColors } from '../factories/rendering/field-options.factory';
 import type { VideoComponentType } from '../models/rendering/video-component-type.model';
@@ -111,7 +112,10 @@ export function toBuiltinVisualization(data: BuiltinPresetData): BuiltinVisualiz
 /** Carga el catálogo (una sola vez). */
 let loading: Promise<readonly BuiltinVisualization[]> | null = null;
 export function loadBuiltinVisualizations(): Promise<readonly BuiltinVisualization[]> {
-  loading ??= import('./visualization-catalog.data').then((m) => m.BuiltinPresetsData.map(toBuiltinVisualization));
+  loading ??= import('./visualization-catalog.data').then((m) => {
+    const catalog = m.BuiltinPresetsData.map(toBuiltinVisualization);
+    return [...catalog, ...simpleVisualizations(catalog)];
+  });
   return loading;
 }
 

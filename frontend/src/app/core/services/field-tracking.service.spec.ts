@@ -2,9 +2,10 @@ import { TestBed } from '@angular/core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   FieldCalibrationMarginMs, FieldTrackingService, LongFieldCalibrationMs, fieldCalibrationRange, fieldCalibrationSequenceMs,
-  fieldCalibrationTimestamp, nearestEditableFieldFrame,
+  fieldCalibrationTimestamp,
 } from './field-tracking.service';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
+import { FieldCalibrationPlayer } from './rendering/binary-data/field-calibration-player';
 import type { FieldCalibrationFrame, LocalFieldCalibration } from './rendering/binary-data/local-field-calibration.model';
 
 function frame(timestamp: number, source: FieldCalibrationFrame['source'], observations: FieldCalibrationFrame['observations'] = []): FieldCalibrationFrame {
@@ -33,14 +34,22 @@ describe('field calibration editing time', () => {
     expect(fieldCalibrationTimestamp({ startMs: 1_000, endMs: 21_000 }, 500, 1_000)).toBe(1_500);
   });
 
-  it('loads the nearest observed anchor instead of an empty propagated frame at the clip end', () => {
+  it('empieza con los puntos medidos en ese cuadro o, si no hay, con los de la cancha que se ve', () => {
     const observation = [{ landmark: 'center-circle-left' as const, position_px: [640, 360] as [number, number], confidence: 0.9, source: 'automatic' as const }];
-    const file = calibration([
-      frame(19_000, 'automatic', observation),
-      frame(21_000, 'propagated'),
-    ]);
-    expect(nearestEditableFieldFrame(file, 21_000)?.timestamp_ms).toBe(19_000);
-    expect(nearestEditableFieldFrame(file, 21_000)?.observations).toHaveLength(1);
+    const file = calibration([frame(19_000, 'automatic', observation), frame(19_040, 'propagated')]);
+    const service = TestBed.inject(FieldTrackingService);
+    const target = { timeline: { medias: [{ id: 'm' }] } } as unknown as WorkspaceTimeline;
+    expect(service.editAt(target, 19_000)).toBeNull();
+    (service as unknown as { _setResult: (id: string, value: unknown) => void })._setResult('m', { file, player: new FieldCalibrationPlayer(file) });
+    const measured = service.editAt(target, 19_010)!;
+    expect(measured.sample).toEqual({ index: 450, timeMs: 19_000 });
+    expect(measured.frame?.observations).toHaveLength(1);
+    expect(measured.suggested).toEqual([]);
+    // Antes se cargaban los puntos de otro cuadro, corridos por el movimiento de la cámara.
+    const seen = service.editAt(target, 19_040)!;
+    expect(seen.frame?.source).toBe('propagated');
+    expect(seen.suggested).toContainEqual({ landmark: 'halfway-bottom', x: 52.5, y: 68 });
+    expect(service.editAt(target, 20_500)).toMatchObject({ sample: { index: 488 }, frame: null, suggested: [] });
   });
 });
 

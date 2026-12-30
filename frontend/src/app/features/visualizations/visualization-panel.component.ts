@@ -1,16 +1,19 @@
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import { MessageComponent } from '../../shared/ui/message.component';
+import { IconComponent } from '../../shared/ui/icon.component';
+import { Component, output, computed, effect, ElementRef, inject, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { shortcutMatches } from '../../core/libs/shortcuts';
+import { AutomatedTrackingDataService } from '../../core/services/automated-tracking-data.service';
 import { DrawingSessionService } from '../../core/services/rendering/drawing-session.service';
-import { ShowcaseService } from '../../core/services/showcase.service';
 import { BuiltinVisualization, VisualizationCategories } from '../../core/services/visualization-catalog';
 import { VisualizationThumbnailService } from '../../core/services/visualization-thumbnail.service';
-import { VisualizationPreset, VisualizationService } from '../../core/services/visualization.service';
+import { builtinUnavailableReason, VisualizationPreset, VisualizationService } from '../../core/services/visualization.service';
 import { VisualizationGroupType } from './models/visualization-group.model';
 
 /** Lo que se arrastra de una tarjeta al video. */
 export const PresetDragMime = 'application/x-tobby-preset';
 
-type Filter = 'all' | 'favorites' | 'showcase' | 'mine' | VisualizationGroupType | `group:${string}`;
+type Filter = 'all' | 'recent' | 'favorites' | 'showcase' | 'mine' | VisualizationGroupType | `group:${string}`;
 
 /**
  * Catálogo de visualizaciones: las incluidas por categoría y los presets
@@ -20,162 +23,18 @@ type Filter = 'all' | 'favorites' | 'showcase' | 'mine' | VisualizationGroupType
  */
 @Component({
   selector: 'app-visualization-panel',
-  imports: [FormsModule],
-  template: `
-    <section class="catalog" aria-label="Visualizaciones">
-      <div class="catalog-header">
-        <label class="search-label" for="visualization-search">Buscar visualización</label>
-        <!-- Escape y la «x» del campo lo vacían sin pasar por ngModel: se sigue al valor real. -->
-        <input id="visualization-search" class="search" type="search" placeholder="Buscar visualización" [ngModel]="query()" (ngModelChange)="query.set($event)"
-          (search)="query.set($any($event.target).value ?? '')" (keyup.escape)="query.set($any($event.target).value ?? '')">
-      </div>
-      <nav class="sidebar" aria-label="Categorías">
-        <button [attr.aria-pressed]="filter() === 'all'" (click)="filter.set('all')">Todo</button>
-        <button [attr.aria-pressed]="filter() === 'favorites'" (click)="filter.set('favorites')">★ Favoritos</button>
-        <button [attr.aria-pressed]="filter() === 'showcase'" (click)="filter.set('showcase')">▣ Presentación</button>
-        <hr>
-        @for (category of categories; track category.id) {
-          <button [attr.aria-pressed]="filter() === category.id" (click)="filter.set(category.id)">{{ category.name }}</button>
-        }
-        <hr>
-        <button [attr.aria-pressed]="filter() === 'mine'" (click)="filter.set('mine')">Mis presets</button>
-        @for (group of visualizations.groups(); track group.id) {
-          <button class="sub" [attr.aria-pressed]="filter() === 'group:' + group.id" (click)="filter.set($any('group:' + group.id))">{{ group.name }}</button>
-        }
-      </nav>
-      <div class="main">
-        <p class="result-count" aria-live="polite">{{ visible().length }} visualizaciones · {{ activeFilterName() }}</p>
-        @if (!visible().length) {
-          <p class="empty">{{ filter() === 'mine' && !query() ? 'Todavía no hay presets propios: selecciona dibujos y guárdalos abajo.' : 'Nada coincide con la búsqueda.' }}</p>
-        }
-        <ul class="grid" (scroll)="loadMore($event)">
-          @for (preset of displayed(); track preset.id) {
-            <li class="card" [class.selected]="selectedId() === preset.id" [class.unavailable]="isTracking(preset)" [attr.aria-selected]="selectedId() === preset.id" draggable="true" (dragstart)="dragStart($event, preset)">
-              <button class="thumb" (click)="select(preset)" (dblclick)="run(() => insert(preset))" [attr.aria-label]="'Seleccionar ' + preset.name" [attr.aria-pressed]="selectedId() === preset.id">
-                @if (thumbnails.images().get(preset.id); as image) {
-                  <img [src]="image" alt="" width="160" height="90" loading="lazy">
-                } @else {
-                  <span class="placeholder">{{ preset.name.slice(0, 1) }}</span>
-                }
-                @if (unavailable(preset); as reason) { <span class="badge" [title]="reason">{{ $any(preset).requiresTracking ? 'Seguimiento' : 'Cancha' }}</span> }
-                @if (visualizations.favoriteIds().has(preset.id)) { <span class="favorite-mark" aria-label="Favorito">★</span> }
-              </button>
-              <span class="name">{{ preset.name }}</span>
-            </li>
-          }
-        </ul>
-        @if (selected(); as preset) {
-          <div class="selection" aria-label="Visualización seleccionada">
-            <div class="selection-heading"><strong>{{ preset.name }}</strong><span>{{ description(preset) }}</span></div>
-            @if (unavailable(preset); as reason) { <p class="unavailable-note">{{ reason }}. Se podrá insertar cuando la secuencia lo tenga.</p> }
-            <div class="selection-actions">
-              <button [disabled]="!session.target() || isTracking(preset)" (click)="insertById(preset.id)">Añadir al vídeo</button>
-              <button [attr.aria-pressed]="visualizations.favoriteIds().has(preset.id)" (click)="toggleFavorite(preset.id)">{{ visualizations.favoriteIds().has(preset.id) ? '★ Favorito' : '☆ Favorito' }}</button>
-              <button [disabled]="isTracking(preset)" [attr.aria-pressed]="visualizations.showcaseIds().has(preset.id)" (click)="toggleShowcase(preset.id)">{{ visualizations.showcaseIds().has(preset.id) ? '▣ Presentación' : '□ Presentación' }}</button>
-              @if (!isBuiltin(preset)) {
-                <button (click)="renaming.set(preset.id)">Renombrar</button>
-                <button (click)="removeById(preset.id)">Quitar</button>
-              }
-            </div>
-            @if (renaming() === preset.id) {
-              <input class="rename" aria-label="Nombre del preset" [value]="preset.name" (keydown.enter)="finishRename(preset.id, $any($event.target).value, false)" (keydown.escape)="renaming.set(null)">
-            }
-            @if (!isBuiltin(preset)) {
-              <label class="preset-group">Grupo
-                <select [attr.aria-label]="'Grupo de ' + preset.name" [ngModel]="preset.groupId" (ngModelChange)="setGroup(preset.id, $event)">
-                  <option [ngValue]="null">Sin grupo</option>
-                  @for (group of visualizations.groups(); track group.id) { <option [ngValue]="group.id">{{ group.name }}</option> }
-                </select>
-              </label>
-            }
-          </div>
-        }
-        <details class="save">
-          <summary>Presets propios y archivos .tbbpreset</summary>
-          <p class="file-help">Guarda una selección para reutilizarla o transporta ajustes, grupos e imágenes entre proyectos y equipos con Tobby.</p>
-          <form class="row" (ngSubmit)="save()">
-            <label>Nombre <input name="presetName" [(ngModel)]="presetName" placeholder="Ej. Presión alta"></label>
-            <label>Grupo
-              <select name="presetGroup" [(ngModel)]="presetGroup">
-                <option [ngValue]="null">Sin grupo</option>
-                @for (group of visualizations.groups(); track group.id) { <option [ngValue]="group.id">{{ group.name }}</option> }
-              </select>
-            </label>
-            <button type="submit" [disabled]="!session.selection().length || !presetName.trim()">Guardar</button>
-          </form>
-          <div class="row">
-            <label>Nuevo grupo <input [(ngModel)]="groupName" name="groupName"></label>
-            <button [disabled]="!groupName.trim()" (click)="addGroup()">Crear grupo</button>
-            @if (currentGroup(); as group) {
-              @if (renaming() === group.id) {
-                <input aria-label="Nombre del grupo" [value]="group.name" (keydown.enter)="finishRename(group.id, $any($event.target).value, true)" (keydown.escape)="renaming.set(null)">
-              } @else {
-                <button (click)="renaming.set(group.id)">Renombrar grupo</button>
-              }
-              <button (click)="removeGroup(group.id)">Quitar grupo</button>
-              <button (click)="exportPresets(group.id)">Exportar grupo (.tbbpreset)…</button>
-            }
-          </div>
-          <div class="row">
-            <button (click)="importPresets()">Importar .tbbpreset…</button>
-            <button (click)="exportPresets(null)" [disabled]="!visualizations.presets().length">Exportar todos (.tbbpreset)…</button>
-            @if (notice()) { <span role="status">{{ notice() }}</span> }
-          </div>
-        </details>
-        @if (error()) { <p role="alert">{{ error() }}</p> }
-      </div>
-    </section>
-  `,
-  styles: `
-    :host { display: block; container-type: inline-size; color: #e2e8f0; }
-    .catalog { display: grid; grid-template-columns: minmax(8rem, 28%) minmax(0, 1fr); grid-template-rows: auto minmax(18rem, 1fr); background: #121b32; border-radius: .4rem; overflow: hidden; }
-    .catalog-header { grid-column: 1 / -1; padding: .65rem; background: #0b1222; }
-    .search-label { display: block; font-size: .78rem; margin-bottom: .3rem; color: #b9c9d8; }
-    .search { width: 100%; box-sizing: border-box; margin: 0; background: #111b30; color: #fff; border: 1px solid #33445e; border-radius: .25rem; padding: .42rem .55rem; }
-    .sidebar { display: flex; flex-direction: column; gap: .1rem; background: #0b1222; padding: .35rem; max-height: 36rem; overflow: auto; }
-    .sidebar button { text-align: left; background: none; border: none; color: #e2e8f0; padding: .42rem .55rem; margin: 0; border-radius: .2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .sidebar button:hover, .thumb:hover { background-color: #1a3045; }
-    .sidebar button.sub { padding-left: 1.1rem; font-size: .9rem; }
-    .sidebar button[aria-pressed='true'] { background: #087c87; color: #fff; }
-    .sidebar hr { border: none; border-top: 1px solid #334155; margin: .3rem 0; width: 100%; }
-    .main { min-width: 0; display: flex; flex-direction: column; gap: .5rem; padding: .6rem; }
-    .result-count { margin: 0; color: #a9bbcd; font-size: .78rem; }
-    .file-help { margin: .35rem 0; color: #a9bbcd; font-size: .82rem; }
-    .grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); grid-auto-rows: max-content; align-content: start; gap: .5rem; max-height: 25rem; overflow: auto; }
-    .card { min-width: 0; padding: .2rem; border: 1px solid transparent; border-radius: .3rem; color: #f8fafc; cursor: grab; }
-    .card.selected { background: #163448; border-color: #22b4c0; }
-    .card.unavailable { opacity: .7; }
-    .thumb { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 9; padding: 0; margin: 0; border: none; border-radius: .2rem; background: #090e18; cursor: pointer; overflow: hidden; }
-    .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
-    .placeholder { color: #74869a; font-size: 1.6rem; }
-    .badge, .favorite-mark { position: absolute; top: .2rem; font-size: .65rem; padding: .1rem .3rem; border-radius: .2rem; }
-    .badge { left: .2rem; background: #f59e0b; color: #111; }
-    .favorite-mark { right: .2rem; background: #192335; color: #ffd65c; }
-    .name { display: block; padding: .3rem .1rem .1rem; font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .selection { background: #0c1627; border: 1px solid #263d55; border-radius: .3rem; padding: .5rem; }
-    .selection-heading { display: flex; flex-direction: column; gap: .15rem; font-size: .85rem; }
-    .selection-heading span { color: #adc0d2; }
-    .selection-actions { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .45rem; }
-    .selection-actions button { margin: 0; font-size: .8rem; }
-    .selection-actions button[aria-pressed='true'] { color: #ffd65c; border-color: #d5a52b; }
-    .unavailable-note { margin: .35rem 0; color: #fbbf24; font-size: .8rem; }
-    .preset-group, .rename { margin-top: .4rem; width: 100%; }
-    .empty { opacity: .8; }
-    .row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: end; }
-    label { display: flex; flex-direction: column; gap: .2rem; }
-    @container (max-width: 24rem) {
-      .catalog { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(18rem, 1fr); }
-      .sidebar { flex-direction: row; gap: .25rem; overflow-x: auto; overflow-y: hidden; max-height: none; }
-      .sidebar hr { display: none; }
-      .sidebar button { flex: 0 0 auto; padding: .3rem .5rem; }
-      .grid { grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); }
-    }
-  `,
+  imports: [FormsModule, IconComponent, MessageComponent],
+  templateUrl: './visualization-panel.component.html',
+  styleUrl: './visualization-panel.component.css',
 })
 export class VisualizationPanelComponent {
   protected readonly visualizations = inject(VisualizationService);
   protected readonly session = inject(DrawingSessionService);
-  protected readonly showcase = inject(ShowcaseService);
+  private readonly tracking = inject(AutomatedTrackingDataService);
+  private readonly scene = this.visualizations.observeScene(this.session);
+  readonly inserted = output<void>();
+  protected readonly busy = signal(false);
+  private readonly grid = viewChild<ElementRef<HTMLUListElement>>('grid');
   protected readonly thumbnails = inject(VisualizationThumbnailService);
   protected readonly categories = VisualizationCategories;
   protected readonly filter = signal<Filter>('all');
@@ -198,7 +57,17 @@ export class VisualizationPanelComponent {
     const mine = this.visualizations.presets();
     const all = [...this.visualizations.builtins(), ...mine];
     let list: readonly (VisualizationPreset | BuiltinVisualization)[];
-    if (filter === 'all') list = all;
+    if (filter === 'all' || filter === 'recent') {
+      const recent = this.visualizations.recentIds();
+      const favorites = this.visualizations.favoriteIds();
+      const rank = (id: string) => {
+        if (filter === 'all' && favorites.has(id)) return -1;
+        const index = recent.indexOf(id);
+        return index < 0 ? recent.length : index;
+      };
+      list = (filter === 'all' ? all : all.filter(p => recent.includes(p.id)))
+        .sort((a, b) => rank(a.id) - rank(b.id));
+    }
     else if (filter === 'favorites') list = all.filter((p) => this.visualizations.favoriteIds().has(p.id));
     else if (filter === 'showcase') list = all.filter((p) => this.visualizations.showcaseIds().has(p.id));
     else if (filter === 'mine') list = mine;
@@ -209,32 +78,79 @@ export class VisualizationPanelComponent {
       const at = (p: BuiltinVisualization) => p.categoryOrder[category] ?? Number.MAX_SAFE_INTEGER;
       list = this.visualizations.builtins().filter((p) => p.categories.includes(category)).sort((a, b) => at(a) - at(b));
     }
-    const query = normalize(this.query());
-    return query ? list.filter((p) => normalize(`${p.name} ${'description' in p ? p.description : ''}`).includes(query)) : list;
+    const words = normalize(this.query()).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    return words.length ? list.filter(p => {
+      const name = normalize(p.name);
+      const text = name + ('description' in p ? ' ' + normalize(p.description) : '');
+      return words.every(word => text.includes(word));
+    }) : list;
   });
   protected readonly displayed = computed(() => this.visible().slice(0, this.pageSize()));
   protected readonly selected = computed(() => this.visible().find((preset) => preset.id === this.selectedId()) ?? null);
-  protected readonly activeFilterName = computed(() => {
-    const filter = this.filter();
-    if (filter === 'all') return 'Todo';
-    if (filter === 'favorites') return 'Favoritos';
-    if (filter === 'showcase') return 'Presentación';
-    if (filter === 'mine') return 'Mis presets';
-    if (filter.startsWith('group:')) return this.currentGroup()?.name ?? 'Grupo';
-    return this.categories.find((category) => category.id === filter)?.name ?? 'Todo';
+  protected readonly isDrawable = computed(() => {
+    const preset = this.selected();
+    return !!preset && !!this.visualizations.drawingToolFor(preset.id);
   });
+  protected readonly emptyMessage = computed(() => {
+    if (this.query()) return 'No hay resultados con esos filtros.';
+    switch (this.filter()) {
+      case 'mine': return 'Selecciona dibujos en el vídeo y guárdalos en Presets propios.';
+      case 'favorites': return 'Usa la estrella de una visualización para guardarla aquí.';
+      case 'recent': return 'Aquí aparecerán las últimas visualizaciones que uses.';
+      case 'showcase': return 'Selecciona una visualización y activa Usar en presentación.';
+      default: return 'No hay visualizaciones en esta categoría.';
+    }
+  });
+
+  protected quickFilter(filter: Filter): void {
+    this.filter.set(this.filter() === filter ? 'all' : filter);
+  }
 
   constructor() {
     // Dibuja solo las miniaturas cargadas en la lista. El resto se pide al desplazarse.
-    effect(() => this.displayed().forEach((preset) => this.thumbnails.request(preset)));
-    effect(() => { this.filter(); this.query(); this.pageSize.set(18); });
+    effect(() => {
+      const page = this.displayed();
+      untracked(() => this.thumbnails.prioritize(page));
+    });
+    effect(() => {
+      this.filter();
+      this.query();
+      this.pageSize.set(18);
+      const grid = this.grid()?.nativeElement;
+      if (grid) grid.scrollTop = 0;
+    });
+  }
+
+  private readonly files = viewChild<ElementRef<HTMLDetailsElement>>('files');
+  private readonly groupField = viewChild<ElementRef<HTMLInputElement>>('groupField');
+
+  /** Teclas del panel mientras se usa, como Metrica. La F general es pantalla completa: aquí marca el favorito. */
+  protected key(event: KeyboardEvent): void {
+    if (event.repeat || (event.target as HTMLElement).closest('input, textarea, select')) return;
+    const preset = this.selected();
+    const openFiles = () => { const files = this.files()?.nativeElement; if (files) files.open = true; };
+    let action: (() => void) | null = null;
+    if (preset && shortcutMatches('V', event)) action = () => this.insertById(preset.id);
+    else if (preset && shortcutMatches('F', event)) action = () => this.toggleFavorite(preset.id);
+    else if (shortcutMatches('CmdOrCtrl+Shift+N', event)) action = () => { openFiles(); this.groupField()?.nativeElement.focus(); };
+    else if (shortcutMatches('CmdOrCtrl+Shift+I', event)) action = () => { openFiles(); void this.importPresets(); };
+    // Como sus botones: el grupo abierto o, si no hay, todos.
+    else if (shortcutMatches('CmdOrCtrl+Shift+E', event) && this.visualizations.presets().length) action = () => { openFiles(); void this.exportPresets(this.currentGroup()?.id ?? null); };
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    action();
   }
 
   protected loadMore(event: Event): void {
     const list = event.target as HTMLElement;
     if (list.scrollTop + list.clientHeight >= list.scrollHeight - 80 && this.pageSize() < this.visible().length) {
-      this.pageSize.update((size) => size + 18);
+      this.more();
     }
+  }
+
+  protected more(): void {
+    this.pageSize.update(size => size + 18);
   }
 
   protected select(preset: VisualizationPreset): void {
@@ -248,19 +164,21 @@ export class VisualizationPanelComponent {
 
   /** Por qué no se puede usar (calibración o seguimiento que falta), o null. */
   protected unavailable(preset: VisualizationPreset): string | null {
-    return this.visualizations.unavailableReason(preset.id, this.session.target(), this.session.currentTime());
+    return this.isBuiltin(preset) ? builtinUnavailableReason(preset, this.scene()) : null;
   }
 
   protected isTracking(preset: VisualizationPreset): boolean {
     return this.unavailable(preset) !== null;
   }
 
-  protected description(preset: VisualizationPreset): string {
-    return this.isBuiltin(preset) ? preset.description : `${preset.items.length} dibujo${preset.items.length === 1 ? '' : 's'}`;
-  }
+  protected readonly measureNotice = computed(() => {
+    const preset = this.selected();
+    return preset && !this.scene().hasCalibration
+      ? this.visualizations.measureNotice(preset.id, this.session.target(), this.session.currentTime()) : null;
+  });
 
   protected insert(preset: VisualizationPreset): void {
-    if (this.isTracking(preset)) return;
+    if (this.busy() || this.isTracking(preset)) return;
     const target = this.session.target();
     const tool = this.visualizations.drawingToolFor(preset.id);
     if (target && tool) {
@@ -269,9 +187,16 @@ export class VisualizationPanelComponent {
       return;
     }
     if (target) {
-      void this.visualizations.insertPresetInteractive(preset.id, target, this.session.currentTime(), this.session.aspect()).then((ids) => {
-        if (ids.length) this.session.select(ids);
-      }).catch((error: unknown) => this.run(() => { throw error; }));
+      const workspaceId = target.workspace.id;
+      const timelineId = target.timeline._id;
+      this.busy.set(true);
+      void this.visualizations.insertPresetInteractive(preset.id, target, this.session.currentTime(), this.session.aspect()).then(ids => {
+        const current = this.session.target();
+        if (!ids.length || current?.workspace.id !== workspaceId || current?.timeline._id !== timelineId) return;
+        this.session.select(ids);
+        if (this.tracking.result(current.timeline.medias[0]?.id)) this.session.pickLinked(ids);
+        if (this.selectedId() === preset.id) this.inserted.emit();
+      }).catch((error: unknown) => this.run(() => { throw error; })).finally(() => this.busy.set(false));
     }
   }
 
@@ -307,9 +232,13 @@ export class VisualizationPanelComponent {
         changed = false;
         for (const item of items) if (item.parentId && ids.has(item.parentId) && !ids.has(item._id)) { ids.add(item._id); changed = true; }
       }
-      this.visualizations.savePreset(this.presetName, items.filter((item) => ids.has(item._id)), this.presetGroup);
+      const id = this.visualizations.savePreset(this.presetName, items.filter(item => ids.has(item._id)), this.presetGroup);
       this.presetName = '';
+      this.query.set('');
       this.filter.set('mine');
+      this.selectedId.set(id);
+      const files = this.files()?.nativeElement;
+      if (files) files.open = false;
     });
   }
 
@@ -324,6 +253,7 @@ export class VisualizationPanelComponent {
   protected readonly notice = signal('');
 
   protected async exportPresets(groupId: string | null): Promise<void> {
+    this.error.set('');
     this.notice.set('');
     try {
       const count = await this.visualizations.exportPresets(groupId);
@@ -334,11 +264,13 @@ export class VisualizationPanelComponent {
   }
 
   protected async importPresets(): Promise<void> {
+    this.error.set('');
     this.notice.set('');
     try {
       const count = await this.visualizations.importPresets();
       if (count) {
         this.notice.set(`${count} preset(s) importados desde .tbbpreset`);
+        this.query.set('');
         this.filter.set('mine');
       }
     } catch (error) {
@@ -349,6 +281,7 @@ export class VisualizationPanelComponent {
   protected removeGroup(id: string): void {
     this.run(() => {
       this.visualizations.removeGroup(id);
+      if (this.presetGroup === id) this.presetGroup = null;
       this.filter.set('mine');
     });
   }

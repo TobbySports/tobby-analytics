@@ -1,0 +1,85 @@
+/* Proyecto. La tabla sigue gestionando el árbol, el orden y las filas virtuales. */
+.studio-shell .organizer {
+  gap: var(--space-1);
+  & header { gap: var(--space-1); }
+  & .title { color: var(--ink); letter-spacing: -.02em; }
+  & .icon { color: var(--muted); }
+  & .icon.new { color: var(--mint); background: color-mix(in srgb, var(--mint) 10%, transparent); }
+  & .icon.new:enabled:hover { background: var(--selected); color: var(--mint); }
+  & .search-box { margin: var(--space-1) 2px 0; color: var(--muted); }
+  & .search { width: 0; flex: 1; font-size: var(--label); }
+  & .search-box:focus-within { color: var(--mint); }
+  & .path-row { color: var(--muted); }
+  & .path { opacity: 1; }
+  & .empty { color: var(--muted); }
+  & .empty button[tbButton] { background: var(--selected); color: var(--mint); }
+  & .empty button[tbButton]:hover { background: var(--hover); }
+}
+
+.studio-shell .organizer app-table {
+  & .table { border: 0; background: transparent; border-radius: var(--radius); }
+  /* Mantener intacta la altura de fila que usa la virtualización. */
+  @supports (height: round(down, 100%, 1px)) {
+    & .table:not([aria-rowcount="0"]) .scroll {
+      --fixed: calc(var(--compact) + 7px);
+      flex: none;
+      height: min(100%, calc(var(--fixed) + round(down, 100% - var(--fixed), var(--table-row-height))));
+      scroll-padding-top: var(--compact);
+      scroll-snap-type: y proximity;
+    }
+    & .row { scroll-snap-align: start; }
+  }
+  & .row .name { gap: .38em; font-size: .94em; }
+  & .table[aria-rowcount="0"] .header { display: none; }
+  & .table[aria-rowcount="0"] .body { min-height: 100%; display: grid; place-items: center; }
+  & .table:focus-visible { outline: 1px solid var(--focus); }
+  & .header { background: var(--surface); border: 0; }
+  & .header .header-cell {
+    box-sizing: border-box; height: var(--compact); border: 0; padding-inline: var(--space-2);
+    color: var(--muted); font: 500 var(--caption)/1 var(--font-ui);
+  }
+  & .header-cell.sortable:hover { background: var(--raised); color: var(--ink); }
+  & .header-cell .arrow { color: var(--mint); }
+  & .header-cell:hover .resize { background: linear-gradient(var(--edge),var(--edge)) center / 1px 55% no-repeat; }
+  & .header-cell .resize:hover { background-color: var(--selected); }
+  & .row {
+    border: 0; border-radius: var(--radius);
+    transition: background-color var(--motion);
+  }
+  /* Solo nombre y duración: la fila mide lo que el panel y un nombre largo se recorta. */
+  &.fit :is(.header, .row) { width: 100%; }
+  & .cell { padding-inline: var(--space-2); }
+  & .cell[data-column=name] { padding-right: 0; }
+  & .header .header-cell[data-column=editableLength], & .cell[data-column=editableLength] {
+    justify-content: flex-end; padding-inline: 2px var(--space-2);
+  }
+  & .header-cell[data-column=fps] { justify-content: flex-end; }
+  & .header-cell[data-column=color], & .cell[data-column=color] { justify-content: center; }
+  & .cell .swatch { margin-inline: auto; }
+  & .cell[data-column=editableLength] {
+    color: var(--muted); font-size: .92em; font-variant-numeric: tabular-nums;
+  }
+  & .kind { color: var(--muted); }
+  & .kind.container { color: var(--favorite); }
+  & .kind.coding { color: #bca7fa; }
+  & .kind.tactical-board { color: var(--mint); }
+  & .kind.slide { color: #91c5ff; }
+  & .kind.warning, & .row.warning { color: var(--favorite); }
+  & .kind.error, & .row.error { color: var(--danger); }
+  & .row:hover { background: var(--raised); }
+  & .row.hovered { outline: 1px solid var(--edge); outline-offset: -1px; }
+  & .row.selected { background: var(--selected); }
+  & .row.active {
+    background: color-mix(in srgb, var(--mint) 9%, transparent);
+    box-shadow: inset 3px 0 var(--mint); outline: 0;
+  }
+  & .row.active.selected { background: var(--selected); }
+  & .row.active:not(.error,.warning) .name { color: var(--mint); font-weight: 600; }
+  & .row.active .kind.video:not(.error,.warning) { color: var(--mint); }
+  & .row:is(.selected,.active) .cell[data-column=editableLength] { color: var(--ink); }
+  & .row.drop-center { outline: 2px solid var(--mint); outline-offset: -2px; }
+  & .row:is(.drop-above,.drop-below)::after { background: var(--mint); }
+  & .cell app-inline-text-edit input.edit {
+    height: calc(var(--table-row-height) - 4px); padding: 0 3px; border-color: var(--focus);
+  }
+}

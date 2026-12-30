@@ -8,6 +8,7 @@ import { generateObjectId } from '../../utils/object-id.utils';
 import { AnimationType } from '../../models/rendering/animations/animation-type.model';
 import type { ReadonlyTimeCode } from '../playback/playback.class';
 import type { AnimatableRenderer, RendererAnimation, RendererAnimationEngine } from './animations/renderer-animation-engine';
+import type { AwakeRange } from './awake-range';
 import type { EngineRenderer, RenderEngine } from './render-engine';
 import { InputOrder, RendererUserData, RenderingCanvasType, RenderingType } from './rendering.model';
 
@@ -38,6 +39,8 @@ export interface RenderingContext {
   getTimelineInfo?(): { name: string; notes: string; tags: readonly string[] } | null;
   /** Unidades elegidas en los ajustes (los textos con `default-` las usan, como la referencia). */
   getUnits?(): { speedUnit: import('../../models/units.model').SpeedType; distanceUnit: import('../../models/units.model').DistanceType };
+  /** Lo que muestra un texto donde falta una medida (por defecto «–»). */
+  readonly noMeasureText?: string;
   /** Transiciones de este lienzo (sin motor, los objetos no se animan). */
   readonly animationEngine?: RendererAnimationEngine;
   /**
@@ -146,6 +149,7 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
   private _localOpacity = 1.0;
   private _ancestorsOpacity = 1.0;
   private _updateIsDirty = false;
+  private _awakeRange: AwakeRange | null | undefined = undefined;
   private _hierarchyIsDirty = false;
   private _opacityIsDirty = false;
   private _media: TimelineMedia | null;
@@ -290,6 +294,16 @@ export abstract class BaseObjectRenderer<TOptions extends BaseRendererOptions = 
     this._state = RendererState.Destroyed;
     this._areResourcesReady$.complete();
     this.markRenderAsDirty();
+  }
+
+  /** Cuándo hay que actualizarlo; `undefined`, siempre; `null`, nunca (no se ve en ningún momento). */
+  setAwakeRange(range: AwakeRange | null | undefined): void {
+    this._awakeRange = range;
+  }
+
+  isAsleep(time: number): boolean {
+    const range = this._awakeRange;
+    return range === null || (range !== undefined && (time < range.start || time > range.end));
   }
 
   /** Actualiza al tiempo del reproductor (si esta listo). */

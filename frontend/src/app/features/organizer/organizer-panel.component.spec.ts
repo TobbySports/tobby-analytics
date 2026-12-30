@@ -1,3 +1,4 @@
+import { DatabaseType } from '../../core/models/database/database-type.model';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TimelineType } from '../../core/models/database/timeline.model';
 import { TestBed } from '@angular/core/testing';
@@ -24,7 +25,7 @@ import { UndoRedoService } from '../../core/services/undo-redo.service';
 import type { OrganizerElement } from '../../core/utils/organizer/organizer-item.utils';
 import { isSourceTimeline, linkMismatch, trimmedPath, trimRange, VideoConversionService } from '../../core/services/export/video-conversion.service';
 import { FileDialogService } from '../../core/services/file-dialog.service';
-import { OrganizerPanelComponent, organizerColorWithOpacity, organizerIcon, organizerNothingToShow, parseTagsText, type OrganizerRow } from './organizer-panel.component';
+import { OrganizerPanelComponent, clipMinute, organizerColorWithOpacity, organizerDuration, organizerIcon, organizerNothingToShow, parseTagsText, type OrganizerRow } from './organizer-panel.component';
 
 describe('color del organizador', () => {
   it('conserva color y opacidad en hexadecimal CSS', () => {
@@ -320,7 +321,10 @@ describe('OrganizerPanel: pestañas de proyecto (como la referencia)', () => {
     panel.closeWorkspace.subscribe(() => emitted.push('cerrar'));
     panel.closeTab.subscribe(() => emitted.push('cerrar-pestaña'));
     let menu = menuOf(() => (panel as any).openPanelMenu(new MouseEvent('click')));
-    expect(menu.ids).toEqual(['open-workspace', 'new-workspace', 'close-workspace', 'new-workspace-tab', 'open-workspace-tab', 'reveal-workspace']);
+    expect(menu.ids.slice(0, 6)).toEqual(['open-workspace', 'new-workspace', 'close-workspace', 'new-workspace-tab', 'open-workspace-tab', 'reveal-workspace']);
+    // Después, reproducir, exportar y cómo se ve la lista (antes repartidos en otros botones).
+    expect(menu.ids).toEqual(expect.arrayContaining(['play-full-screen', 'export', 'all-columns', 'text-size']));
+    expect(menu.ids).not.toContain('close-tab');
     for (const id of ['open-workspace', 'new-workspace', 'close-workspace', 'new-workspace-tab', 'open-workspace-tab']) menu.choose(id);
     (panel as any).tabCount = () => 2;
     menu = menuOf(() => (panel as any).openPanelMenu(new MouseEvent('click')));
@@ -348,9 +352,9 @@ describe('OrganizerPanel: utilidades', () => {
     expect(organizerNothingToShow([{ visible: false }], false)).toBe(true);
     expect(organizerNothingToShow([{ visible: false }], true)).toBe(false);
     expect(parseTagsText(' a, ,b ,')).toEqual(['a', 'b']);
-    expect(organizerIcon({ kind: 'video', error: true, warning: false })).toBe('⛔');
-    expect(organizerIcon({ kind: 'video', error: false, warning: true })).toBe('⚠');
-    expect(organizerIcon({ kind: 'container', error: false, warning: false })).toBe('📁');
+    expect(organizerIcon({ kind: 'video', error: true, warning: false })).toBe('missing');
+    expect(organizerIcon({ kind: 'video', error: false, warning: true })).toBe('warning');
+    expect(organizerIcon({ kind: 'container', error: false, warning: false })).toBe('folder');
   });
 });
 
@@ -576,5 +580,17 @@ describe('OrganizerPanel: como el organizador de referencia', () => {
     const row = rows().find((r) => r._id === x._id)!;
     expect(panel.rowDisabled(row)).toBe(true);
     expect(panel.canPlay([row.element])).toBe(false);
+  });
+});
+
+describe('Duración y minuto de un clip', () => {
+  it('por debajo de un segundo da décimas, y nunca 0', () => {
+    expect([0, 40, 400, 990, 1_000, 33_640, 5_810_000].map(organizerDuration)).toEqual(['—', '0,1 s', '0,4 s', '0,9 s', '00:01', '00:33', '1:36:50']);
+  });
+
+  it('un recorte dice en qué minuto del partido empieza; el partido entero, no', () => {
+    const clip = { type: DatabaseType.Timeline, sourceId: 'partido', start: 0, startOffset: 1_666_160 } as unknown as Parameters<typeof clipMinute>[0];
+    expect(clipMinute(clip)).toBe('27:46');
+    expect(clipMinute({ ...clip, sourceId: null } as typeof clip)).toBe('');
   });
 });

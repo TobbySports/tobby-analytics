@@ -1,5 +1,7 @@
+import { MessageComponent } from '../../../shared/ui/message.component';
 import { Component, computed, inject, input } from '@angular/core';
 import { CodingService } from '../../../core/services/coding/coding.service';
+import { BlockingPopupService } from '../../../core/services/blocking-popup.service';
 import { CodingTagInsertionMode } from '../../../core/models/database/coding-tag.model';
 import { shortcutFromKey } from './code-settings.component';
 
@@ -10,6 +12,7 @@ import { shortcutFromKey } from './code-settings.component';
  */
 @Component({
   selector: 'app-tag-settings',
+  imports: [MessageComponent],
   template: `
     @if (tag(); as t) {
       <section class="tag-settings" aria-label="Ajustes de etiqueta">
@@ -24,23 +27,23 @@ import { shortcutFromKey } from './code-settings.component';
           <select [value]="t.groupId ?? ''" (change)="setGroup($any($event.target).value)">
             <option value="">Sin grupo</option>
             @for (g of _coding.tagGroups(); track g._id) {
-              <option [value]="g._id">{{ g.name }}</option>
+              <option [value]="g._id" [selected]="g._id === (t.groupId ?? '')">{{ g.name }}</option>
             }
             <option value="__new__">Nuevo grupo…</option>
           </select>
         </label>
         <label>Inserción
           <select [value]="insertionType()" (change)="_coding.updateTagOptions(tagId(), { insertionType: { selected: $any($event.target).value } })">
-            <option [value]="before">Antes del código</option>
-            <option [value]="after">Después del código</option>
-            <option [value]="always">Siempre activa</option>
+            <option [value]="before" [selected]="before === insertionType()">Antes del código</option>
+            <option [value]="after" [selected]="after === insertionType()">Después del código</option>
+            <option [value]="always" [selected]="always === insertionType()">Siempre activa</option>
           </select>
         </label>
         <label>Atajo
           <input type="text" readonly placeholder="Atajo" [value]="shortcut()" (keydown)="captureShortcut($event)"
                  title="Pulsa las teclas · Retroceso para borrar">
         </label>
-        @if (shortcutError()) { <p role="alert" class="error">{{ shortcutError() }}</p> }
+        <tb-message [text]="shortcutError()"/>
       </section>
     }
   `,
@@ -48,12 +51,12 @@ import { shortcutFromKey } from './code-settings.component';
     .tag-settings { display: grid; gap: .45rem; padding: .3rem 0; }
     h3 { margin: .4rem 0 0; font-size: .95rem; }
     label { display: grid; grid-template-columns: 9rem 1fr; align-items: center; gap: .5rem; }
-    .error { margin: 0; color: #b42318; }
   `,
 })
 export class TagSettingsComponent {
   readonly tagId = input.required<string>();
   protected readonly _coding = inject(CodingService);
+  private readonly _popups = inject(BlockingPopupService);
 
   protected readonly before = CodingTagInsertionMode.BeforeCode;
   protected readonly after = CodingTagInsertionMode.AfterCode;
@@ -87,10 +90,10 @@ export class TagSettingsComponent {
     this._coding.renameTag(this.tagId(), name);
   }
 
-  protected setGroup(value: string): void {
+  protected async setGroup(value: string): Promise<void> {
     if (value === '__new__') {
-      const name = window.prompt('Nombre del grupo', 'Nuevo grupo');
-      if (!name?.trim()) return;
+      const name = await this._popups.askText('Nuevo grupo de etiquetas', 'Nuevo grupo', { action: 'Crear' });
+      if (!name) return;
       const groupId = this._coding.addTagGroup(name);
       this._coding.setTagGroup(this.tagId(), groupId);
     } else {

@@ -5,6 +5,7 @@ import { validateCalibrationFile } from './binary-data/local-field-calibration-q
 import type { LocalFieldCalibration } from './binary-data/local-field-calibration.model';
 import { Lens } from './lens';
 import { idealArea } from './lens-pass';
+import { PitchOptics } from './pitch-optics';
 import { GpuRenderer, RenderEngine } from './render-engine';
 import { fieldCalibrationCamera } from './tracking/field-calibration.camera';
 import { fieldCalibrationVertices } from './tracking/field-calibration.overlay';
@@ -37,25 +38,25 @@ const canvasLens = (k: number) => new Lens(k, 8 / 9, 0.5, 8 / 9);
 
 function calibrate(engine: RenderEngine, k: number): void {
   engine.setCamera2dSettings({ x: 8 / 9, y: 0.5 }, 1);
-  engine.setCalibratedCamera3d(fieldCalibrationCamera(projection, { width: 1280, height: 720 }, 105, rect, engine.getCamera2d()), k ? canvasLens(k) : null);
+  engine.setCalibratedCamera3d(fieldCalibrationCamera(projection, { width: 1280, height: 720 }, 105, rect, engine.getCamera2d()), k ? new PitchOptics(canvasLens(k), null) : null);
 }
 
 describe('Lens', () => {
   it('quitar y poner la curvatura son inversas, y muy lejos no se dobla hacia el centro', () => {
-    for (const k of [-0.08, -0.035, 0.05]) {
-      const lens = Lens.forVideo(k, 1280, 720)!;
+    for (const [k, k2] of [[-0.08, 0], [-0.035, 0], [0.05, 0], [0.156, -0.085], [-0.04, 0.004]]) {
+      const lens = Lens.forVideo(k, 1280, 720, k2);
       for (const [x, y] of [[0, 0], [1279, 719], [640, 360], [100, 600]]) {
         const ideal = lens.undistort(x, y);
         const back = lens.distort(ideal.x, ideal.y);
         expect(Math.hypot(back.x - x, back.y - y)).toBeLessThan(1e-6);
       }
     }
-    const lens = Lens.forVideo(-0.08, 1280, 720)!;
+    const lens = Lens.forVideo(-0.08, 1280, 720);
     expect(lens.distort(9000, 360).x).toBeGreaterThan(lens.distort(3000, 360).x);
     const far = lens.undistort(9000, 360);
     expect(lens.distort(far.x, far.y).x).toBeCloseTo(9000, 3);
-    expect(Lens.forVideo(0, 1280, 720)).toBeNull();
-    expect(Lens.forVideo(undefined, 1280, 720)).toBeNull();
+    expect(new FieldCalibrationPlayer(file()).opticsAt(0)).toBeNull();
+    expect(new FieldCalibrationPlayer(file(-0.08)).opticsAt(0)!.lens.k).toBe(-0.08);
   });
 
   it('la zona dibujada cubre todo lo que se ve, con lentes hacia dentro y hacia fuera', () => {

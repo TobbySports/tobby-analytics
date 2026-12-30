@@ -1,14 +1,17 @@
 import { mediaTimeAt, type SequencePause } from './playback/pauses';
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TrackRoleColors } from '../constants/tracking-data.constants';
 import { joinPath } from '../libs/path';
 import type { TimelineMedia } from '../models/database/media.model';
+import { ResultHolds } from '../utils/result-holds';
 import { getAbsolutePath } from '../utils/workspace.utils';
+import { FieldTrackingService } from './field-tracking.service';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
 import { addPlayer, applyFollow, emptyTrackingFile, setPlayerBox, type PlayerFollowFile } from './player-follow-merge';
 import { mergeSegment, SegmentOverlapMs } from './player-tracking-merge';
+import type { VideoImages } from './rendering/binary-data/video-images';
 import type { PlayerTrackBox, PlayerTrackSource } from './rendering/tracking/player-tracks.overlay';
 
 /**
@@ -136,6 +139,7 @@ export const TrackRoleNames: Readonly<Record<TrackRole, string>> = { team0: 'Equ
 
 @Injectable({ providedIn: 'root' })
 export class AutomatedTrackingDataService implements PlayerTrackSource {
+  private readonly _field = inject(FieldTrackingService);
   private readonly _jobs = signal<ReadonlyMap<string, TrackingJob>>(new Map());
   private readonly _results = signal<ReadonlyMap<string, LoadedTracking>>(new Map());
   private readonly _showHint = signal(readHint());
@@ -144,6 +148,8 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   private readonly _pending = new Map<string, WorkspaceTimeline>();
   /** Medias cuyo proceso en curso es un tramo (se suma al resultado al terminar). */
   private readonly _segments = new Set<string>();
+  /** Los paneles y la exportación que usan cada resultado; un proceso en curso también lo necesita al terminar. */
+  private readonly _holds = new ResultHolds((id) => this._setResult(id, null), (id) => this._pending.has(id) || this._followPending.has(id) || this.isFollowing(id));
   /** Estados anteriores de cada resultado, para deshacer correcciones. */
   private readonly _undo = new Map<string, string[]>();
   private readonly _selected = signal<number | null>(null);
@@ -163,6 +169,11 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   readonly results = computed(() => this._results());
   /** «Mostrar Indicación de Tracking de Jugadores». */
   readonly showHint = this._showHint.asReadonly();
+
+  /** Mantiene cargado el resultado de ese media hasta llamar a lo que devuelve. */
+  hold(mediaId: string | null | undefined): () => void {
+    return this._holds.hold(mediaId);
+  }
 
   setShowHint(show: boolean): void {
     this._showHint.set(show);
@@ -513,9 +524,10 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   boxesAt(mediaId: string, mediaSeconds: number): readonly PlayerTrackBox[] {
     const loaded = this._results().get(mediaId);
     if (!loaded) return [];
+    const images = this._imagesOf(mediaId);
     const out: PlayerTrackBox[] = [];
     for (const t of loaded.tracks) {
-      const box = trackBoxAt(loaded.file, t, mediaSeconds);
+      const box = trackBoxAt(loaded.file, t, mediaSeconds, images);
       if (box) out.push(box);
     }
     return out;
@@ -525,7 +537,12 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   boxOf(mediaId: string, mediaSeconds: number, trackId: number): PlayerTrackBox | null {
     const loaded = this._results().get(mediaId);
     const t = loaded?.byId.get(trackId);
-    return loaded && t ? trackBoxAt(loaded.file, t, mediaSeconds) : null;
+    return loaded && t ? trackBoxAt(loaded.file, t, mediaSeconds, this._imagesOf(mediaId)) : null;
+  }
+
+  /** Las cajas y la cancha avanzan con las mismas imágenes: si no, los pies patinan sobre el césped. */
+  private _imagesOf(mediaId: string): VideoImages | null {
+    return this._field.player(mediaId)?.images ?? null;
   }
 
   /** Jugadores del resultado, para elegir a quién anclar un dibujo. */
@@ -714,6 +731,8 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
   }
 
   private _setJob(mediaId: string, job: TrackingJob): void {
+    const current = this._jobs().get(mediaId);
+    if (current && current.status === job.status && current.progress === job.progress && current.message === job.message) return;
     const jobs = new Map(this._jobs());
     jobs.set(mediaId, job);
     this._jobs.set(jobs);
@@ -731,8 +750,11 @@ function readHint(): boolean {
   try { return localStorage.getItem(HintStorageKey) !== '0'; } catch { return true; }
 }
 
-/** Caja de un track en ese segundo del video, interpolada entre sus dos cuadros vecinos. */
-function trackBoxAt(file: PlayerTrackingFile, t: IndexedTrack, mediaSeconds: number): PlayerTrackBox | null {
+/**
+ * Caja de un track en ese segundo del video, interpolada entre sus dos cuadros vecinos. Con
+ * `images`, según la imagen que se ve: mientras el video repite un cuadro, la caja no avanza.
+ */
+export function trackBoxAt(file: PlayerTrackingFile, t: IndexedTrack, mediaSeconds: number, images: VideoImages | null = null): PlayerTrackBox | null {
   const fps = file.tracks.fps;
   const f = ((mediaSeconds * 1000 - file.segmentStartMs) / 1000) * fps;
   if (f < t.first || f > t.last) return null;
@@ -740,7 +762,8 @@ function trackBoxAt(file: PlayerTrackingFile, t: IndexedTrack, mediaSeconds: num
   const ia = t.index[a - t.first] ?? -1;
   if (ia < 0) return null;
   const ib = a + 1 <= t.last ? (t.index[a + 1 - t.first] ?? -1) : -1;
-  const w = ib >= 0 ? f - a : 0;
+  const timeOf = (frame: number) => file.segmentStartMs + (frame * 1000) / fps;
+  const w = ib < 0 ? 0 : (images?.progress(mediaSeconds * 1000, timeOf(a), timeOf(a + 1)) ?? f - a);
   const box = (k: number) => (1 - w) * t.boxes[ia * 4 + k] + w * (ib >= 0 ? t.boxes[ib * 4 + k] : t.boxes[ia * 4 + k]);
   return {
     id: t.id,

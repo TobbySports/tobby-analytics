@@ -98,7 +98,7 @@ async function ready(workspaceId: string | null = 'ws-1') {
 const text = (fixture: { nativeElement: unknown }) => (fixture.nativeElement as HTMLElement).textContent ?? '';
 
 describe('captura de Live: ventana de ajustes', () => {
-  it('«Ajustes de Live» abre la ventana con los tres tipos de fuente y la codificación', async () => {
+  it('«Ajustes de captura» abre la ventana con los tres tipos de fuente y la codificación', async () => {
     setup();
     const fixture = await ready();
     const cmp = fixture.componentInstance as any;

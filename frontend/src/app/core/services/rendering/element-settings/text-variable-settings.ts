@@ -18,7 +18,7 @@ export interface TextVariableGroup {
   values: Record<string, unknown>;
 }
 
-/** Unidades de la secuencia (para «Igual que Canvas»). */
+/** Unidades de la secuencia (para «La del lienzo»). */
 export interface CanvasUnits {
   speedUnit: SpeedType;
   distanceUnit: DistanceType;
@@ -34,9 +34,10 @@ const DecimalsOptions = [
 const NoTrack = { id: '', label: 'Ninguno' };
 const dropdown = (id: string, label: string, options: { id: string; label: string }[]): SettingsControl => ({ id, label, type: 'Dropdown', values: { options } });
 
-/** Sin datos de seguimiento no hay jugadores para elegir. */
-const trackOptions = (tracks: readonly { id: string; label: string }[]) => [NoTrack, ...tracks];
 const track = (id: string | null) => (id ? `track-${id}` : '');
+/** Los jugadores del seguimiento; el que ya no existe (se borró o se unió) queda marcado. */
+const trackOptions = (tracks: readonly { id: string; label: string }[], current: string | null) =>
+  [NoTrack, ...(current && !tracks.some((v) => v.id === track(current)) ? [{ id: track(current), label: `Jugador ${current} (ya no está)` }] : []), ...tracks];
 
 /** Las secciones de las variables de un texto (título, notas y etiquetas no tienen ajustes). */
 export function textVariableGroups(text: string, tracks: readonly { id: string; label: string }[] = []): TextVariableGroup[] {
@@ -54,20 +55,20 @@ export function textVariableGroups(text: string, tracks: readonly { id: string; 
     const decimals = Decimals[variable.decimals] ?? DecimalsType.None;
     switch (variable.type) {
       case TextVariableType.Name:
-        build('name', 'Nombre', [dropdown(`name-track-${i}`, 'Jugador', trackOptions(tracks))], { [`name-track-${i}`]: track(variable.trackId) });
+        build('name', 'Nombre', [dropdown(`name-track-${i}`, 'Jugador', trackOptions(tracks, variable.trackId))], { [`name-track-${i}`]: track(variable.trackId) });
         break;
       case TextVariableType.Speed:
         build('speed', 'Velocidad', [
-          dropdown(`speed-track-${i}`, 'Jugador', trackOptions(tracks)),
-          dropdown(`speed-unit-${i}`, 'Unidad de Velocidad', [{ id: '', label: 'Igual que Canvas' }, { id: SpeedType.Kmh, label: 'Km/h' }, { id: SpeedType.Mph, label: 'Mph' }]),
+          dropdown(`speed-track-${i}`, 'Jugador', trackOptions(tracks, variable.trackId)),
+          dropdown(`speed-unit-${i}`, 'Unidad de Velocidad', [{ id: '', label: 'La del lienzo' }, { id: SpeedType.Kmh, label: 'Km/h' }, { id: SpeedType.Mph, label: 'Mph' }]),
           dropdown(`speed-decimals-${i}`, 'Decimales', DecimalsOptions),
         ], { [`speed-track-${i}`]: track(variable.trackId), [`speed-unit-${i}`]: variable.useDefault ? '' : variable.unit, [`speed-decimals-${i}`]: decimals });
         break;
       case TextVariableType.Distance:
         build('distance', 'Distancia', [
-          dropdown(`distance-from-track-${i}`, 'Desde Jugador', trackOptions(tracks)),
-          dropdown(`distance-to-track-${i}`, 'A Jugador', trackOptions(tracks)),
-          dropdown(`distance-unit-${i}`, 'Unidad de Distancia', [{ id: '', label: 'Igual que Canvas' }, { id: DistanceType.Meters, label: 'Metros' }, { id: DistanceType.Yards, label: 'Yardas' }]),
+          dropdown(`distance-from-track-${i}`, 'Desde Jugador', trackOptions(tracks, variable.trackId)),
+          dropdown(`distance-to-track-${i}`, 'A Jugador', trackOptions(tracks, variable.toTrackId)),
+          dropdown(`distance-unit-${i}`, 'Unidad de Distancia', [{ id: '', label: 'La del lienzo' }, { id: DistanceType.Meters, label: 'Metros' }, { id: DistanceType.Yards, label: 'Yardas' }]),
           dropdown(`distance-decimals-${i}`, 'Decimales', DecimalsOptions),
         ], {
           [`distance-from-track-${i}`]: track(variable.trackId), [`distance-to-track-${i}`]: track(variable.toTrackId),
@@ -76,8 +77,8 @@ export function textVariableGroups(text: string, tracks: readonly { id: string; 
         break;
       case TextVariableType.DistanceCovered:
         build('distance-covered', 'Distancia Recorrida', [
-          dropdown(`distance-covered-track-${i}`, 'Jugador', trackOptions(tracks)),
-          dropdown(`distance-covered-unit-${i}`, 'Unidad de Distancia', [{ id: '', label: 'Igual que Canvas' }, { id: DistanceType.Meters, label: 'Metros' }, { id: DistanceType.Yards, label: 'Yardas' }]),
+          dropdown(`distance-covered-track-${i}`, 'Jugador', trackOptions(tracks, variable.trackId)),
+          dropdown(`distance-covered-unit-${i}`, 'Unidad de Distancia', [{ id: '', label: 'La del lienzo' }, { id: DistanceType.Meters, label: 'Metros' }, { id: DistanceType.Yards, label: 'Yardas' }]),
           dropdown(`distance-covered-decimals-${i}`, 'Decimales', DecimalsOptions),
         ], { [`distance-covered-track-${i}`]: track(variable.trackId), [`distance-covered-unit-${i}`]: variable.useDefault ? '' : variable.unit, [`distance-covered-decimals-${i}`]: decimals });
         break;

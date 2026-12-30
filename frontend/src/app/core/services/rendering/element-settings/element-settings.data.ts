@@ -8587,7 +8587,7 @@ export const ElementSettingsData: Readonly<Record<string, readonly SettingsTab[]
       },
       {
        "id": "outlineOffsetX",
-       "label": "Desplazamiento de Contorno X",
+       "label": "Desplazar Contorno X",
        "type": "Slider",
        "values": {
         "unit": "NoUnit",
@@ -8599,7 +8599,7 @@ export const ElementSettingsData: Readonly<Record<string, readonly SettingsTab[]
       },
       {
        "id": "outlineOffsetY",
-       "label": "Desplazamiento de Contorno Y",
+       "label": "Desplazar Contorno Y",
        "type": "Slider",
        "values": {
         "unit": "NoUnit",

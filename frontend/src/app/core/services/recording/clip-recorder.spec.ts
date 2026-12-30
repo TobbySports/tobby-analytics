@@ -58,7 +58,7 @@ describe('Grabador de clips (R, S) como la referencia', () => {
 
   afterEach(() => service.tearDown());
 
-  it('R empieza a grabar y reproduce; otra R guarda el tramo como «Recording N»', async () => {
+  it('R empieza a grabar y reproduce; otra R guarda el tramo como «Clip N»', async () => {
     setup([{ _id: 't1', name: 'Partido', parentId: null }]);
     service.toggleRecording();
     expect(service.state()).toMatchObject({ recordingStartTime: 5_000, toSelectedContainer: false });
@@ -66,8 +66,19 @@ describe('Grabador de clips (R, S) como la referencia', () => {
     playback.time = 12_000;
     const clip = await service.endRecording();
     expect(service.state()).toBeNull();
-    expect(organizer.saveCutouts).toHaveBeenCalledWith(timeline, [{ name: 'Recording 2', startTime: 5_000, endTime: 12_000, notes: 'nota', tags: ['liga'] }], false);
-    expect(clip).toMatchObject({ name: 'Recording 2' });
+    expect(organizer.saveCutouts).toHaveBeenCalledWith(timeline, [{ name: 'Clip 2', startTime: 5_000, endTime: 12_000, notes: 'nota', tags: ['liga'] }], false);
+    expect(clip).toMatchObject({ name: 'Clip 2' });
+  });
+
+  it('si hay una jugada marcada en ese tramo, el clip lleva su nombre', async () => {
+    setup([{ _id: 't1', name: 'Partido', parentId: null }]);
+    Object.assign(coding, {
+      timeline: () => timeline, codeNames: () => new Map([['c1', 'Presión alta'], ['c2', 'Córner']]),
+      events: () => [{ codeId: 'c2', startTime: 11_000, endTime: 20_000 }, { codeId: 'c1', startTime: 6_000, endTime: 11_000 }],
+    });
+    service.startRecording();
+    playback.time = 12_000;
+    expect(await service.endRecording()).toMatchObject({ name: 'Presión alta 2' });
   });
 
   it('si se retrocedió mientras grababa, el clip va de la aguja al inicio', async () => {
@@ -115,14 +126,14 @@ describe('Grabador de clips (R, S) como la referencia', () => {
     playback.time = 5000;
     await service.saveClip();
     expect(organizer.saveCutouts).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ startTime: 0, endTime: 15000 })], false);
-    expect(storage.ongoingMetadata.setCaptureTimeline).toHaveBeenCalledWith('clip-VideoCut 1', { requestedEnd: 15000 });
+    expect(storage.ongoingMetadata.setCaptureTimeline).toHaveBeenCalledWith('clip-Clip 1', { requestedEnd: 15000 });
   });
 
   it('S guarda al instante antes/después del momento actual, sin salirse de la secuencia', async () => {
     setup();
     await service.saveClip();
     // 5 s desde el inicio: solo hay 5 s «antes».
-    expect(organizer.saveCutouts).toHaveBeenLastCalledWith(timeline, [expect.objectContaining({ name: 'VideoCut 1', startTime: 0, endTime: 15_000 })], false);
+    expect(organizer.saveCutouts).toHaveBeenLastCalledWith(timeline, [expect.objectContaining({ name: 'Clip 1', startTime: 0, endTime: 15_000 })], false);
     playback.time = 55_000;
     await service.saveClip(true);
     expect(organizer.saveCutouts).toHaveBeenLastCalledWith(timeline, [expect.objectContaining({ startTime: 45_000, endTime: 60_000 })], true);

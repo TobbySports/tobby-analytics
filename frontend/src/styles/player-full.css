@@ -1,0 +1,100 @@
+/* Reproductor a pantalla completa: todo flota sobre el vídeo y no cambia la escala del lienzo. */
+body:has(.playback.player-full) {overflow:hidden}
+main:has(.desk.cinema) > :is(header,.project-tabs),
+app-studio:has(.desk.cinema) > :not(.desk) {display:none}
+main:not(.studio-shell) .playback.player-full {position:fixed;inset:0;z-index:50}
+
+main .playback.player-full.player-full {
+  --glass:#0f1116f2;--rim:#ffffff3d;--bar-h:clamp(46px,6.4vh,58px);--bar-x:3.2%;--bar-y:clamp(10px,2vh,20px);
+  isolation:isolate;background:#000;color:white;
+  display:flex;flex-flow:row nowrap;align-items:flex-end;box-sizing:border-box;height:100%;overflow:hidden;gap:clamp(6px,1vw,16px);padding:0 calc(var(--bar-x) + 14px) var(--bar-y);
+  & > .stage-box {
+    position:absolute;inset:0;display:grid;place-items:center;container-type:size;
+    grid-template:minmax(0,1fr) / minmax(0,1fr);
+  }
+  & .stage {width:min(100cqw,177.7778cqh)}
+
+  /* Una sola barra: reproducir, tiempo, recorrido y el resto. */
+  &::before {
+    content:'';position:absolute;inset:auto var(--bar-x) var(--bar-y);height:var(--bar-h);box-sizing:border-box;z-index:4;
+    background:var(--glass);border:1px solid var(--rim);border-radius:14px;box-shadow:0 6px 22px #0008;
+  }
+  & > .controls {display:contents;font-size:clamp(13px,1.05vw,17px)}
+  & :is(.controls > *, & > input[type=range]) {position:relative;z-index:5;height:var(--bar-h)}
+  &::before, & .controls > *, & > input[type=range], & :is(.player-name,.player-exit,tb-drawing-dock) {transition:opacity .18s}
+  & .controls > * {flex:none;min-width:0;font-size:clamp(13px,1.05vw,17px)}
+  & .transport {order:1;gap:clamp(2px,.6vw,10px)}
+  & .transport .play {order:-1}
+  & .transport > .solid:not(.play) {display:none}
+  & .clock {order:2}
+  & .clock output {min-width:0}
+  & > input[type=range] {
+    order:3;flex:1;min-width:60px;width:0;margin:0;
+    &::-webkit-slider-runnable-track {height:5px;border-radius:3px}
+    &::-webkit-slider-thumb {width:16px;height:16px;margin-top:-5.5px;opacity:1}
+  }
+  & .extras {order:4}
+  & .extras select[aria-label=Zoom] {display:none}
+  & > :is(p,app-clip-description-settings) {position:absolute;z-index:6;inset:auto var(--bar-x) calc(var(--bar-y) + var(--bar-h) + 8px);margin:0}
+  & > p {padding:8px 12px;background:var(--glass);border-radius:10px}
+  & canvas[title] {cursor:default}
+
+  /* Arriba: el clip, la barra de dibujo y salir. */
+  & :is(.player-name,.player-exit) {
+    position:absolute;z-index:5;top:clamp(10px,1.6cqh,18px);height:clamp(38px,min(4.6cqw,7.2cqh),56px);box-sizing:border-box;
+    color:#f4f5f7;background:var(--glass);border:1px solid var(--rim);border-radius:14px;box-shadow:0 6px 22px #0008;
+  }
+  & .player-name {
+    --name:clamp(130px,20.5cqw,330px);left:1.2cqw;max-width:var(--name);display:flex;align-items:center;gap:.6em;padding:0 .85em;
+    font-size:clamp(13px,1.25cqw,20px);white-space:nowrap;user-select:none;
+    & svg {flex:none;height:1.5em;fill:#63edb0}
+    & b {flex:none;font-weight:700}
+    & span {overflow:hidden;text-overflow:ellipsis;border-left:1px solid #ffffff59;padding-left:.7em}
+  }
+  & .player-exit {right:.8cqw;aspect-ratio:1;padding:0;display:grid;place-items:center;cursor:pointer;--icon:1.35em;font-size:clamp(14px,1.2cqw,20px)}
+  & .player-exit:hover {background:#2a2f38}
+  & tb-drawing-dock {
+    top:clamp(10px,1.6cqh,18px);right:calc(1.6cqw + clamp(38px,min(4.6cqw,7.2cqh),56px));bottom:calc(var(--bar-h) + var(--bar-y) + 10px);
+    left:calc(2cqw + clamp(130px,20.5cqw,330px));
+  }
+  @container (max-width:900px) { & .player-name b {display:none} }
+
+  &.player-clean :is(.player-name,tb-drawing-dock) {display:none}
+  &.player-idle:not(:has(.controls:hover,input[type=range]:hover,.player-exit:hover,tb-drawing-dock:hover,:popover-open,:focus-visible)) {
+    &::before, & .controls > *, & > input[type=range], & :is(.player-name,.player-exit,tb-drawing-dock) {opacity:0;pointer-events:none}
+    & tb-drawing-dock * {pointer-events:none}
+  }
+}
+@media(prefers-reduced-motion:reduce) {
+  main .playback.player-full.player-full :is(.controls > *,input[type=range],.player-name,.player-exit) {transition:none}
+}
+
+/* Panel suelto: como en el diseño, con el nivel elegido en verde pleno y «Guardar preajuste» siempre a la vista. */
+main .desk.cinema.float .tools {
+  & .level button[aria-selected=true] {background:var(--mint);color:var(--on-mint)}
+  & tb-quick-settings .scroll {display:flex;flex-direction:column}
+  & tb-quick-settings .scroll > section {flex:none}
+  & tb-quick-settings .save {
+    position:sticky;bottom:10px;z-index:2;flex:none;margin-block:auto 10px;min-height:36px;background:#111419;
+    box-shadow:0 0 0 12px #111419;clip-path:inset(-10px -12px -12px);
+    &:hover {background:var(--selected)}
+  }
+}
+
+/* La ventana principal mientras el vídeo se presenta en otra. */
+app-playback-panel .away { position:absolute; inset:0; z-index:5; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:16px; text-align:center; background:#0d1014; color:#dfe5ea; --icon:34px }
+app-playback-panel .away tb-icon { color:var(--mint,#63edb0) }
+app-playback-panel .away strong { font-size:1.15em }
+app-playback-panel .away span { color:#9aa5ae }
+app-playback-panel .away div { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:8px }
+app-playback-panel .away button { min-height:34px; padding:0 14px; border:1px solid #ffffff2e; border-radius:7px; background:none; color:inherit; font:inherit; cursor:pointer }
+app-playback-panel .away button:hover { background:#ffffff14 }
+app-playback-panel .away .go { background:var(--mint,#63edb0); border-color:transparent; color:#08130e; font-weight:600 }
+
+/* Lo que se está eligiendo sobre el vídeo (polígono, jugadores que se unen, color). */
+app-playback-panel .instructions:not(:empty) { display:flex; align-items:center; gap:10px; padding:6px 8px 6px 14px }
+main .playback.player-full.player-full .instructions { bottom:calc(var(--bar-y) + var(--bar-h) + 12px) }
+app-playback-panel .instructions button { min-height:30px; padding:0 14px; border:1px solid #ffffff2e; border-radius:7px; background:none; color:inherit; font:inherit; cursor:pointer }
+app-playback-panel .instructions button:hover { background:#ffffff14 }
+app-playback-panel .instructions span + button, app-playback-panel .instructions button:first-child { background:var(--mint,#63edb0); border-color:transparent; color:#08130e; font-weight:600 }
+app-playback-panel .instructions button:disabled { opacity:.45 }

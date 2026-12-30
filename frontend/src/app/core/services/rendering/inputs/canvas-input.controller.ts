@@ -129,6 +129,11 @@ export class CanvasInputController {
     this.panFilter = filter;
   }
 
+  /** Lleva el teclado al lienzo: los atajos del vídeo valen después de tocar la barra. */
+  focus(): void {
+    this.canvas?.focus({ preventScroll: true });
+  }
+
   cancelGesture(): void {
     this.cancel(new Event("cancel-tool"));
   }
@@ -149,46 +154,22 @@ export class CanvasInputController {
     return { x: point.x, y: point.y };
   }
 
-  pick(clientX: number, clientY: number): CanvasHit | null {
+  /** Lo que hay bajo ese punto. `seenOnly`: sin contar lo que ahora no pinta nada (una estela que aún no empieza). */
+  pick(clientX: number, clientY: number, seenOnly = false): CanvasHit | null {
     const ndc = this.ndc(clientX, clientY);
     if (!ndc) return null;
     const raycaster = new THREE.Raycaster();
     const hits: { hit: CanvasHit; priority: number; scene: number; distance: number }[] = [];
-    for (const object of this.objects) {
+    for (const { object, camera, scene, rendererId } of this.pickable()) {
+      if (seenOnly && unseen(object)) continue;
       const data = object.userData as RendererUserData;
-      if (!data.rendererId || !data.isSelectable) continue;
-      const renderer = this.engine.getRendererObject(data.rendererId) as BaseObjectRenderer | null;
-      if (
-        !renderer?.isReady ||
-        !renderer.getOptions().isSelectable.checked ||
-        this.locked(renderer)
-      )
-        continue;
-      let parent: THREE.Object3D | null = object;
-      let visible = true;
-      let scene: THREE.Object3D | null = null;
-      while (parent) {
-        visible = visible && parent.visible;
-        if (parent instanceof THREE.Scene) scene = parent;
-        parent = parent.parent;
-      }
-      if (!visible || !scene) continue;
-      const sceneData = scene.userData as SceneUserData;
-      // Oculto por estar en un cuadro sin calibración: tampoco se puede elegir.
-      if (sceneData.is3d && !sceneData.camera && this.engine.calibrationGap) continue;
-      const camera =
-        sceneData.camera ??
-        (sceneData.is3d ? this.engine.getActiveCamera3d() : this.engine.getCamera2d());
-      if (!camera.visible) continue;
-      camera.updateMatrixWorld();
-      object.updateWorldMatrix(true, false);
       setRayFromCamera(raycaster, camera === this.engine.getActiveCamera3d() ? this.engine.activeCameraNdc(ndc) : ndc, camera);
       const intersection = raycaster.intersectObject(object, false)[0];
       if (intersection)
         hits.push({
-          hit: { rendererId: data.rendererId, object, point: intersection.point },
+          hit: { rendererId, object, point: intersection.point },
           priority: data.inputOrder ?? 0,
-          scene: this.engine.scenes.indexOf(scene as THREE.Scene),
+          scene: this.engine.scenes.indexOf(scene),
           distance: intersection.distance,
         });
     }
@@ -200,6 +181,56 @@ export class CanvasInputController {
         a.distance - b.distance,
     );
     return hits[0]?.hit ?? null;
+  }
+
+  /**
+   * Los dibujos que quedan dentro de ese contorno de la pantalla (el lazo): los que tienen
+   * ahí al menos la mitad de su superficie. Cuentan los mismos que se pueden elegir con un clic.
+   */
+  inside(loop: readonly Point2[]): string[] {
+    const contour = loop.map((point) => this.ndc(point.x, point.y)).filter((point) => point !== null);
+    if (contour.length < 3) return [];
+    const covered = new Map<string, { inside: number; total: number }>();
+    for (const { object, camera, rendererId } of this.pickable()) {
+      if (unseen(object)) continue;
+      const sum = covered.get(rendererId) ?? { inside: 0, total: 0 };
+      for (const { point, area } of surfacePoints(object)) {
+        point.applyMatrix4(object.matrixWorld).project(camera);
+        if (point.z < -1 || point.z > 1) continue;
+        const seen = camera === this.engine.getActiveCamera3d() ? this.engine.screenNdc(point) : point;
+        sum.total += area;
+        if (contains(contour, seen)) sum.inside += area;
+      }
+      covered.set(rendererId, sum);
+    }
+    return [...covered].filter(([, { inside, total }]) => total > 0 && inside * 2 >= total).map(([id]) => id);
+  }
+
+  /** Lo que se puede tocar ahora mismo, con la cámara que lo dibuja. */
+  private *pickable(): Generator<{ object: THREE.Object3D; camera: THREE.Camera; scene: THREE.Scene; rendererId: string }> {
+    for (const object of this.objects) {
+      const { rendererId, isSelectable } = object.userData as RendererUserData;
+      if (!rendererId || !isSelectable) continue;
+      const renderer = this.engine.getRendererObject(rendererId) as BaseObjectRenderer | null;
+      if (!renderer?.isReady || !renderer.getOptions().isSelectable.checked || this.locked(renderer)) continue;
+      let parent: THREE.Object3D | null = object;
+      let visible = true;
+      let scene: THREE.Scene | null = null;
+      while (parent) {
+        visible = visible && parent.visible;
+        if (parent instanceof THREE.Scene) scene = parent;
+        parent = parent.parent;
+      }
+      if (!visible || !scene) continue;
+      const sceneData = scene.userData as SceneUserData;
+      // Oculto por estar en un cuadro sin calibración: tampoco se puede elegir.
+      if (sceneData.is3d && !sceneData.camera && this.engine.calibrationGap) continue;
+      const camera = sceneData.camera ?? (sceneData.is3d ? this.engine.getActiveCamera3d() : this.engine.getCamera2d());
+      if (!camera.visible) continue;
+      camera.updateMatrixWorld();
+      object.updateWorldMatrix(true, false);
+      yield { object, camera, scene, rendererId };
+    }
   }
 
   private locked(renderer: BaseObjectRenderer): boolean {
@@ -460,4 +491,57 @@ export function setRayFromCamera(raycaster: THREE.Raycaster, ndc: { x: number; y
   raycaster.ray.origin.copy(near);
   raycaster.ray.direction.copy(far.sub(near).normalize());
   raycaster.camera = camera;
+}
+
+/** No pinta nada en este momento: transparente del todo, o una estela con su recorrido aún escondido. */
+function unseen(object: THREE.Object3D): boolean {
+  const material = (object as THREE.Mesh).material as THREE.ShaderMaterial | THREE.ShaderMaterial[] | undefined;
+  if (!material || Array.isArray(material)) return false;
+  const uniforms = material.uniforms as Record<string, { value: unknown }> | undefined;
+  const opacity = uniforms?.['opacity']?.value ?? material.opacity;
+  return (typeof opacity === 'number' && opacity <= 0.01) || Number(uniforms?.['fadeStart']?.value ?? 0) >= 0.98;
+}
+
+/** Hasta cuántos triángulos de cada pieza se miran para saber si el lazo la rodea. */
+const SurfaceSamples = 60;
+
+/** Puntos repartidos por la figura, en su propio espacio, y la superficie que representa cada uno. */
+function* surfacePoints(object: THREE.Object3D): Generator<{ point: THREE.Vector3; area: number }> {
+  const geometry = (object as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+  const position = geometry?.getAttribute('position');
+  if (!geometry || !position) return;
+  // De los textos (letras instanciadas) vale su caja.
+  if ((geometry as THREE.InstancedBufferGeometry).isInstancedBufferGeometry) {
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    const box = geometry.boundingBox;
+    if (!box || box.isEmpty()) return;
+    for (const x of [0.1, 0.5, 0.9]) for (const y of [0.1, 0.9]) {
+      yield { point: new THREE.Vector3(THREE.MathUtils.lerp(box.min.x, box.max.x, x), THREE.MathUtils.lerp(box.min.y, box.max.y, y), box.min.z), area: 1 };
+    }
+    return;
+  }
+  const index = geometry.getIndex();
+  const { start, count } = geometry.drawRange;
+  const triangles = Math.floor(Math.min(count, (index?.count ?? position.count) - start) / 3);
+  for (let i = 0; i < triangles; i += Math.ceil(triangles / SurfaceSamples)) {
+    const [a, b, c] = [0, 1, 2].map((k) => {
+      const at = start + i * 3 + k;
+      return new THREE.Vector3().fromBufferAttribute(position, index ? index.getX(at) : at);
+    });
+    const area = new THREE.Vector3().crossVectors(b.clone().sub(a), c.clone().sub(a)).length();
+    if (!(area > 0)) continue;
+    const middle = a.clone().add(b).add(c).divideScalar(3);
+    for (const corner of [a, b, c]) yield { point: corner.lerp(middle, 0.4), area };
+    yield { point: middle, area };
+  }
+}
+
+/** El punto está dentro del contorno (regla par-impar). */
+function contains(contour: readonly Point2[], { x, y }: Point2): boolean {
+  let inside = false;
+  for (let i = 0, j = contour.length - 1; i < contour.length; j = i++) {
+    const [a, b] = [contour[i], contour[j]];
+    if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
 }

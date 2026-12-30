@@ -71,9 +71,17 @@ export function transitionChoices(item: Pick<AnnotationDocument, 'innerType' | '
   return list;
 }
 
+/** Nombres propios, donde el del catálogo (que se genera desde la referencia) no dice lo que se ve. */
+const ClearNames: Readonly<Record<string, string>> = {
+  position: 'Desplazamiento', rotation: 'Giro', sprite: 'Destello', 'line-curve': 'Trazado de la línea', 'curve-points': 'Trazado a mano',
+  'halo-fade': 'Brillo del halo', 'ring-width': 'Grosor del anillo', 'shape-stroke': 'Grosor del borde', 'dragger-move': 'Arrastre',
+  'camera-position': 'Movimiento de cámara', 'position-x': 'Desplazamiento X', 'position-y': 'Desplazamiento Y', 'position-z': 'Desplazamiento Z',
+  'rotation-x': 'Giro X', 'rotation-y': 'Giro Y', 'rotation-z': 'Giro Z', 'scale-xy': 'Escala completa',
+};
+
 /** Nombre de una transición (como la referencia, «Desconocido» si no está en el catálogo). */
 export function transitionName(id: string): string {
-  return TransitionLabels[id] ?? 'Desconocido';
+  return ClearNames[id] ?? TransitionLabels[id] ?? 'Desconocido';
 }
 
 /** La transición nueva, como la referencia: copia del catálogo; el destello dura lo que su animación. */
@@ -87,9 +95,16 @@ export function newTransition(choice: CatalogTransition): RendererAnimation {
   return animation;
 }
 
+/** Misma duración editable en los dos niveles de propiedades. */
+export const EntranceSeconds = { min: 0, max: 10, step: 0.1, decimals: 2 } as const;
+
 /** Controles del editor de una transición (la base de su clase y los propios). */
 export function transitionControls(animation: Pick<RendererAnimation, 'id' | 'type'>): SettingsControl[] {
   const base = structuredClone(animation.type === AnimationType.Loop ? TransitionEditorData['Loop'] : TransitionEditorData['InOut']) as SettingsControl[];
+  if (animation.type === AnimationType.In) {
+    const duration = base.find(control => control.id === 'duration');
+    if (duration) Object.assign(duration.values, EntranceSeconds);
+  }
   const extra = (name: string) => structuredClone(TransitionEditorData[name] ?? []) as SettingsControl[];
   switch (animation.id) {
     case 'sprite':

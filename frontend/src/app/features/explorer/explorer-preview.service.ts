@@ -7,7 +7,7 @@ import { generateObjectId } from '../../core/utils/object-id.utils';
 import { ExplorerService } from './core/explorer.service';
 
 /**
- * «Vista Previa del Evento» del Explorador (como PreviewHandler de la
+ * «Vista previa del evento» del Explorador (como PreviewHandler de la
  * referencia): un reproductor propio, que no es el del organizador, muestra
  * la secuencia del evento acotada a su tramo; anterior y siguiente recorren
  * los resultados en su orden.

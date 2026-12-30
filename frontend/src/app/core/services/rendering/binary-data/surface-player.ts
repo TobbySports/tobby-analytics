@@ -47,11 +47,20 @@ export function parseSurfaceFile(buffer: ArrayBuffer): { header: SurfaceHeader; 
     limitHigh: view.getFloat32(32, true),
   };
   const dataInfoLength = view.getInt32(40, true);
-  const start = HeaderLength + Math.max(0, dataInfoLength);
-  const count = Math.max(0, header.nFrames) * Math.max(0, header.width) * Math.max(0, header.height);
+  if (header.version !== 1 || header.nFrames < 0 || header.width <= 0 || header.height <= 0 ||
+      !Number.isFinite(header.fps) || header.fps <= 0 || dataInfoLength < 0 ||
+      !Number.isFinite(header.limitLow) || !Number.isFinite(header.limitHigh) || header.limitLow > header.limitHigh) {
+    throw new Error('El encabezado de superficie no es válido');
+  }
+  const start = HeaderLength + dataInfoLength;
+  const count = header.nFrames * header.width * header.height;
+  if (!Number.isSafeInteger(count)) throw new Error('Dimensiones de superficie no válidas');
   if (start + count * 2 > buffer.byteLength) throw new Error('El archivo de superficie está incompleto');
   const data = new Float32Array(count);
-  for (let i = 0; i < count; i += 1) data[i] = f16ToNumber(view.getUint16(start + i * 2, true));
+  for (let i = 0; i < count; i += 1) {
+    const value = f16ToNumber(view.getUint16(start + i * 2, true));
+    data[i] = Number.isFinite(value) ? value : SurfaceInvalidValue;
+  }
   return { header, data };
 }
 
@@ -83,16 +92,12 @@ export class SurfaceHandler {
   }
 }
 
-/** Lee un archivo del disco (por el comando de Tauri, en base64). */
-export async function readBinaryFile(path: string): Promise<ArrayBuffer> {
-  const base64 = await invoke<string>('read_binary_file_base64', { path });
-  const text = atob(base64);
-  const bytes = new Uint8Array(text.length);
-  for (let i = 0; i < text.length; i += 1) bytes[i] = text.charCodeAt(i);
-  return bytes.buffer;
+/** Lee un `.srf` del disco. Llega en bytes, sin base64: uno de un partido entero pesa más de 100 MB. */
+export function readSurfaceFile(path: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>('surface_read', { path });
 }
 
-/** Lee archivos de superficie una sola vez (varias anotaciones pueden usar la misma). */
+/** Junta las lecturas del mismo archivo (varias anotaciones pueden usarlo). No lo guarda: lo hace quien lo muestra. */
 export class SurfaceLibrary {
   private readonly _files = new Map<string, Promise<{ header: SurfaceHeader; data: Float32Array } | null>>();
 
@@ -106,13 +111,9 @@ export class SurfaceLibrary {
       file = this._read(path).then(parseSurfaceFile).catch((error) => {
         console.warn('No se pudo leer la superficie', path, error);
         return null;
-      });
+      }).finally(() => this._files.delete(id));
       this._files.set(id, file);
     }
     return file;
-  }
-
-  clear(): void {
-    this._files.clear();
   }
 }

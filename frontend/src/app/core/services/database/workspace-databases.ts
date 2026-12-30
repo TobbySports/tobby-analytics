@@ -22,6 +22,7 @@ import {
 } from './coding-databases';
 import { ContainerDatabase, ContainerDocument } from './container-database';
 import { TimelineDatabase, TimelineDocument } from './timeline-database';
+import { RecoveryWriter } from './recovery-writer';
 
 /** Tipo de documento de cada base. */
 export interface DocumentByType {
@@ -43,17 +44,23 @@ export interface DocumentChange {
   document: DocumentByType[DatabaseType] | null;
 }
 
+/** Espera entre reintentos automáticos de lo que no se pudo escribir. */
+export const SaveRetryMs = 5000;
+
 /**
  * Todas las bases de un workspace abierto. Se accede por tipo
  * (`getAll(DatabaseType.Timeline)`), como en Metrica.
  */
 export class WorkspaceDatabases {
-  private readonly _pendingChanges = new Map<string, DocumentChange>();
+  /** Documentos de un lote que falta escribir; se escribe su versión en memoria. */
+  private readonly _pendingChanges = new Map<string, { dbType: DatabaseType; id: string }>();
+  private _retryTimer: ReturnType<typeof setTimeout> | null = null;
   private _writing: Promise<void> = Promise.resolve();
   private _closing = false;
   /** Copia de la segunda pantalla: los cambios quedan en memoria (los guarda la ventana principal). */
   private _readOnly = false;
   private readonly _folderPath: string;
+  private readonly _recovery: RecoveryWriter;
   private readonly _lastOpened = Date.now();
   private readonly _databases: { [K in DatabaseType]: BaseDatabase<DocumentByType[K]> };
 
@@ -65,18 +72,21 @@ export class WorkspaceDatabases {
     private readonly _createdAt: number | null = null,
   ) {
     this._folderPath = parsePath(_filePath).dir;
+    this._recovery = new RecoveryWriter(_id, _filePath);
+    const onWriteError = (error: unknown): void => this._onWriteError(error);
     this._databases = {
-      [DatabaseType.Container]: new ContainerDatabase(_id, _name, onError),
-      [DatabaseType.Timeline]: new TimelineDatabase(_id, _name, onError),
-      [DatabaseType.Annotation]: new AnnotationDatabase(_id, _name, onError),
-      [DatabaseType.CodingCode]: new CodingCodeDatabase(_id, _name, onError),
-      [DatabaseType.CodingEvent]: new CodingEventDatabase(_id, _name, onError),
-      [DatabaseType.CodingTag]: new CodingTagDatabase(_id, _name, onError),
-      [DatabaseType.CodingTagGroup]: new CodingTagGroupDatabase(_id, _name, onError),
-      [DatabaseType.CodingImport]: new CodingImportDatabase(_id, _name, onError),
-      [DatabaseType.CodingStatic]: new CodingStaticDatabase(_id, _name, onError),
-      [DatabaseType.CodingLink]: new CodingLinkDatabase(_id, _name, onError),
+      [DatabaseType.Container]: new ContainerDatabase(_id, _name, onWriteError),
+      [DatabaseType.Timeline]: new TimelineDatabase(_id, _name, onWriteError),
+      [DatabaseType.Annotation]: new AnnotationDatabase(_id, _name, onWriteError),
+      [DatabaseType.CodingCode]: new CodingCodeDatabase(_id, _name, onWriteError),
+      [DatabaseType.CodingEvent]: new CodingEventDatabase(_id, _name, onWriteError),
+      [DatabaseType.CodingTag]: new CodingTagDatabase(_id, _name, onWriteError),
+      [DatabaseType.CodingTagGroup]: new CodingTagGroupDatabase(_id, _name, onWriteError),
+      [DatabaseType.CodingImport]: new CodingImportDatabase(_id, _name, onWriteError),
+      [DatabaseType.CodingStatic]: new CodingStaticDatabase(_id, _name, onWriteError),
+      [DatabaseType.CodingLink]: new CodingLinkDatabase(_id, _name, onWriteError),
     };
+    this._all().forEach(db => db.setWriter((command, args) => this._recovery.write(command, args)));
   }
 
   get id(): string {
@@ -137,6 +147,8 @@ export class WorkspaceDatabases {
   async open(): Promise<void> {
     await invoke('open_workspace_databases', { workspaceId: this._id, folderPath: this._folderPath });
     try {
+      const useless = await this._recovery.recover();
+      if (useless) this.onError?.(new Error('Algunos cambios de una sesión anterior no se pudieron recuperar. El proyecto se abrió con lo demás y se guardó una copia de ellos.'));
       await Promise.all(this._all().map((db) => db.open()));
     } catch (error) {
       await invoke('close_workspace_databases', { workspaceId: this._id });
@@ -145,8 +157,13 @@ export class WorkspaceDatabases {
   }
 
   /** Espera las escrituras pendientes y cierra la base. */
-  async close(): Promise<void> {
+  async close(discardPending = false): Promise<void> {
     this._closing = true;
+    if (discardPending) {
+      await this._recovery.discard();
+      this._pendingChanges.clear();
+      this._all().forEach((db) => db.discardPending());
+    }
     try {
       await this.flush();
     } catch (error) {
@@ -154,13 +171,17 @@ export class WorkspaceDatabases {
       throw error;
     }
     await Promise.all(this._all().map((db) => db.close()));
+    this._stopRetry();
     await invoke('close_workspace_databases', { workspaceId: this._id });
   }
 
   async flush(): Promise<void> {
-    await Promise.all(this._all().map((db) => db.flush()));
+    // Se intentan todas: el fallo de un tipo no deja sin guardar a los demás.
+    const results = await Promise.allSettled(this._all().map((db) => db.flush()));
     await this._writing;
     if (this._pendingChanges.size) await this._scheduleWrite();
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   setReadOnly(): void {
@@ -179,22 +200,42 @@ export class WorkspaceDatabases {
     for (const change of batch) {
       this.getDatabase(change.dbType).applyLocal(change.id, change.document);
       if (this._readOnly) continue;
-      this._pendingChanges.set(JSON.stringify([change.dbType, change.id]), change);
+      this._pendingChanges.set(JSON.stringify([change.dbType, change.id]), { dbType: change.dbType, id: change.id });
     }
-    if (batch.length) void this._scheduleWrite().catch(() => {});
+    if (batch.length) void this._scheduleWrite().catch((error) => this._onWriteError(error));
   }
 
   private _scheduleWrite(): Promise<void> {
     const write = this._writing.then(async () => {
       const entries = [...this._pendingChanges];
       if (!entries.length) return;
-      await invoke('workspace_db_apply', { workspaceId: this.id, changes: entries.map(([, change]) => change) });
+      const changes = entries.map(([, { dbType, id }]) => ({ dbType, id, document: this.getDatabase(dbType).peek(id) }));
+      await this._recovery.write('workspace_db_apply', { workspaceId: this.id, changes });
       for (const [key, saved] of entries) {
         if (this._pendingChanges.get(key) === saved) this._pendingChanges.delete(key);
       }
     });
-    this._writing = write.catch(error => this.onError?.(error));
+    this._writing = write.catch(() => {});
     return write;
+  }
+
+  private _onWriteError(error: unknown): void {
+    this.onError?.(error);
+    this._retryLater();
+  }
+
+  /** Reintenta sin repetir el aviso, hasta que lo pendiente quede en disco o se cierre. */
+  private _retryLater(): void {
+    if (this._retryTimer !== null || this._readOnly) return;
+    this._retryTimer = setTimeout(() => {
+      this._retryTimer = null;
+      void this.flush().catch(() => this._retryLater());
+    }, SaveRetryMs);
+  }
+
+  private _stopRetry(): void {
+    if (this._retryTimer !== null) clearTimeout(this._retryTimer);
+    this._retryTimer = null;
   }
 
   /** Borra todos los documentos de todas las bases. */

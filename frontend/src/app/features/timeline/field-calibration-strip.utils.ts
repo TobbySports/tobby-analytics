@@ -26,6 +26,13 @@ const SegmentLabels: Record<SegmentKind, string> = {
 const MisalignedMeanM = 0.5;
 const MisalignedLineM = 0.9;
 
+/** La calibración en marcha, para el menú (el detalle va en la ayuda de su banda). Mientras mide la cancha aún no hay porcentaje. */
+export function fieldCancelLabel(job: { progress: number; message?: string | null } | null): string {
+  const percent = ((job?.progress ?? 0) * 100).toFixed(0);
+  if (percent === '0' && job?.message) return `Cancelar · ${job.message}`;
+  return `Cancelar calibración (${percent} %)`;
+}
+
 /** Convierte el resultado cuadro a cuadro en una franja honesta de la línea de tiempo. */
 export function fieldCalibrationStripVisuals(file: LocalFieldCalibration): FieldCalibrationStripVisuals {
   const frames = [...file.frames]

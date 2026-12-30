@@ -85,7 +85,13 @@ export class SelectFieldComponent<T extends string = string> {
     // El desplazamiento de un panel no burbujea: se escucha en captura.
     const onScroll = (event: Event) => this.onMove(event);
     document.addEventListener('scroll', onScroll, true);
-    inject(DestroyRef).onDestroy(() => document.removeEventListener('scroll', onScroll, true));
+    // En «capture»: hay zonas (la línea de tiempo) que se quedan con sus clics y la lista no se cerraba.
+    const onPointer = (event: PointerEvent) => this.onDocumentPointer(event);
+    document.addEventListener('pointerdown', onPointer, true);
+    inject(DestroyRef).onDestroy(() => {
+      document.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('pointerdown', onPointer, true);
+    });
   }
   /** Dónde se abre la lista (debajo del botón, o arriba si abajo no entra). */
   protected readonly place = signal<{ top: number | null; bottom: number | null; left: number; width: number; maxHeight: number } | null>(null);
@@ -221,7 +227,6 @@ export class SelectFieldComponent<T extends string = string> {
     this.close();
   }
 
-  @HostListener('document:pointerdown', ['$event'])
   protected onDocumentPointer(event: PointerEvent): void {
     if (this.open() && !this._host.nativeElement.contains(event.target as Node)) this.close();
   }

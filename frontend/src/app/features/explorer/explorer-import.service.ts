@@ -107,7 +107,7 @@ export class ExplorerImportService {
 
   private readonly _exists = (path: string) => invoke<boolean>('path_exists', { path }).catch(() => false);
 
-  /** «Elegir Archivos o Carpetas»: proyectos, contenedores, vídeos y XML. */
+  /** «Elegir archivos o carpetas»: proyectos, contenedores, vídeos y XML. */
   async choose(): Promise<void> {
     const paths = await this._dialogs.showOpenDialogMultiple('Seleccionar proyectos, vídeos, XML o contenedores', [
       { name: 'Todos los compatibles', extensions: [WorkspaceExtension, ContainerExtension, XmlExtension, ...VideoExtensions] },
@@ -155,7 +155,7 @@ export class ExplorerImportService {
     }
   }
 
-  /** «Eliminar Seleccionados» del proyecto del Explorador: borra esas secuencias importadas. */
+  /** «Eliminar seleccionados» del proyecto del Explorador: borra esas secuencias importadas. */
   removeSelected(workspaceId: string): void {
     const ids = this._explorer.selectedIn(workspaceId);
     const elements = this._organizer.getElementsByWorkspaceId(workspaceId).filter((e) => ids.has(e._id));

@@ -16,6 +16,8 @@ export interface LineMaterialSettings {
   fadeStart: number;
   /** Brillo que recorre la línea (0 = sin brillo, 1 = brillo completo). */
   sweep: number;
+  /** Brillo propio de las líneas y la mano alzada (1 = como la referencia, 0 = trazo liso). */
+  shine: number;
   /** Reloj del brillo, en segundos. */
   time: number;
   /**
@@ -34,7 +36,7 @@ export interface LineMaterialSettings {
 export type LineMaterialStyle = 'ribbon' | 'line' | 'freehand' | 'shadow';
 const StyleIds: Record<LineMaterialStyle, number> = { ribbon: 0, line: 1, freehand: 2, shadow: 3 };
 
-const DefaultSettings: LineMaterialSettings = { color: 0xffffff, opacity: 1, edgeOpacity: 1, dashSize: 0, lineLength: 1, progress: 1, fadeStart: 0, sweep: 0, time: 0, style: 'ribbon', dashGap: -1, dashEnd: 1, tail: false };
+const DefaultSettings: LineMaterialSettings = { color: 0xffffff, opacity: 1, edgeOpacity: 1, dashSize: 0, lineLength: 1, progress: 1, fadeStart: 0, sweep: 0, shine: 1, time: 0, style: 'ribbon', dashGap: -1, dashEnd: 1, tail: false };
 
 /** Brillo: tarda este tiempo (s) en recorrer la línea y tiene este ancho (fracción del largo). */
 export const SweepPeriodSeconds = 4;
@@ -68,6 +70,7 @@ const fragmentShader = /* glsl */ `
   uniform float progress;
   uniform float fadeStart;
   uniform float sweep;
+  uniform float shine;
   uniform float time;
   uniform int style;
   uniform bool tail;
@@ -107,14 +110,14 @@ const fragmentShader = /* glsl */ `
       // Linea: mas oscura al inicio, un brillo que la recorre con el tiempo y
       // los extremos desvanecidos.
       float m = (mod(time, 4.0) - 2.0) / 0.75;
-      float band = sweepBand(vUv.x / 0.75 - m, 3.0, 3.0);
+      float band = sweepBand(vUv.x / 0.75 - m, 3.0, 3.0) * shine;
       rgb *= mix(0.6, 1.0, smoothstep(0.0, 0.6, vUv.x));
       rgb = mix(rgb, vec3(1.0), band * 0.35);
       alpha *= endsFade();
     } else if (style == 2) {
       // Mano alzada: brillo mas lento y aparece desde 'fadeStart'.
       float m = (mod(time * 0.75, 3.0) - 1.5) / 0.5;
-      float band = sweepBand(vUv.x / 0.5 - m, 3.0, 3.0);
+      float band = sweepBand(vUv.x / 0.5 - m, 3.0, 3.0) * shine;
       rgb = mix(rgb, vec3(1.0), band * 0.35);
       // El fundido ocupa esa parte de lo que queda visible: así el otro extremo llega
       // siempre a verse entero, aunque el jugador esté casi al final del recorrido.
@@ -161,6 +164,7 @@ export class RibbonLineMaterial extends THREE.ShaderMaterial {
         progress: { value: values.progress },
         fadeStart: { value: values.fadeStart },
         sweep: { value: values.sweep },
+        shine: { value: values.shine },
         time: { value: values.time },
         style: { value: StyleIds[values.style] },
         dashGap: { value: values.dashGap },
@@ -186,6 +190,7 @@ export class RibbonLineMaterial extends THREE.ShaderMaterial {
       progress: u['progress'].value,
       fadeStart: u['fadeStart'].value,
       sweep: u['sweep'].value,
+      shine: u['shine'].value,
       time: u['time'].value,
       style: (Object.keys(StyleIds) as LineMaterialStyle[]).find((k) => StyleIds[k] === u['style'].value) ?? 'ribbon',
       dashGap: u['dashGap'].value,
@@ -200,7 +205,7 @@ export class RibbonLineMaterial extends THREE.ShaderMaterial {
     if (settings.color !== undefined) {
       (u['color'].value as THREE.Color).set(settings.color);
     }
-    for (const key of ['opacity', 'edgeOpacity', 'dashSize', 'lineLength', 'progress', 'fadeStart', 'sweep', 'time', 'dashGap', 'dashEnd', 'tail'] as const) {
+    for (const key of ['opacity', 'edgeOpacity', 'dashSize', 'lineLength', 'progress', 'fadeStart', 'sweep', 'shine', 'time', 'dashGap', 'dashEnd', 'tail'] as const) {
       if (settings[key] !== undefined) {
         u[key].value = settings[key];
       }

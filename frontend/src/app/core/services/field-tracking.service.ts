@@ -2,8 +2,10 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
 import { joinPath } from '../libs/path';
 import type { TimelineMedia } from '../models/database/media.model';
+import { ResultHolds } from '../utils/result-holds';
 import { getAbsolutePath } from '../utils/workspace.utils';
 import type { WorkspaceTimeline } from './organizer/organizer-bridges';
+import { UsualPitch, parsePitchSize, pitchSizeFileName, type PitchDimensions, type PitchSize } from './pitch-size';
 import { FieldCalibrationPlayer } from './rendering/binary-data/field-calibration-player';
 import { LocalFieldCalibrationQueue } from './rendering/binary-data/local-field-calibration-queue.class';
 import type {
@@ -19,20 +21,30 @@ export interface FieldManualEdit {
   timelineTimeMs: number;
 }
 
+/** Un cuadro medido por la calibración: su índice y la hora de su imagen en el archivo. */
+export interface FieldSample { index: number; timeMs: number }
+
+/** Con qué puntos empieza a corregirse un cuadro: los medidos en él o, si no hay, los de la cancha que se ve ahora. */
+export interface FieldEditStart {
+  sample: FieldSample;
+  frame: FieldCalibrationFrame | null;
+  suggested: ManualLandmarkInput[];
+}
+
 const LinesVisibleKey = 'tobby.fieldCalibration.linesVisible';
 
 function readLinesVisible(): boolean {
   try { return localStorage.getItem(LinesVisibleKey) === '1'; } catch { return false; }
 }
 
-const DefaultLengthM = 105;
-const DefaultWidthM = 68;
-
 /** Orquesta la calibración de una secuencia sin duplicar matemáticas de Rust. */
 @Injectable({ providedIn: 'root' })
 export class FieldTrackingService {
   private readonly queue = inject(LocalFieldCalibrationQueue);
   private readonly _results = signal<ReadonlyMap<string, LoadedFieldCalibration>>(new Map());
+  /** Medidas de la cancha de cada video, por el archivo donde se guardan. */
+  private readonly _pitchSizes = signal<ReadonlyMap<string, PitchSize>>(new Map());
+  private readonly _holds = new ResultHolds((id) => this._setResult(id, null), (id) => this.isRunning(id) || this._manualEdit()?.target.timeline.medias[0]?.id === id);
   private readonly _manualEdit = signal<FieldManualEdit | null>(null);
   private readonly _linesVisible = signal(readLinesVisible());
 
@@ -40,6 +52,11 @@ export class FieldTrackingService {
   readonly manualEdit = this._manualEdit.asReadonly();
   /** Preferencia del usuario: las líneas de calibración están ocultas salvo que las pida. */
   readonly linesVisible = this._linesVisible.asReadonly();
+
+  /** Mantiene cargada la calibración de ese media hasta llamar a lo que devuelve. */
+  hold(mediaId: string | null | undefined): () => void {
+    return this._holds.hold(mediaId);
+  }
 
   setLinesVisible(visible: boolean): void {
     this._linesVisible.set(visible);
@@ -84,7 +101,51 @@ export class FieldTrackingService {
     return joinPath(joinPath(target.workspace.folderPath, 'tracking'), `${media.id}.cancha.json`);
   }
 
-  async start(target: WorkspaceTimeline): Promise<LocalFieldCalibration | null> {
+  private pitchSizePath(target: WorkspaceTimeline, media: TimelineMedia): string {
+    return joinPath(joinPath(target.workspace.folderPath, 'tracking'), pitchSizeFileName(media.video.filePath));
+  }
+
+  /** Lo que mide la cancha del video, si ya se midió o la puso el usuario. */
+  pitchSize(target: WorkspaceTimeline | null | undefined): PitchSize | null {
+    const media = target?.timeline.medias[0];
+    return target && media ? (this._pitchSizes().get(this.pitchSizePath(target, media)) ?? null) : null;
+  }
+
+  /** Las medidas con las que se calibra este video. */
+  pitchDimensions(target: WorkspaceTimeline | null | undefined): PitchDimensions {
+    const media = target?.timeline.medias[0];
+    return this.pitchSize(target) ?? (media ? fieldDimensions(media) : UsualPitch);
+  }
+
+  /** Guarda las medidas que puso el usuario, para todos los clips del video. Dice si este se calibró con otras. */
+  async savePitchSize(target: WorkspaceTimeline, { lengthM, widthM }: PitchDimensions): Promise<boolean> {
+    const media = target.timeline.medias[0];
+    if (!media) throw new Error('La secuencia no tiene video');
+    const size: PitchSize = { version: 1, lengthM, widthM, source: 'manual' };
+    const path = this.pitchSizePath(target, media);
+    await invoke('write_text_file', { path, content: JSON.stringify(size) });
+    this._setPitchSize(path, size);
+    const file = this.result(media.id);
+    if (!file) return false;
+    const [length, width] = file.requestedSize ?? [file.fieldLengthM, file.fieldWidthM];
+    return length !== lengthM || width !== widthM;
+  }
+
+  private async _loadPitchSize(target: WorkspaceTimeline, media: TimelineMedia): Promise<void> {
+    const path = this.pitchSizePath(target, media);
+    const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
+    const text = exists ? await invoke<string>('read_text_file', { path }).catch(() => '') : '';
+    this._setPitchSize(path, parsePitchSize(text));
+  }
+
+  private _setPitchSize(path: string, size: PitchSize | null): void {
+    const sizes = new Map(this._pitchSizes());
+    if (size) sizes.set(path, size); else sizes.delete(path);
+    this._pitchSizes.set(sizes);
+  }
+
+  /** Calibra el clip. Si la cancha del video todavía no se midió (o con `remeasure`), primero recorre el partido para medirla. */
+  async start(target: WorkspaceTimeline, remeasure = false): Promise<LocalFieldCalibration | null> {
     const media = target.timeline.medias[0];
     if (!media) throw new Error('La secuencia no tiene video');
     const { startMs, endMs } = fieldCalibrationRange(target);
@@ -96,11 +157,15 @@ export class FieldTrackingService {
       videoPath: getAbsolutePath(target.workspace, media.video),
       startMs,
       endMs,
-      fieldLengthM: dimensions.length,
-      fieldWidthM: dimensions.width,
+      fieldLengthM: dimensions.lengthM,
+      fieldWidthM: dimensions.widthM,
       outputPath,
       force: !!this.result(media.id) && !interruptedCache,
+      pitchSizePath: this.pitchSizePath(target, media),
+      remeasure,
     });
+    // Aunque se cancele la calibración, la cancha pudo quedar medida.
+    await this._loadPitchSize(target, media);
     if (event.status !== 'finished') return null;
     return this.load(target);
   }
@@ -115,6 +180,7 @@ export class FieldTrackingService {
     if (!media) return null;
     const path = this.calibrationPath(target, media);
     void this._resume(target, media.id);
+    await this._loadPitchSize(target, media);
     const exists = await invoke<boolean>('path_exists', { path }).catch(() => false);
     if (!exists) {
       this._setResult(media.id, null);
@@ -156,43 +222,45 @@ export class FieldTrackingService {
     return frame;
   }
 
-  async saveManualAt(
-    target: WorkspaceTimeline,
-    timelineTimeMs: number,
-    points: ManualLandmarkInput[],
-  ): Promise<FieldCalibrationFrame> {
+  /** El cuadro medido más cercano a ese instante del video, listo para corregirlo a mano. */
+  editAt(target: WorkspaceTimeline, videoTimeMs: number): FieldEditStart | null {
+    const player = this.player(target.timeline.medias[0]?.id);
+    if (!player) return null;
+    const sample = player.nearestSample(videoTimeMs);
+    const frame = player.file.frames.find((item) => item.frame_index === sample.index) ?? null;
+    return { sample, frame, suggested: frame?.observations.length ? [] : player.visibleLandmarks(sample.timeMs) };
+  }
+
+  /** Guarda los puntos marcados en la imagen de ese cuadro. */
+  async saveManualAt(target: WorkspaceTimeline, sample: FieldSample, points: ManualLandmarkInput[]): Promise<FieldCalibrationFrame> {
     const media = target.timeline.medias[0];
     const file = this.result(media?.id);
     if (!media || !file) throw new Error('Primero procesa la calibración del clip');
-    const timestampMs = fieldCalibrationTimestamp(file, timelineTimeMs, media.video.fromTime ?? 0);
-    const frameIndex = Math.max(0, Math.round((timestampMs - file.startMs) * file.fps / 1_000));
-    const frame = nearestFrame(file.frames, timestampMs);
-    const saved = await this.saveManual(target, frameIndex, timestampMs, frame?.scene_id ?? 0, points);
+    const saved = await this.saveManual(target, sample.index, Math.round(sample.timeMs), sceneOf(file, sample), points);
     // Una ancla confirmada debe afectar el clip, no quedarse aislada en un
     // solo cuadro: se vuelve a propagar entre sus anclas vecinas.
     if (saved.state === 'confirmed') {
-      void this._propagateCorrection(target, media, frameIndex).catch((error) => console.warn('No se pudo propagar la corrección manual', error));
+      void this._propagateCorrection(target, media, sample.index).catch((error) => console.warn('No se pudo propagar la corrección manual', error));
     }
     return saved;
   }
 
   async improveAt(target: WorkspaceTimeline, timelineTimeMs: number): Promise<FieldCalibrationFrame> {
     const media = target.timeline.medias[0];
-    const file = this.result(media?.id);
-    if (!media || !file) throw new Error('Primero procesa la calibración del clip');
-    const timestampMs = fieldCalibrationTimestamp(file, timelineTimeMs, media.video.fromTime ?? 0);
-    const frameIndex = Math.max(0, Math.round((timestampMs - file.startMs) * file.fps / 1_000));
-    const sceneId = this.player(media.id)?.frameAt(timestampMs)?.scene_id ?? 0;
+    const player = this.player(media?.id);
+    if (!media || !player) throw new Error('Primero procesa la calibración del clip');
+    const { file } = player;
+    const sample = player.nearestSample(fieldCalibrationTimestamp(file, timelineTimeMs, media.video.fromTime ?? 0));
     const frame = await this.queue.improveFrame({
       outputPath: this.calibrationPath(target, media),
       videoPath: getAbsolutePath(target.workspace, media.video),
-      frameIndex,
-      timestampMs,
-      sceneId,
+      frameIndex: sample.index,
+      timestampMs: Math.round(sample.timeMs),
+      sceneId: sceneOf(file, sample),
     });
     await this.load(target);
     if (frame.state === 'confirmed') {
-      void this._propagateCorrection(target, media, frameIndex).catch((error) => console.warn('No se pudo propagar la mejora W18', error));
+      void this._propagateCorrection(target, media, sample.index).catch((error) => console.warn('No se pudo propagar la mejora W18', error));
     }
     return frame;
   }
@@ -231,9 +299,10 @@ export const FieldCalibrationMarginMs = 10_000;
 export const LongFieldCalibrationMs = 3 * 60 * 1000;
 /**
  * Segundos de cálculo por segundo de video, para el aviso. Medido en una laptop sin GPU
- * dedicada (Ryzen 3500U, DirectML) con el build final: 20 s de video en unos 13 s.
+ * dedicada (Ryzen 3500U, DirectML) con el build final: 0,5 con una cámara táctica y casi 1 en
+ * una transmisión con repeticiones y primeros planos.
  */
-export const FieldCalibrationSecondsPerVideoSecond = 0.65;
+export const FieldCalibrationSecondsPerVideoSecond = 0.75;
 
 /** Duración de la secuencia sin el margen (lo que la referencia compara con 3 minutos). */
 export function fieldCalibrationSequenceMs(target: Pick<WorkspaceTimeline, 'timeline'>): number {
@@ -269,29 +338,25 @@ export function fieldCalibrationTimestamp(
   return Math.round(Math.max(file.startMs, Math.min(file.endMs, timestamp)));
 }
 
-export function nearestEditableFieldFrame(file: LocalFieldCalibration, timestampMs: number): FieldCalibrationFrame | null {
-  const observed = file.frames.filter((frame) => frame.observations.length > 0);
-  return nearestFrame(observed.length > 0 ? observed : file.frames, timestampMs);
-}
-
-function nearestFrame(frames: readonly FieldCalibrationFrame[], timestampMs: number): FieldCalibrationFrame | null {
-  let nearest: FieldCalibrationFrame | null = null;
+/** El plano de un cuadro medido; si ahí no quedó nada, el del más cercano. */
+function sceneOf(file: LocalFieldCalibration, sample: FieldSample): number {
+  let scene = 0;
   let distance = Number.POSITIVE_INFINITY;
-  for (const frame of frames) {
-    const candidate = Math.abs(frame.timestamp_ms - timestampMs);
+  for (const frame of file.frames) {
+    const candidate = Math.abs(frame.frame_index - sample.index);
     if (candidate < distance) {
-      nearest = frame;
+      scene = frame.scene_id;
       distance = candidate;
     }
   }
-  return nearest;
+  return scene;
 }
 
-function fieldDimensions(media: TimelineMedia): { length: number; width: number } {
-  const length = Number(media.field['lengthM'] ?? DefaultLengthM);
-  const width = Number(media.field['widthM'] ?? DefaultWidthM);
+function fieldDimensions(media: TimelineMedia): PitchDimensions {
+  const lengthM = Number(media.field['lengthM'] ?? UsualPitch.lengthM);
+  const widthM = Number(media.field['widthM'] ?? UsualPitch.widthM);
   return {
-    length: Number.isFinite(length) ? length : DefaultLengthM,
-    width: Number.isFinite(width) ? width : DefaultWidthM,
+    lengthM: Number.isFinite(lengthM) ? lengthM : UsualPitch.lengthM,
+    widthM: Number.isFinite(widthM) ? widthM : UsualPitch.widthM,
   };
 }

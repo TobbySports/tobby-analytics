@@ -19,7 +19,7 @@ export function getPositionWithinWindow(x: number, y: number, width: number, hei
   const windowWidth = window.innerWidth;
   const windowHeight = window.innerHeight;
   const positionX = x + width > windowWidth ? windowWidth - width - 20 : x + 20;
-  // -40 para no tapar la barra de estado.
+  // -40: margen con el borde de abajo.
   const positionY = y + height > windowHeight ? windowHeight - height - 40 : y;
   return { x: positionX, y: positionY };
 }

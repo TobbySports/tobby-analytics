@@ -1,10 +1,11 @@
+import { VideoComponentType } from '../models/rendering/video-component-type.model';
 import { describe, expect, it } from 'vitest';
 import type { AnnotationDocument } from './database/annotation-database';
 import type { PlayerTrackingFile } from './automated-tracking-data.service';
 import { mergeSegment } from './player-tracking-merge';
 import { AnnotationType } from '../models/rendering/annotation-type.model';
-import { detachChromaPieces, expandTrackCopies, looseRadarGroups, trackCopyIndex, trackCopySource } from './rendering/playback-canvas.controller';
-import { toggleTrack, trackListChanges } from './rendering/element-settings/track-list';
+import { detachPieces, expandTrackCopies, looseRadarGroups, trackCopyIndex, trackCopySource } from './rendering/playback-canvas.controller';
+import { toFeetChanges, toggleTrack, trackListChanges } from './rendering/element-settings/track-list';
 
 type Track = PlayerTrackingFile['tracks']['tracks'][number];
 
@@ -142,7 +143,7 @@ describe('anclar dibujos a jugadores', () => {
   });
 });
 
-describe('piezas con chroma key dentro de un grupo que no lo usa', () => {
+describe('piezas que no pueden dibujarse dentro de su grupo', () => {
   const xyz = (x = 0, y = 0, z = 0) => ({ x: { value: x }, y: { value: y }, z: { value: z } });
   const make = (id: string, innerType: string, parentId: string | null, options: Record<string, unknown>) =>
     ({ _id: id, type: innerType === 'group' && !parentId ? AnnotationType.Group : AnnotationType.Video, innerType, parentId, startTime: 0, endTime: 1000, options: { is3d: { checked: true }, position: xyz(), scale: xyz(1, 1, 1), rotation3d: xyz(), isChromaKey: { checked: false }, ...options } }) as any;
@@ -157,7 +158,7 @@ describe('piezas con chroma key dentro de un grupo que no lo usa', () => {
   it('el anillo pasa a ser raíz, con el jugador y la posición del grupo; la etiqueta se queda', () => {
     const cache = new WeakMap();
     const docs = expandTrackCopies(scene(), new Map());
-    const out = detachChromaPieces(docs, cache);
+    const out = detachPieces(docs, cache);
     const rings = find(out, 'anillos');
     expect(rings.parentId).toBeNull();
     expect(rings.options.trackIds.values).toEqual(['15']);
@@ -167,20 +168,90 @@ describe('piezas con chroma key dentro de un grupo que no lo usa', () => {
     expect(find(out, 'aro').parentId).toBe('anillos');
     expect(find(out, 'etiqueta').parentId).toBe('grupo');
     // Sin cambios no se rehace el dibujo.
-    expect(find(detachChromaPieces(docs, cache), 'anillos')).toBe(rings);
+    expect(find(detachPieces(docs, cache), 'anillos')).toBe(rings);
   });
 
   it('no separa las piezas si el grupo está oculto, usa chroma key o tiene giro, escala, opacidad o transiciones', () => {
     for (const group of [
       { isVisible: { checked: false } }, { isChromaKey: { checked: true } }, { rotation3d: xyz(0, 0, 1) }, { scale: xyz(2, 2, 1) },
       { opacity: { value: 0.5 } }, { transitionsIn: { values: [{ id: 'fade' }] } },
-    ]) expect(find(detachChromaPieces(expandTrackCopies(scene(group), new Map())), 'anillos').parentId).toBe('grupo');
+    ]) expect(find(detachPieces(expandTrackCopies(scene(group), new Map())), 'anillos').parentId).toBe('grupo');
+  });
+
+  it('una pieza de cancha en un grupo plano queda como raíz en su sitio (y al revés); las de la misma escena siguen dentro', () => {
+    const flat = { is3d: { checked: false }, rotation2d: xyz() };
+    for (const type of [AnnotationType.Group, AnnotationType.Video]) {
+      const docs = [
+        { ...make('fuera', 'group', null, { ...flat, position: xyz(0.3, 0.1) }), type },
+        { ...make('dentro', 'group', 'fuera', flat), type },
+        make('zona', 'shape-planar', 'dentro', { position: xyz(0.6, 0.3) }),
+        make('flecha', 'line', 'dentro', { is3d: { checked: false }, position: xyz(0.2, 0.2) }),
+      ];
+      const out = detachPieces(docs);
+      // La posición del grupo plano está en pantalla: no le sirve a la zona, que va en metros de cancha.
+      expect(find(out, 'zona')).toMatchObject({ parentId: null, options: { position: xyz(0.6, 0.3) } });
+      expect(find(out, 'flecha')).toBe(docs[3]);
+    }
+    const onField = [make('grupo', 'group', null, {}), make('zona', 'shape-planar', 'grupo', {}), make('flecha', 'line', 'grupo', { is3d: { checked: false } })];
+    expect(detachPieces(onField).map((d) => d.parentId)).toEqual([null, 'grupo', null]);
+  });
+
+  it('también saca las piezas de un grupo que está dentro de otro, sumando sus posiciones y sin rehacerlas', () => {
+    const cache = new WeakMap();
+    const docs = [
+      make('nuevo', 'group', null, { position: xyz(0.1) }),
+      { ...make('tercios', 'group', 'nuevo', { position: xyz(0.02, 0.05) }), type: AnnotationType.Group },
+      make('franja', 'shape-planar', 'tercios', { position: xyz(0.3, 0.3), isChromaKey: { checked: true } }),
+      make('texto', 'text', 'franja', { isChromaKey: { checked: true } }),
+    ];
+    const strip = find(detachPieces(docs, cache), 'franja');
+    expect(strip.parentId).toBeNull();
+    expect(strip.options.position.x.value).toBeCloseTo(0.42);
+    expect(strip.options.position.y.value).toBeCloseTo(0.35);
+    expect(find(detachPieces(docs, cache), 'franja')).toBe(strip);
+    expect(find(detachPieces(docs, cache), 'texto')).toBe(docs[3]);
+    // Si el grupo de afuera cambia, sí se rehace.
+    const moved = [make('nuevo', 'group', null, { position: xyz(0.2) }), ...docs.slice(1)];
+    expect(find(detachPieces(moved, cache), 'franja').options.position.x.value).toBeCloseTo(0.52);
+    // Un grupo girado o escalado en el camino la sigue moviendo: se queda dentro.
+    const turned = [make('nuevo', 'group', null, { scale: xyz(2, 2, 1) }), ...docs.slice(1)];
+    expect(find(detachPieces(turned, cache), 'franja').parentId).toBe('tercios');
+  });
+
+  it('en el grupo de un radar, la pieza separada sigue siendo hermana del radar', () => {
+    const { documents, loose } = looseRadarGroups([
+      make('equipo', 'group', null, {}),
+      make('radar', 'field-radar', 'equipo', { is3d: { checked: false } }),
+      { ...make('tercios', 'group', 'equipo', {}), type: AnnotationType.Group },
+      make('franja', 'shape-planar', 'tercios', { isChromaKey: { checked: true } }),
+    ]);
+    expect([...loose]).toEqual(['equipo']);
+    expect(find(detachPieces(documents), 'franja').parentId).toBe('equipo');
+    expect(find(detachPieces(documents), 'radar').parentId).toBe('equipo');
   });
 
   it('la pieza separada no se ve fuera del tiempo de su grupo', () => {
     const docs = scene();
     docs[0].startTime = 200;
     docs[0].endTime = 700;
-    expect(find(detachChromaPieces(docs), 'anillos')).toMatchObject({ startTime: 200, endTime: 700 });
+    expect(find(detachPieces(docs), 'anillos')).toMatchObject({ startTime: 200, endTime: 700 });
+  });
+});
+
+describe('Llevar a los pies', () => {
+  const at = (x: number, y: number, z = 0) => ({ x: { value: x }, y: { value: y }, z: { value: z } });
+  const doc = (id: string, innerType: string, options: object, parentId: string | null = null) => ({ _id: id, innerType, parentId, options }) as unknown as AnnotationDocument;
+
+  it('un anillo desplazado vuelve al jugador y conserva su altura; en su sitio, o sin jugador, no cambia nada', () => {
+    const ring = doc('a', VideoComponentType.Ring, { trackIds: { values: ['7'] }, position: at(0.076, 0.038, 0.19) });
+    expect(toFeetChanges([ring], ring)).toEqual([{ id: 'a', path: 'position', value: at(0, 0, 0.19) }]);
+    expect(toFeetChanges([], doc('b', VideoComponentType.Ring, { trackIds: { values: ['7'] }, position: at(0, 0) }))).toEqual([]);
+    expect(toFeetChanges([], doc('c', VideoComponentType.Ring, { trackIds: { values: [] }, position: at(0.5, 0.5) }))).toEqual([]);
+  });
+
+  it('en un grupo mueve sus anillos, no el texto', () => {
+    const group = doc('g', VideoComponentType.Group, { trackIds: { values: ['7'] }, position: at(0, 0) });
+    const items = [group, doc('r', VideoComponentType.Ring, { position: at(0.1, 0) }, 'g'), doc('t', VideoComponentType.Text, { position: at(0, -0.2) }, 'g')];
+    expect(toFeetChanges(items, group).map((change) => change.id)).toEqual(['r']);
   });
 });

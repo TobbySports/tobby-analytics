@@ -15,7 +15,7 @@ export const RenameClickDelayMs = 300;
       <input #field class="edit" [value]="draft()" aria-label="Nuevo nombre" (input)="draft.set($any($event.target).value)"
         (keydown.enter)="commit()" (keydown.escape)="$event.stopPropagation(); cancel()" (blur)="commit()" (click)="$event.stopPropagation()" (dblclick)="$event.stopPropagation()">
     } @else {
-      <span class="text" [title]="display()" (click)="onClick()">{{ display() }}</span>
+      <span class="text" [title]="hint() || display()" (click)="onClick()">{{ display() }}</span>
     }
   `,
   styles: `
@@ -26,6 +26,8 @@ export const RenameClickDelayMs = 300;
 })
 export class InlineTextEditComponent implements OnDestroy {
   readonly value = input<unknown>(null);
+  /** Texto emergente; sin él, el propio texto (puede salir recortado). */
+  readonly hint = input('');
   /** Si la fila está elegida (solo entonces un clic edita). */
   readonly isRowSelected = input<(() => boolean) | null>(null);
   readonly committed = output<string>();
