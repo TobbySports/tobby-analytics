@@ -39,7 +39,7 @@ El efecto confirmado está en memoria. Estas pruebas no demuestran que se vuelva
 
 Asignar una generación por clave completa de carpeta y medio. Solo la lectura vigente puede publicar. Eliminar, sustituir o corregir debe invalidar las lecturas anteriores antes de esperar al disco. Revisar también el resultado devuelto a quienes esperan una lectura invalidada. Incorporar los dos casos como regresión y comprobar eliminar/recalibrar con una lectura en curso.
 
-No se modificó la lógica de producción en esta auditoría. El reproducer se conserva en `tools/auditoria-siete-puntos/audit-calibration-race.spec.ts`, fuera del descubrimiento automático de pruebas, para no introducir dos fallos esperados en la suite habitual.
+No se modificó la lógica de producción en esta auditoría. El reproducer se conserva en `tools/auditoria-siete-puntos/audit-calibration-race.spec.ts` (hoy, con los fallos corregidos, en `frontend/src/app/core/services/field-tracking-reads.spec.ts`), fuera del descubrimiento automático de pruebas, para no introducir dos fallos esperados en la suite habitual.
 
 ## Pruebas efectuadas
 

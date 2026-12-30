@@ -54,7 +54,7 @@ S7-01, lecturas de calibración fuera de orden: durante la revisión se incorpor
 - No sumar ambas ejecuciones como casos independientes. No se volvió a ejecutar toda la suite.
 - Angular y Vitest con un trabajador; sin modelos, detección, calibración, exportaciones largas ni UI automatizada.
 - Los errores de disco se simularon en IPC; el tramo pendiente se reprodujo en un almacén en memoria; la imagen ausente con un cargador que rechaza. Son pruebas de código de producción con entradas controladas, no pruebas físicas de disco ni GPU.
-- Las pruebas se archivaron fuera del descubrimiento habitual en `tools/auditoria-ampliada/audit-delete-state.spec.ts`. No se dejaron fallos deliberados en la suite de frontend.
+- Las pruebas se archivaron fuera del descubrimiento habitual en `tools/auditoria-ampliada/audit-delete-state.spec.ts` (hoy, con los fallos corregidos, en `frontend/src/app/core/services/silent-failures.spec.ts`). No se dejaron fallos deliberados en la suite de frontend.
 
 ## Orden de corrección recomendado
 
