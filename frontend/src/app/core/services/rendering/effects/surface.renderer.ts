@@ -232,6 +232,9 @@ export class SurfaceRenderer extends BaseObjectRenderer<SurfaceOptions> {
     this._material.uniforms['opacity'].value = this.options.surfaceOpacity.value * opacity;
   }
 
+  /** Lo último que se subió a la gráfica. */
+  private _uploaded: { surface: unknown; frame: number; data: Float32Array } | null = null;
+
   /** Cuadro del video que se muestra en ese momento del timeline. */
   private _mediaFrame(timeCode: ReadonlyTimeCode | null): number | null {
     const video = this.media?.video;
@@ -251,7 +254,10 @@ export class SurfaceRenderer extends BaseObjectRenderer<SurfaceOptions> {
     const index = Number.parseInt(this.options.surfaceIndex?.selected ?? '0', 10) || 0;
     const surface = source.getSurface(mediaId, this.options.surfaceId, index);
     if (!surface || !surface.isValid(frame)) return;
-    const data = surface.getFrameData(frame);
+    // Los datos de un cuadro son un trozo nuevo cada vez: se comparan la superficie y el cuadro.
+    const same = this._uploaded?.surface === surface && this._uploaded.frame === frame;
+    const data = same ? this._uploaded!.data : surface.getFrameData(frame);
+    this._uploaded = { surface, frame, data };
     const { width, height } = surface.header;
     const image = this._texture.image as unknown as { data: Float32Array; width: number; height: number };
     if (image.width !== width || image.height !== height) {

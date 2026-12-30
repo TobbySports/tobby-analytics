@@ -27,6 +27,13 @@ export function getVideoRotatedSize(width: number, height: number, rotation: num
   return isRotated ? { width: height, height: width } : { width, height };
 }
 
+/** Medidas con que se ve un archivo y su giro, como se guardan en el medio. Sin medidas, quedan las de antes. */
+export function probedSize(probe: { width: number; height: number; rotation?: number }, previous: { width: number; height: number }): { width: number; height: number; rotation: number } {
+  const rotation = probe.rotation ?? 0;
+  const known = probe.width > 0 && probe.height > 0;
+  return { ...(known ? getVideoRotatedSize(probe.width, probe.height, rotation) : { width: previous.width, height: previous.height }), rotation };
+}
+
 /** Si el archivo esta dentro del workspace se guarda la ruta relativa. */
 export function toWorkspaceRelativePath(filePath: string, workspaceFolderPath: string | null): string {
   if (!workspaceFolderPath) {

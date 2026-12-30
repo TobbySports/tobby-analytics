@@ -5,6 +5,8 @@ import { VisualizationService, toolName } from '../visualization.service';
 import { AnnotationEditorService, DrawingTool } from './annotation-editor.service';
 import { CanvasGesture, DrawingSessionService } from './drawing-session.service';
 import { quickColors, quickPieces, recolor, type QuickChange, type QuickColor } from './element-settings/quick-settings';
+import { AutomatedTrackingDataService } from '../automated-tracking-data.service';
+import { teamColorEdits, withChosenColors } from './element-settings/team-color';
 import { groupMemberChanges, trackListChanges } from './element-settings/track-list';
 
 /** Herramienta suelta (`tool|arrow`) o visualización del catálogo (`builtin|ring-1`). */
@@ -102,10 +104,13 @@ export class DrawingTrayService {
   private readonly _session = inject(DrawingSessionService);
   private readonly _editor = inject(AnnotationEditorService);
   private readonly _visualizations = inject(VisualizationService);
+  private readonly _tracking = inject(AutomatedTrackingDataService);
 
   readonly colors = signal<readonly string[]>(read(Keys.colors, isColorList, [...DefaultColors]));
   /** Color del próximo dibujo; `null` = los propios de cada visualización. */
   readonly color = signal<string | null>(this.colors()[0]);
+  /** El usuario eligió ese color; si no, es solo el que viene encendido y no quita el del equipo. */
+  private readonly _picked = signal(false);
   /** Última variante usada de cada botón. */
   readonly last = signal<Partial<Record<FamilyId, VariantId>>>(read(Keys.last, isLast, {}));
   readonly brush = signal<BrushName | null>(null);
@@ -211,6 +216,7 @@ export class DrawingTrayService {
   pickColor(color: string): void {
     this._paintSelection(color, true);
     this.color.set(color);
+    this._picked.set(true);
   }
 
   /** Cada visualización del catálogo conserva los suyos hasta volver a tocar un color. */
@@ -228,7 +234,10 @@ export class DrawingTrayService {
     if (!from) return;
     const painting = this._tuning ?? this._selectionColor() === from;
     this._tuning = done ? null : painting;
-    if (this.color() === from) this.color.set(next);
+    if (this.color() === from) {
+      this.color.set(next);
+      this._picked.set(true);
+    }
     this.colors.update((colors) => colors.map((color, i) => (i === index ? next : color)));
     if (painting) this._paintSelection(next, done);
     if (done) write(Keys.colors, this.colors());
@@ -251,6 +260,7 @@ export class DrawingTrayService {
   resetColors(): void {
     this._setColors([...DefaultColors]);
     this.color.set(DefaultColors[0]);
+    this._picked.set(false);
   }
 
   private _setColors(colors: readonly string[]): void {
@@ -266,13 +276,19 @@ export class DrawingTrayService {
     const items = this._session.items();
     const changes = this._session.selectedItems().filter((item) => !item.options?.['isLocked']?.checked).flatMap((item) =>
       mainColors(quickPieces(items, item)).flatMap((main) => recolor(items, main, color)));
-    const documents = changes.length ? this._editor.buildChanges(target, changes) : [];
+    const documents = changes.length ? this._editor.buildChanges(target, withChosenColors(items, changes)) : [];
     if (!documents.length) return;
     if (save) this._editor.save(target, documents);
     else this._session.previewItems(documents);
   }
 
   // -- Lo que se está por dibujar ---------------------------------------------------
+
+  /** Color con que saldrán: `null` si conservan los suyos (los del equipo, mientras no se elija otro). */
+  colorFor(documents: readonly AnnotationDocument[]): string | null {
+    const ofTeam = documents.some((item) => item.options?.['teamColor']?.fields?.length);
+    return ofTeam && !this._picked() ? null : this.color();
+  }
 
   /** Viste los dibujos nuevos, antes de guardarlos, con el color y el trazo de la barra. */
   dress(documents: readonly AnnotationDocument[]): void {
@@ -286,7 +302,11 @@ export class DrawingTrayService {
       }
       const color = this.color() ?? DefaultColors[0];
       this._tint(documents, color, opacity * 100);
-    } else if (this.color()) this._tint(documents, this.color()!);
+    } else if (this.colorFor(documents)) {
+      this._tint(documents, this.colorFor(documents)!);
+      // Lo eligió el usuario: no cambia al elegir jugador.
+      for (const item of documents) delete item.options!['teamColor'];
+    }
     for (const item of documents) item.originalOptions = structuredClone(item.options);
   }
 
@@ -295,7 +315,7 @@ export class DrawingTrayService {
     for (const root of documents.filter((item) => !item.parentId && item.options?.['isTracking'])) {
       applyChanges(documents, [
         ...trackListChanges(root, [trackId]).map((change) => ({ id: root._id, ...change })),
-        ...groupMemberChanges(documents, root, [trackId]).flatMap(({ id, changes }) => changes.map((change) => ({ id, ...change }))),
+        ...[...groupMemberChanges(documents, root, [trackId]), ...teamColorEdits(documents, root, this._tracking.teamColors(root.mediaId, [trackId]))].flatMap(({ id, changes }) => changes.map((change) => ({ id, ...change }))),
       ]);
     }
   }

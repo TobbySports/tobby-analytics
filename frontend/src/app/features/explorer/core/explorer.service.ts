@@ -141,6 +141,8 @@ export class ExplorerService {
   }
 
   async close(): Promise<void> {
+    this._visit += 1;
+    this._openingByPath.clear();
     this._discardCurrentSessionIfTransient();
     this.currentSessionId.set(null);
     this._baseline.set(null);
@@ -171,18 +173,28 @@ export class ExplorerService {
     try {
       return await opening;
     } finally {
-      this._openingByPath.delete(key);
+      if (this._openingByPath.get(key) === opening) this._openingByPath.delete(key);
     }
   }
 
   private readonly _openingByPath = new Map<string, Promise<LoadedExplorerWorkspace | null>>();
 
+  /** Cuántas veces se cerró el Explorador: lo pedido antes de cerrar ya no cuenta. */
+  private _visit = 0;
+
   private async _openWorkspace(path: string, selectAll: boolean): Promise<LoadedExplorerWorkspace | null> {
+    const visit = this._visit;
     const name = path.replace(/\\/g, '/').split('/').pop()?.replace(/\.tobbyworkspace$/i, '') ?? path;
     this.opening.update((set) => new Set([...set, name]));
     try {
       const opened = await this._databases.open(path, DatabaseConsumerId.Explorer);
       if (!opened) return null;
+      // Se cerró el Explorador mientras abría (aunque ya se haya vuelto a abrir): se suelta para no
+      // dejar el proyecto ocupado ni meterlo en otra sesión.
+      if (this._visit !== visit) {
+        await this._databases.release(opened.token);
+        return null;
+      }
       const workspace: LoadedExplorerWorkspace = { id: opened.dbs.id, name: opened.dbs.name, path, db: opened.dbs, token: opened.token };
       this._loaded.update((map) => new Map(map).set(workspace.id, workspace));
       this._expanded.update((set) => new Set([...set, workspace.id]));

@@ -108,6 +108,10 @@ export class ShortcutService {
       if (this._enabledScopes.includes(scope)) {
         this._shortcuts.remove(shortcutDescriptors);
       }
+      // Los que estaban en pausa no vuelven cuando se cierre quien los pausó.
+      for (const store of [this._suppressedGlobalByScope, this._suppressedByComponentId] as Map<unknown, MatcherDescriptor[]>[]) {
+        for (const [key, suppressed] of store) store.set(key, suppressed.filter((v) => !shortcutDescriptors.includes(v)));
+      }
     }
   }
 

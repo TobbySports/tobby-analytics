@@ -180,7 +180,9 @@ export interface TextVariableSource {
 
 /** m:ss con los decimales pedidos. */
 export function formatTimer(seconds: number, decimals: number): string {
-  const total = Math.max(0, seconds);
+  // Se corta en el último decimal: redondearlo solo a él daba 5,97 → «0:05.0».
+  const unit = 10 ** Math.max(0, decimals);
+  const total = Math.floor(Math.max(0, seconds) * unit + 1e-6) / unit;
   const minutes = Math.floor(total / 60);
   const secs = String(Math.floor(total % 60)).padStart(2, '0');
   const fraction = decimals > 0 ? `.${total.toFixed(decimals).split('.')[1]}` : '';

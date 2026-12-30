@@ -78,19 +78,11 @@ fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Ancho y alto del archivo tal como está guardado (sin aplicar la rotación).
+/// Ancho y alto con que se ve el video (FFmpeg aplica el giro del archivo).
 fn probe_size(video: &PathBuf) -> Result<(u32, u32), String> {
-    let out = ffmpeg::command("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
-        .arg(video)
-        .output()
-        .map_err(|e| format!("no se pudo ejecutar ffprobe: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut parts = text.trim().split(',').map(|p| p.trim().parse::<u32>());
-    match (parts.next(), parts.next()) {
-        (Some(Ok(w)), Some(Ok(h))) if w > 0 && h > 0 => Ok((w, h)),
-        _ => Err(format!("ffprobe no dio el tamaño del video: {}", text.trim())),
-    }
+    tracking_engine::player_tracking::video::probe_size(ffmpeg::command("ffprobe"), video)
+        .map(|(width, height)| (width as u32, height as u32))
+        .map_err(|e| e.to_string())
 }
 
 /// Cómo abrir el video para que el primer cuadro sea el que se ve en `seconds`: se entra un
@@ -230,7 +222,7 @@ impl Source {
     fn spawn(&self, start: f64) -> Result<Decoder, String> {
         let (entry, rate) = exact_start(start, self.fps);
         let mut child = ffmpeg::command("ffmpeg")
-            .args(["-v", "error", "-nostdin", "-noautorotate", "-ss", &entry, "-i"])
+            .args(["-v", "error", "-nostdin", "-ss", &entry, "-i"])
             .arg(&self.video)
             .args(["-an", "-sn", "-vf", &match (self.scaled, self.yuv) {
                 (Some((w, h)), true) => format!("{rate},scale={w}:{h}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format=yuv420p"),

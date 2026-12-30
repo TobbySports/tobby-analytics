@@ -275,18 +275,23 @@ export class DrawingDockComponent {
     this._try(() => this._visualizations.toggleFavorite(id));
   }
 
+  /** Las piezas de una variante y el color con que saldrán (`null`: los suyos). */
+  private _painted(id: VariantId): { pieces: AnnotationDocument[]; color: string | null } {
+    const pieces = (this._visualizations.find(id)?.items ?? []).map((item) => ({ _id: item.key, innerType: item.innerType, options: structuredClone(item.options), originalOptions: item.options }) as unknown as AnnotationDocument);
+    return { pieces, color: this.tray.colorFor(pieces) };
+  }
+
   private _imageId(id: VariantId): string {
-    const color = this.tray.color();
+    const { color } = this._painted(id);
     return color ? `${id}${color}` : id;
   }
 
   /** La miniatura de cada variante, ya con el color de la barra. */
   private _requestImage(id: VariantId): void {
     const preset = this._visualizations.find(id);
-    const color = this.tray.color();
+    const { pieces, color } = this._painted(id);
     if (!preset || DrawnMarks.has(id.replace('builtin|', ''))) return;
     if (!color) return this._thumbnails.request(preset);
-    const pieces = preset.items.map((item) => ({ _id: item.key, innerType: item.innerType, options: structuredClone(item.options), originalOptions: item.options }) as unknown as AnnotationDocument);
     this.tray.tint(pieces, color);
     this._thumbnails.request({ ...preset, id: this._imageId(id), items: preset.items.map((item, i) => ({ ...item, options: pieces[i].options! })) } as VisualizationPreset);
   }

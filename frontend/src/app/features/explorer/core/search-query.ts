@@ -43,7 +43,10 @@ export class ExplorerSearchQuery {
   /** Reemplazo que no se deshace (ej. al cargar una sesión). */
   replaceExpression(expression: SearchExpression | null): void {
     this._resetHistory();
-    this._tokens.set(expressionToTokens(expression));
+    const tokens = expressionToTokens(expression);
+    this._tokens.set(tokens);
+    // Los grupos restaurados ya usan g0, g1…: los nuevos siguen desde ahí.
+    this._groupIdCounter = tokens.filter((token) => token.kind === SearchBarTokenKind.GroupStart).length;
   }
 
   clear(): void {

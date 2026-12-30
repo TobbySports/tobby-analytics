@@ -1056,6 +1056,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn un_partido_con_mucho_zoom_acumulado_no_pierde_las_cajas() {
+        let cumulative = accumulate(&vec![CameraMotion { m: [0.999, 0.0, 0.1, 0.0, 0.999, 0.1] }; 60_000]);
+        let b = BoxPx { x1: 100.0, y1: 200.0, x2: 130.0, y2: 260.0 };
+        for t in [100, 20_000, 59_999] {
+            let world = to_world(&b, &cumulative, t, false);
+            let back = to_world(&world, &cumulative, t, true);
+            assert!((back.x1 - b.x1).abs() < 0.01 && (back.height() - b.height()).abs() < 0.01, "cuadro {t}: {back:?}");
+        }
+    }
+
+    #[test]
     fn k_medoides_separa_dos_grupos() {
         // Puntos en una linea: 0, 1, 2 y 10, 11.
         let x: [f64; 5] = [0.0, 1.0, 2.0, 10.0, 11.0];

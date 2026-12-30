@@ -113,7 +113,8 @@ impl CameraMotion {
     pub fn inverse(&self) -> Option<CameraMotion> {
         let m = self.m;
         let det = m[0] * m[4] - m[1] * m[3];
-        if det.abs() < 1.0e-12 || !det.is_finite() {
+        // Con mucho zoom acumulado la escala de un partido se hace minúscula, pero sigue sirviendo.
+        if !det.is_normal() {
             return None;
         }
         let (a, b, c, d) = (m[4] / det, -m[1] / det, -m[3] / det, m[0] / det);

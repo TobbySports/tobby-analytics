@@ -128,3 +128,53 @@ describe('AutomatedTrackingDataService: una lectura vieja que llega tarde', () =
     expect(ids(JSON.parse(saved))).toEqual([1]);
   });
 });
+
+describe('AutomatedTrackingDataService: nada se pierde ni reaparece', () => {
+  const box = { x1: 10, y1: 20, x2: 30, y2: 50 };
+  const track = (id: number) => ({ id, role: 'team0', review: [], frames: [{ frame: 0, bbox: box, interpolated: false }] });
+  const result = () => JSON.stringify({ version: 1, segmentStartMs: 0, tracks: { fps: 25, width: 1280, height: 720, tracks: [track(1), track(2)], stats: {} } });
+  const target = { workspace: { id: 'ws', folderPath: 'C:/p' }, timeline: { _id: 't', start: 0, end: 4000, medias: [{ id: 'm', video: { filePath: 'v.mp4' } }] } } as unknown as WorkspaceTimeline;
+  const main = 'C:/p/tracking/m.jugadores.json';
+  const setup = (files: Map<string, string>) => {
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      const { path, content } = (args ?? {}) as { path: string; content: string };
+      const key = path?.replaceAll('\\', '/');
+      if (command === 'path_exists') return files.has(key);
+      if (command === 'read_text_file') return files.get(key);
+      if (command === 'write_text_file') {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        files.set(key, content);
+      }
+      if (command === 'remove_path') files.delete(key);
+      return null;
+    });
+    return TestBed.inject(AutomatedTrackingDataService);
+  };
+
+  it('dos correcciones muy seguidas se conservan las dos', async () => {
+    const files = new Map([[main, result()]]);
+    const service = setup(files);
+    await service.load(target);
+    await Promise.all([service.setRole(target, 1, 'referee'), service.setRole(target, 2, 'referee')]);
+    expect(JSON.parse(files.get(main)!).tracks.tracks.map((t: { role: string }) => t.role)).toEqual(['referee', 'referee']);
+    await service.undo(target);
+    expect(service.result('m')!.tracks.tracks.map((t) => t.role)).toEqual(['referee', 'team0']);
+  });
+
+  it('lo seguido que quedó sin sumar al recargar la ventana se suma al abrir', async () => {
+    const follow = 'C:/p/tracking/m.seguir.json';
+    const files = new Map([[main, result()], [follow, JSON.stringify({ fps: 25, width: 1280, height: 720, startSeconds: 0.04, players: [{ id: 1, frames: [{ seconds: 0.04, bbox: box }, { seconds: 0.08, bbox: box }] }], stops: [] })]]);
+    const service = setup(files);
+    await service.load(target);
+    expect(service.result('m')!.tracks.tracks[0].frames.map((f) => f.frame)).toEqual([0, 1, 2]);
+    expect(files.has(follow)).toBe(false);
+  });
+
+  it('borrar los jugadores borra también el error de antes', async () => {
+    const files = new Map([[main, result()], [`${main}.error.txt`, 'fallo de ayer']]);
+    const service = setup(files);
+    await service.remove(target);
+    await service.load(target);
+    expect([[...files.keys()], service.job('m')]).toEqual([[], null]);
+  });
+});

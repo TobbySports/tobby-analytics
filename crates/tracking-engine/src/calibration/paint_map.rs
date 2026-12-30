@@ -459,9 +459,11 @@ impl Search {
                 previous = None;
                 continue;
             };
-            let row = ((y + SPAN[1]) * CELLS) as usize;
+            let row = ((y + SPAN[1]).max(0.0) * CELLS) as usize;
             let cell = row * self.columns + ((x + SPAN[0]) * CELLS) as usize;
-            let close = f64::from((1.0 - self.away[cell] / far).max(0.0));
+            // Un video mas alto que 4:3 se sale de la tabla por arriba y por abajo.
+            let away = if y + SPAN[1] < 0.0 { WIDE } else { self.away.get(cell).copied().unwrap_or(WIDE) };
+            let close = f64::from((1.0 - away / far).max(0.0));
             if let Some(([px, py], before)) = previous {
                 let length = (x - px).hypot(y - py) * CELLS;
                 expected += length;
@@ -668,6 +670,20 @@ mod tests {
                 _ => f64::INFINITY,
             })
             .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn un_video_mas_alto_que_ancho_no_se_sale_de_la_tabla() {
+        let (map, pose) = map([52.5, 10.0], 3.0);
+        for (width, height) in [(1_280, 720), (720, 576), (1_080, 1_920)] {
+            let video = ImageSize::new(width, height).unwrap();
+            let search = Search::new(&map, &marks(), video, &optics(), &[]);
+            for step in 0..60 {
+                let mut pose = pose;
+                pose.log_focal += f64::from(step) * 0.03 - 0.9;
+                assert!(search.score(optics().center, &pose, step % 2 == 0).is_finite());
+            }
+        }
     }
 
     #[test]

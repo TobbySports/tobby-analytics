@@ -103,6 +103,7 @@ describe('variables de texto', () => {
     expect(replaceTextVariables('%timer% / %countdown% / %timer.1+1:00%', source)).toBe('1:10 / 0:19 / 2:10.5');
     expect(replaceTextVariables('%title% - %notes% - %tags%', source)).toBe('Gol - Remate - a, b');
     expect(formatTimer(-3, 0)).toBe('0:00');
+    expect([5.97, 59.96, 60, 0.3].map((v) => formatTimer(v, 1))).toEqual(['0:05.9', '0:59.9', '1:00.0', '0:00.3']);
   });
 
   it('sin tracking muestra valores neutros y con datos convierte unidades', () => {

@@ -520,6 +520,14 @@ export class CodingPadComponent implements OnDestroy {
     if (this.editing() && event.target === event.currentTarget && !event.shiftKey) this.selected.set([]);
   }
 
+  /** «Responden a los clics»: qué botones registran con el ratón. Los atajos de teclado registran siempre. */
+  private allowedByMode(type: DatabaseType | undefined): boolean {
+    const mode = this.padMode();
+    if (mode === 'events') return type !== this.tagType;
+    if (mode === 'tags') return type !== this.codeType;
+    return mode !== 'statics' || type === this.staticType;
+  }
+
   protected activate(event: MouseEvent, id: string): void {
     if (this.disabled() || !this.pad.enabled()) return;
 
@@ -530,11 +538,7 @@ export class CodingPadComponent implements OnDestroy {
     }
 
     const item = this.pad.items().find(v => v.item._id === id);
-    const type = item?.item.type;
-    const mode = this.padMode();
-    if (mode === 'events' && type === this.tagType) return;
-    if (mode === 'tags' && type === this.codeType) return;
-    if (mode === 'statics' && type !== this.staticType) return;
+    if (!this.allowedByMode(item?.item.type)) return;
 
     void this.act(() => this.pad.activate(id, Math.round(this.playback().time), this.intervals()));
   }

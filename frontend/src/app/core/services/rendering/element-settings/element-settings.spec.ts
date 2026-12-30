@@ -20,10 +20,10 @@ import { AnnotationEditorService } from '../annotation-editor.service';
 import { loopDirection } from '../base-object.renderer';
 import { DrawingSessionService } from '../drawing-session.service';
 import { buildSettingsTabs, readControl, writeControl, type BuiltGroup, type BuiltTab } from './element-settings';
-import { ElementSettingsData, TransitionCatalogData, TransitionEditorData } from './element-settings.data';
+import { SettingsPanels } from './settings-panel';
 import { fromDisplay, getAt, setAt, toDisplay, unitFactor } from './element-settings.model';
-import { fillMenu, hasRule } from './element-settings.rules';
-import { SpriteLayout } from './sprite-layout';
+import { fillMenu, hasRule, menuClick, type SettingsContext } from './element-settings.rules';
+import { EntranceControls, RepeatControls, TransitionControls, Transitions } from './transition-catalog';
 import { textVariableGroups, updateTextVariable } from './text-variable-settings';
 import { newTransition, readTransitionRaw, transitionChoices, transitionControls, writeTransitionRaw } from './transition-settings';
 
@@ -59,14 +59,14 @@ const tabTypes = (tabs: BuiltTab[]) => tabs.map((t) => t.type);
 const group = (tabs: BuiltTab[], type: string, id: string): BuiltGroup => tabs.find((t) => t.type === type)!.groups.find((g) => g.def.id === id)!;
 const control = (g: BuiltGroup, id: string) => g.controls.find((c) => c.def.id === id)!;
 
-describe('definiciones del panel (importadas de la referencia)', () => {
-  it('cada tipo tiene las pestañas de la referencia y todas sus reglas están implementadas', () => {
-    expect(Object.keys(ElementSettingsData).sort()).toEqual(['Circle', 'Dragger', 'FieldRadar', 'Freehand', 'FutureTrail', 'Group', 'Halo', 'Line', 'Magnifier', 'Offside', 'Polygon', 'Radar', 'Ring', 'Shape3d', 'ShapePlanar', 'Slide', 'StandardGroup', 'Surface', 'TacticalBoard', 'TeamSize', 'Text', 'Trace']);
+describe('definiciones del panel', () => {
+  it('cada tipo tiene sus pestañas y todas sus reglas están implementadas', () => {
+    expect(Object.keys(SettingsPanels).sort()).toEqual(['Circle', 'Dragger', 'FieldRadar', 'Freehand', 'FutureTrail', 'Group', 'Halo', 'Line', 'Magnifier', 'Offside', 'Polygon', 'Radar', 'Ring', 'Shape3d', 'ShapePlanar', 'Slide', 'Sprite', 'StandardGroup', 'Surface', 'TacticalBoard', 'TeamSize', 'Text', 'Trace']);
     const rules = new Set<string>();
-    JSON.stringify([ElementSettingsData, TransitionEditorData, SpriteLayout], (_k, v) => (v && typeof v === 'object' && typeof v.rule === 'string' && rules.add(v.rule), v));
+    JSON.stringify([SettingsPanels, EntranceControls, RepeatControls, TransitionControls], (_k, v) => (v && typeof v === 'object' && typeof v.rule === 'string' && rules.add(v.rule), v));
     expect(rules.size).toBeGreaterThan(40);
     for (const rule of rules) expect(hasRule(rule), rule).toBe(true);
-    for (const [type, tabs] of Object.entries(ElementSettingsData)) {
+    for (const [type, tabs] of Object.entries(SettingsPanels)) {
       const kinds = tabs.map((t) => t.type);
       if (type === 'StandardGroup') expect(kinds).toEqual(['Edit', 'Components', 'Tracking']);
       // Fondos de secuencia: sin pestaña Editar (como la referencia).
@@ -74,14 +74,14 @@ describe('definiciones del panel (importadas de la referencia)', () => {
       else if (type === 'TacticalBoard') expect(kinds).toEqual(['Components', 'Effects']);
       else expect(kinds.slice(0, 2), type).toEqual(['Edit', 'Components']);
     }
-    // Ninguna imagen ni ícono de la referencia.
-    expect(JSON.stringify(ElementSettingsData)).not.toMatch(/assets\/|\.svg"/);
+    // Sin imágenes incrustadas en las definiciones.
+    expect(JSON.stringify(SettingsPanels)).not.toMatch(/assets\/|\.svg"/);
   });
 
-  it('la transformación es como la de la imagen de la referencia: posición, rotación, escalas y 3D', () => {
-    const transform = ElementSettingsData['ShapePlanar'][0].groups.find((g) => g.id === 'transform')!;
-    expect(transform.label).toBe('Transformación');
-    expect(transform.components.map((c) => c.label)).toEqual(['Posición', 'Rotación', 'Escala (Todo)', 'Escala X', 'Escala Y', 'Posición 3D (Z)', 'Rotación 3D', 'Escala 3D (Z)']);
+  it('posición y tamaño: en el plano y en 3D', () => {
+    const transform = SettingsPanels['ShapePlanar'][0].groups.find((g) => g.id === 'transform')!;
+    expect(transform.label).toBe('Posición y tamaño');
+    expect(transform.components.map((c) => c.label)).toEqual(['Posición', 'Giro', 'Tamaño', 'Ancho', 'Alto', 'Altura sobre el césped (3D)', 'Inclinación (3D)', 'Profundidad (3D)']);
     expect(transform.components.map((c) => c.values.unit ?? c.values.x.unit)).toEqual(['NoUnit', 'Degree', 'Percentage', 'Percentage', 'Percentage', 'NoUnit', 'Degree', 'Percentage']);
   });
 
@@ -222,21 +222,21 @@ describe('cambios desde el panel', () => {
     const ring = editor.create(target, 'ring', 0, 1);
     expect(transitionChoices(ring, 'Loop').map((v) => v.id)).toContain('ring-width');
     expect(transitionChoices(editor.create(target, 'arrow', 0, 1), 'In').map((v) => v.id)).toContain('line-curve');
-    expect(transitionChoices(editor.create(target, 'polygon', 0, 1), 'In').map((v) => v.id)).toEqual(['sprite', 'fade', 'position', 'rotation', 'scale']);
+    expect(transitionChoices(editor.create(target, 'polygon', 0, 1), 'In').map((v) => v.id)).toEqual(['fade', 'scale', 'position', 'rotation', 'sprite']);
     expect(transitionChoices({ innerType: VideoComponentType.Video, options: {} }, 'Loop')).toEqual([]);
-    const scale = newTransition(TransitionCatalogData.In['common'].find((v) => v.id === 'scale')!);
-    expect(transitionControls(scale).map((c) => c.label)).toEqual(['Duración', 'Escala (Todo)', 'Escala X', 'Escala Y', 'Escala 3D (Z)']);
+    const scale = newTransition(Transitions.In['common'].find((v) => v.id === 'scale')!);
+    expect(transitionControls(scale).map((c) => c.label)).toEqual(['Duración', 'Tamaño', 'Ancho', 'Alto', 'Profundidad (3D)']);
     const all = writeTransitionRaw(scale, 'targetParams[0].data.all.value', 0.5);
     expect([readTransitionRaw(all, 'targetParams[0].data.x.value'), readTransitionRaw(all, 'targetParams[0].data.y.value')]).toEqual([0.5, 0.5]);
-    const loop = newTransition(TransitionCatalogData.Loop['common'][0]);
+    const loop = newTransition(Transitions.Loop['common'][0]);
     expect(loop.type).toBe(AnimationType.Loop);
-    expect(transitionControls(loop).map((c) => c.label)).toEqual(['Periodo', 'Amplitud', 'Desplazamiento']);
-    const sprite = newTransition(TransitionCatalogData.In['common'].find((v) => v.id === 'sprite')!);
+    expect(transitionControls(loop).map((c) => c.label)).toEqual(['Cada', 'Cuánto se mueve', 'Empezar más adelante']);
+    const sprite = newTransition(Transitions.In['common'].find((v) => v.id === 'sprite')!);
     expect(sprite.duration).toBe(1000);
-    expect(transitionControls(sprite).map((c) => c.label)).toEqual(['Duración', 'Animación', 'Color', 'Tamaño', 'Orientación']);
+    expect(transitionControls(sprite).map((c) => c.label)).toEqual(['Duración', 'Imagen', 'Color', 'Tamaño', 'Orientación']);
     expect(transitionControls(sprite)[1].values.options).toHaveLength(11);
     // Un giro en bucle con vueltas no enteras va y vuelve, como la referencia.
-    const spin = TransitionCatalogData.Loop['common'].find((v) => v.id === 'rotation-z')! as never;
+    const spin = Transitions.Loop['common'].find((v) => v.id === 'rotation-z')! as never;
     expect(loopDirection(spin, AnimationType.Loop)).toBe('normal');
     const half = structuredClone(spin) as any;
     half.targetParams[0].data.z.value = 0.5;
@@ -334,10 +334,10 @@ describe('componente del panel', () => {
     expect(row('Radio')).toBeTruthy();
     tab('Efectos');
     const search = root.querySelector<HTMLInputElement>('.lookup input')!;
-    search.value = 'rotacion';
+    search.value = 'giro';
     search.dispatchEvent(new Event('input'));
     fixture.detectChanges();
-    expect(row('Rotación')).toBeTruthy();
+    expect(row('Giro')).toBeTruthy();
     expect(row('Radio')).toBeUndefined();
     session.select([other._id]);
     fixture.detectChanges();
@@ -465,15 +465,15 @@ describe('componente del panel', () => {
     const item = editor.create(target, 'rectangle', 0, 1);
     const { fixture, tab, row } = await open(item._id);
     tab('Editar');
-    const rotation = row('Rotación').querySelector<HTMLInputElement>('input[type=number]')!;
+    const rotation = row('Giro').querySelector<HTMLInputElement>('input[type=number]')!;
     rotation.value = '45'; rotation.dispatchEvent(new Event('input'));
     rotation.dispatchEvent(new Event('change'));
     expect(editor.items(target)[0].options!['rotation2d'].z.value).toBeCloseTo(Math.PI / 4);
-    const scale = row('Escala (Todo)').querySelector<HTMLInputElement>('input[type=number]')!;
+    const scale = row('Tamaño').querySelector<HTMLInputElement>('input[type=number]')!;
     scale.value = '150'; scale.dispatchEvent(new Event('input'));
     scale.dispatchEvent(new Event('change'));
     expect(editor.items(target)[0].options!['scale'].x.value).toBeCloseTo(1.5);
-    expect(row('Escala X').querySelector('.unit')?.textContent).toBe('%');
+    expect(row('Ancho').querySelector('.unit')?.textContent).toBe('%');
     fixture.destroy();
   });
 
@@ -510,4 +510,14 @@ describe('componente del panel', () => {
     expect(editor.items(target)[0].options!['transitionsIn'].values.find((v: { id: string }) => v.id === 'fade').duration).toBe(1200);
     fixture.destroy();
   });
+});
+
+it('el menú del texto ofrece los jugadores, y «Ajustar» en 3D usa la medida de la cancha', () => {
+  const item = { options: { is3d: { checked: true } } };
+  const ctx = { item, items: [], hasCalibration: true, hasTracking: true, hasBall: false, aspect: 16 / 9, fieldRatio: 0.65, tracks: [{ id: 'track-7', label: 'Siete' }, { id: 'track-9', label: 'Nueve' }] } as unknown as SettingsContext;
+  const [name, distance] = fillMenu('fillMenuText', [{ id: 'track-name', label: 'Nombre' }, { id: 'track-distance', label: 'Distancia' }], ctx, {} as never);
+  expect([name.hide, name.children?.map((v) => v.id)]).toEqual([false, ['track-name.track-7', 'track-name.track-9']]);
+  expect(menuClick('onClickMenuText', 'track-name.track-7', ctx, { text: '' })).toMatchObject({ value: { text: '%name.track-7%' } });
+  expect(menuClick('onClickMenuText', distance.children![0].children![0].id!, ctx, { text: '' })).toMatchObject({ value: { text: '%distance.default-m.track-7.track-9.0%' } });
+  expect(menuClick('onClickMenuSize', 'fit-to-full', ctx, {})).toMatchObject({ value: { x: { value: 1 }, y: { value: 0.65 } } });
 });

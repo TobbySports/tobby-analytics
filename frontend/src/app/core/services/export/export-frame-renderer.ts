@@ -1,4 +1,5 @@
 import { FrameSlackMs } from '../playback/media-element-sync.class';
+import { isTurned } from '../../utils/video-rotation';
 import { mediaTimeAt, type SequencePause } from '../playback/pauses';
 import * as THREE from 'three';
 import { of } from 'rxjs';
@@ -449,7 +450,7 @@ export async function renderTimelineFrames(options: FrameRenderOptions): Promise
       await once(video, 'loadeddata', 15000);
       if (video.readyState < 2) throw new Error(`No se pudo leer el video de '${timeline.name}'`);
       controller.setMediaElement(media.id, video);
-      decoded = layered ? null : await (options.openWebCodecsSource?.(url) ?? Promise.resolve(null)).catch((error: unknown) => {
+      decoded = layered || isTurned(media?.video) ? null : await (options.openWebCodecsSource?.(url) ?? Promise.resolve(null)).catch((error: unknown) => {
         if (options.encodeCanvas) throw error;
         console.warn('Sin WebCodecs para exportar; se usa la fuente de Rust', error);
         return null;

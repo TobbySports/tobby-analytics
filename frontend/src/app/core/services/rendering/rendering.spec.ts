@@ -5,7 +5,7 @@ import { createFreehandOptions, createLineOptions } from '../../factories/render
 import { shapeFromGesture } from './drawing-gesture';
 import { AnnotationDatabase } from '../database/annotation-database';
 import { toBuiltinVisualization } from '../visualization-catalog';
-import { BuiltinPresetsData } from '../visualization-catalog.data';
+import { BuiltinDesigns as BuiltinPresetsData } from '../visualization-designs';
 import type { FieldRadarRenderer } from './fields/field-radar.renderer';
 import { createCircleOptions, createPolygonOptions, createRingAnnotationOptions, createShape3dOptions, createShapePlanarAnnotationOptions } from '../../factories/rendering/shape-options.factory';
 import { createGroupVideoAnnotationOptions } from '../../factories/rendering/group-options.factory';
@@ -390,7 +390,7 @@ describe('VideoRenderer', () => {
     expect(video.texture).toBeInstanceOf(THREE.VideoTexture);
   });
 
-  it('entra centrado en el lienzo y respeta la rotacion del archivo', () => {
+  it('entra centrado en el lienzo y con la forma en que se ve, sin girarlo otra vez', () => {
     const { video, engine } = createVideo(media(1440, 1080), null);
     const mesh = video.mesh;
     const root = video.rootGroupObject.position;
@@ -401,10 +401,11 @@ describe('VideoRenderer', () => {
     expect(mesh.position.y + root.y).toBeCloseTo(0.5);
 
     const rotated = createVideo(media(1920, 1080, 90), null).video.mesh;
-    expect(rotated.rotation.z).toBeCloseTo(Math.PI / 2);
-    // Rotado queda vertical (9:16): alto completo.
-    expect(rotated.scale.y).toBeCloseTo(9 / 16);
-    expect(rotated.scale.x).toBeCloseTo(1);
+    // La imagen llega ya derecha: girarla aquí la dejaría de lado.
+    expect(rotated.rotation.z).toBe(0);
+    // Las medidas del medio ya son las que se ven.
+    expect(rotated.scale.x).toBeCloseTo(16 / 9);
+    expect(rotated.scale.y).toBeCloseTo(1);
   });
 
   it.each([0, 90, 180, 270])('convierte puntos del lienzo a la imagen con rotacion %s', (rotation) => {
@@ -603,19 +604,21 @@ describe('conexion con el reproductor', () => {
     controller.tearDown();
   });
 
-  it('las áreas de equipo del radar van del color de los puntos de su equipo, y ninguna otra visualización cambia', () => {
-    const changed = BuiltinPresetsData.flatMap((data) => {
-      const { items } = toBuiltinVisualization(data);
-      return items.flatMap((item, i) => {
-        const team = items.find((parent) => parent.key === item.parentKey)?.options['metadata']?.teamType;
-        return item.innerType === VideoComponentType.Text || item.options === data.items[i].options ? [] : [[data.id, item.innerType, team, item.options['color']?.color]];
-      });
-    });
-    expect(changed.filter(([, type]) => type !== VideoComponentType.FieldRadar)).toEqual([
-      ['builtin|field-radar-2d-team-size', VideoComponentType.ShapePlanar, 'home', colorToCss({ color: TrackRoleColors.team0, opacity: 60 })],
-      ['builtin|field-radar-2d-team-size', VideoComponentType.ShapePlanar, 'away', colorToCss({ color: TrackRoleColors.team1, opacity: 60 })],
+  it('los radares y sus áreas de equipo van del color de los recuadros del video', () => {
+    const items = BuiltinPresetsData.flatMap((data) => toBuiltinVisualization(data).items);
+    const radars = items.filter((item) => item.innerType === VideoComponentType.FieldRadar);
+    expect(radars).toHaveLength(6);
+    for (const { options } of radars) {
+      expect([options['teamAColor'].color, options['teamBColor'].color, options['teamCColor'].color].map((c: string) => c.toLowerCase()))
+        .toEqual([TrackRoleColors.team0, TrackRoleColors.team1, TrackRoleColors.referee].map((c) => c.toLowerCase()));
+    }
+    const board = toBuiltinVisualization(BuiltinPresetsData.find((data) => data.id === 'builtin|field-radar-2d-team-size')!).items;
+    const areas = board.filter((item) => item.innerType === VideoComponentType.ShapePlanar)
+      .map((item) => [board.find((parent) => parent.key === item.parentKey)?.options['metadata']?.teamType, item.options['color'].color]);
+    expect(areas).toEqual([
+      ['home', colorToCss({ color: TrackRoleColors.team0, opacity: 30 })],
+      ['away', colorToCss({ color: TrackRoleColors.team1, opacity: 30 })],
     ]);
-    expect(changed).toHaveLength(8);
   });
 
   it('no guarda visualizaciones 3D sin calibración activa y explica el motivo', () => {
@@ -683,6 +686,38 @@ describe('conexion con el reproductor', () => {
     (controller as any)._dragAnchor = new THREE.Vector3(0.5, 0.5, 0);
     moved = (controller as any)._translateForDrag(tracked, 0.2, 0);
     expect(moved.options.position.x.value).toBeCloseTo(0.11);
+    controller.tearDown();
+  });
+
+  it('un punto y una copia con Alt de un dibujo 3D quedan bajo el ratón, no corridos', () => {
+    const duplicate = vi.fn();
+    const { controller, save, emit } = canvasFor({ duplicateAnnotation: duplicate });
+    (controller as any)._hasActiveFieldCalibration = () => true;
+    // El césped se ve al doble en el lienzo.
+    vi.spyOn(controller.engine, 'canvasPointOfGround').mockImplementation((x, y) => ({ x: x * 2, y: y * 2 }));
+    vi.spyOn(controller.engine, 'groundPointAtCanvas').mockImplementation((x, y) => ({ x: x / 2, y: y / 2 }));
+    const at = (x: number, y: number) => ({ x: { value: x }, y: { value: y } });
+    const line = doc('annotation|puntos', VideoComponentType.Line, createLineOptions({ is3d: { checked: true }, position: { ...at(0.3, 0.2), z: { value: 0 } }, points: [at(-0.1, 0), at(0.1, 0)] } as any, null, null, null, null));
+    controller.setAnnotations([line]);
+    const hit = { rendererId: line._id, object: { userData: { annotationPointIndex: 1 } } };
+    emit('dragstart', { x: 0.8, y: 0.4 }, hit);
+    emit('dragend', { x: 1, y: 0.4 }, hit, { x: 0.2, y: 0 });
+    expect(save.mock.calls[0][0].options.points[1].x.value).toBeCloseTo(0.2);
+    const alt = (kind: string, delta: { x: number; y: number }) => (controller.input as any).events.next({ kind, hit: { rendererId: line._id }, delta, world: delta, additive: false, originalEvent: new MouseEvent('pointermove', { altKey: true }) });
+    alt('dragstart', { x: 0, y: 0 });
+    alt('dragend', { x: 0.2, y: 0 });
+    expect(duplicate.mock.calls[0][1]).toBeCloseTo(0.1);
+    controller.tearDown();
+  });
+
+  it('si la misma secuencia pasa a otro medio (video recortado), se muestra el nuevo', () => {
+    const { controller, timelines } = canvasFor();
+    const next = timeline('t1');
+    next.timeline.medias[0].id = 'm-recortado';
+    timelines.next(next);
+    const video = document.createElement('video');
+    controller.setMediaElement('m-recortado', video);
+    expect(controller.videoRenderers.map((renderer) => [renderer.mediaId, (renderer as any)._element === video])).toEqual([['m-recortado', true]]);
     controller.tearDown();
   });
 

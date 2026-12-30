@@ -38,7 +38,7 @@ import { getAncestors, findAllDescendants } from '../../core/utils/organizer/org
 import { hasError, hasWarning, isContainerElement, isDisabled, isTimelineElement, isVisible, type OrganizerElement } from '../../core/utils/organizer/organizer-item.utils';
 import { resolveNestedMove } from '../../core/utils/tree.utils';
 import { getAbsolutePath } from '../../core/utils/workspace.utils';
-import { parseCssColor } from '../../core/utils/color.utils';
+import { parseCssColor } from '../../core/utils/css-color';
 
 /** Una fila del organizador: el elemento más lo que se calcula para mostrarlo. */
 export interface OrganizerRow {

@@ -13,6 +13,7 @@ import {
   isPlainText, quickColors, quickDefinition, quickEntrance, quickField, quickOpacity, quickPieces, quickRadius, quickShape, quickSize, quickThickness, quickUnits, recolor,
   type QuickChange, type QuickMeasure, type RingShape,
 } from '../../../core/services/rendering/element-settings/quick-settings';
+import { teamColorEdits, withChosenColors } from '../../../core/services/rendering/element-settings/team-color';
 import { groupMemberChanges, linksPlayers, toFeetChanges, trackIdsOf, trackListChanges } from '../../../core/services/rendering/element-settings/track-list';
 import { EntranceSeconds } from '../../../core/services/rendering/element-settings/transition-settings';
 import { descendants } from '../../../core/services/rendering/element-settings/element-settings.rules';
@@ -173,7 +174,7 @@ export class QuickSettingsComponent implements OnDestroy {
   protected onColor(index: number, event: EditEvent<ColorValue>): void {
     this._edit(event.phase, (saved) => {
       const color = this._look(saved)?.colors[index];
-      return color ? recolor(saved, color, event.value.color) : [];
+      return color ? withChosenColors(saved, recolor(saved, color, event.value.color)) : [];
     });
   }
 
@@ -255,7 +256,7 @@ export class QuickSettingsComponent implements OnDestroy {
       return [
         ...trackListChanges(item, values).map((change) => ({ id: item._id, ...change })),
         ...(isTracking && !isTracking.checked && values.length ? [{ id: item._id, path: 'isTracking', value: { ...isTracking, checked: true } }] : []),
-        ...groupMemberChanges(saved, item, values).flatMap(({ id, changes }) => changes.map((change) => ({ id, ...change }))),
+        ...[...groupMemberChanges(saved, item, values), ...teamColorEdits(saved, item, this._tracking.teamColors(item.mediaId, values))].flatMap(({ id, changes }) => changes.map((change) => ({ id, ...change }))),
       ];
     });
   }

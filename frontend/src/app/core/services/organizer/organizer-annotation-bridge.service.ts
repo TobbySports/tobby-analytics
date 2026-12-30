@@ -107,6 +107,16 @@ export class OrganizerAnnotationBridgeService implements OrganizerAnnotationBrid
     if (copies.length) this._editor.saveInWorkspace(toWorkspaceId, copies, [], undoRedoId, undoRedoId !== null);
   }
 
+  changeMedia(workspaceId: string, timelineId: string, mediaId: string, undoRedoId: string | null): void {
+    const items = this._items(workspaceId, timelineId).filter((item) => item.mediaId && item.mediaId !== mediaId).map((item) => {
+      const next = structuredClone(item);
+      next.mediaId = mediaId;
+      if (next.options && 'mediaId' in next.options) next.options['mediaId'] = mediaId;
+      return next;
+    });
+    if (items.length) this._editor.saveInWorkspace(workspaceId, items, [], undoRedoId, undoRedoId !== null);
+  }
+
   getItemsByTimelineId(timelineId: string): readonly AnnotationDocument[] {
     for (const workspaceId of this._databases.getWorkspaceIds()) {
       const items = this._items(workspaceId, timelineId);

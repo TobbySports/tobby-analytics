@@ -37,37 +37,36 @@ fn is_deck_link(name: &str) -> bool {
 /// Lee la salida de `ffmpeg -list_devices true -f dshow -i dummy` (va por stderr).
 pub fn parse_device_list(output: &str) -> Vec<CaptureDevice> {
     let mut devices: Vec<CaptureDevice> = Vec::new();
+    // Desde dónde están los del último nombre leído.
+    let mut last = 0;
     for line in output.lines() {
-        // Líneas de dispositivo: `"Nombre" (video)` o `"Nombre" (audio)`.
+        // Líneas de dispositivo: `"Nombre" (video)`, `"Nombre" (audio)` o, si da las dos cosas,
+        // `"Nombre" (video, audio)`: entonces sale en las dos listas.
         let Some(start) = line.find('"') else {
             continue;
         };
         let rest = &line[start + 1..];
         let Some(end) = rest.rfind('"') else { continue };
         let name = &rest[..end];
-        let kind = if rest[end..].contains("(video)") {
-            "video"
-        } else if rest[end..].contains("(audio)") {
-            "audio"
-        } else {
+        if let Some(at) = line.find("Alternative name \"") {
+            // Va justo después de su dispositivo.
+            let alternative = &line[at + "Alternative name \"".len()..];
+            let alternative = &alternative[..alternative.rfind('"').unwrap_or(alternative.len())];
+            for device in devices[last..].iter_mut() {
+                device.alternative_name = alternative.to_string();
+            }
             continue;
-        };
-        devices.push(CaptureDevice {
-            name: name.to_string(),
-            alternative_name: String::new(),
-            kind: kind.to_string(),
-            is_deck_link: is_deck_link(name),
-        });
-    }
-    // La línea «Alternative name» va después de su dispositivo.
-    let mut alternatives = output.lines().filter_map(|line| {
-        line.find("Alternative name \"").map(|at| {
-            let rest = &line[at + "Alternative name \"".len()..];
-            rest[..rest.rfind('"').unwrap_or(rest.len())].to_string()
-        })
-    });
-    for device in devices.iter_mut() {
-        device.alternative_name = alternatives.next().unwrap_or_default();
+        }
+        last = devices.len();
+        let kinds = rest[end + 1..].trim().trim_start_matches('(').trim_end_matches(')');
+        for kind in kinds.split(',').map(str::trim).filter(|kind| matches!(*kind, "video" | "audio")) {
+            devices.push(CaptureDevice {
+                name: name.to_string(),
+                alternative_name: String::new(),
+                kind: kind.to_string(),
+                is_deck_link: is_deck_link(name),
+            });
+        }
     }
     devices
 }
@@ -269,6 +268,14 @@ Error opening input file dummy."#;
 [in#0 @ 00000000007d3980]   pixel_format=yuyv422  min s=640x480 fps=30 max s=640x480 fps=30
 [in#0 @ 00000000007d3980]   pixel_format=yuyv422  min s=352x288 fps=29.97 max s=352x288 fps=29.97
 Error opening input file video=USB2.0 HD UVC WebCam."#;
+
+    #[test]
+    fn una_capturadora_con_video_y_audio_sale_en_las_dos_listas() {
+        let output = "[dshow] \"OBS\" (none)\n[dshow]   Alternative name \"@obs\"\n[dshow] \"HDMI\" (video, audio)\n[dshow]   Alternative name \"@hdmi\"\n[dshow] \"Mic\" (audio)\n[dshow]   Alternative name \"@mic\"\n";
+        let found: Vec<_> = parse_device_list(output).into_iter().map(|d| (d.name, d.kind, d.alternative_name)).collect();
+        let expected = [("HDMI", "video", "@hdmi"), ("HDMI", "audio", "@hdmi"), ("Mic", "audio", "@mic")];
+        assert_eq!(found, expected.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())));
+    }
 
     #[test]
     fn lista_dispositivos_con_tipo_alternativo_y_decklink() {

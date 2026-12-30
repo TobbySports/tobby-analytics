@@ -439,6 +439,9 @@ export class OrganizerService {
 
   // -- Abrir timelines -------------------------------------------------------
 
+  /** Cuántas veces se pidió abrir algo en cada reproductor. */
+  private readonly _openRequests = new Map<string, number>();
+
   /**
    * Abre un timeline en el reproductor que corresponde (codificacion o
    * anotacion; showcase en esa ventana). Marca si los videos existen y
@@ -465,11 +468,17 @@ export class OrganizerService {
     const playbackId = this._playbackId(kind);
     const current = observables.getWorkspaceTimelineByPlaybackId(playbackId);
     const isSameTimeline = current?.timeline._id === timeline?._id;
+    // Vale lo último que se pidió abrir, aunque lo anterior (en un disco lento) termine después.
+    const request = (this._openRequests.get(playbackId) ?? 0) + 1;
+    if (!newPlaybackInstance) this._openRequests.set(playbackId, request);
 
     if (!isSameTimeline || newPlaybackInstance) {
       const next: WorkspaceTimeline | null = timeline ? structuredClone({ timeline, workspace }) : null;
       if (next) {
         await this._updateVideosExistence(next);
+      }
+      if (!newPlaybackInstance && this._openRequests.get(playbackId) !== request) {
+        return false;
       }
       if (!newPlaybackInstance) {
         observables.nextWorkspaceTimelineByPlaybackId(playbackId, next, transactionId);
@@ -605,7 +614,15 @@ export class OrganizerService {
         }
       }
       const codingChanges = Object.entries(data.codingItemsByType).flatMap(([type, documents]) => (documents ?? []).map((document) => ({ dbType: type as DatabaseType, id: document['_id'], document: document as any })));
-      if (codingChanges.length) databases.applyChanges(codingChanges);
+      if (codingChanges.length) {
+        databases.applyChanges(codingChanges);
+        // Deshacer la importación también quita sus códigos y eventos.
+        this._undoRedoService.add({
+          groupId: undoRedoId,
+          undo: () => databases.applyChanges(codingChanges.map(({ dbType, id }) => ({ dbType, id, document: null }))),
+          redo: () => databases.applyChanges(codingChanges),
+        });
+      }
       if (notify) this._notificationsCenterService.addNotification({ type: NotificationType.Info, title: 'Contenedor importado', description: [`${timelines.length} secuencia(s) en «${parent.name}»`] });
       return timelines.length;
     } catch (error) {
@@ -719,11 +736,18 @@ export class OrganizerService {
     const service = this._organizerElementsService;
     const clipboardElements = service.getElementsFromMemoryByIds(fromWorkspaceId, this._clipboardElementIds);
     const containerElements = clipboardElements.filter(isContainerElement);
+    // Dentro del mismo proyecto lo cortado se mueve: cada carpeta sigue siendo la misma.
+    const isMove = this._clipboardAction === ClipboardAction.Cut && toWorkspaceId === fromWorkspaceId;
+    const destination = isMove && toParentId ? service.getElementFromMemory(toWorkspaceId, toParentId) : null;
+    if (destination && containerElements.some((v) => v._id === destination._id || service.isAncestor(destination, v._id))) {
+      this._notificationsCenterService.addNotification({ type: NotificationType.Warning, title: 'No se puede pegar ahí', description: ['Una carpeta no puede ir dentro de sí misma. Elige otra carpeta: lo cortado sigue listo para pegar.'] });
+      return;
+    }
     const individualElements = clipboardElements.filter((v) => containerElements.every((c) => !service.isAncestor(v, c._id)));
     const hierarchicalElements = service.getElementsByWorkspaceId(fromWorkspaceId).filter((v) => containerElements.some((c) => service.isAncestor(v, c._id)));
     const elementsToPaste = uniqBy([...individualElements, ...hierarchicalElements], (v) => v._id);
     const elements = structuredClone(elementsToPaste);
-    const newContainerIds = new Map(elements.filter(isContainerElement).map((v) => [v._id, `container|${generateObjectId()}`]));
+    const newContainerIds = new Map((isMove ? [] : elements.filter(isContainerElement)).map((v) => [v._id, `container|${generateObjectId()}`]));
 
     const toWorkspaceElements = service.getElementsByWorkspaceId(toWorkspaceId);
     const countChildren = (parentId: string | null | undefined) => toWorkspaceElements.filter((v) => v.parentId === parentId).length;
@@ -752,7 +776,7 @@ export class OrganizerService {
       element.parentId = parentId;
       element.order = order;
       if (isContainerElement(element)) {
-        containers.push({ ...element, _id: newContainerIds.get(element._id)! });
+        containers.push({ ...element, _id: newContainerIds.get(element._id) ?? element._id });
       } else {
         timelines.push(element);
         timelineParentIds.push(parentId);
@@ -769,13 +793,12 @@ export class OrganizerService {
         await this._copyTimelines(toWorkspaceId, timelines, copyMediaFiles, (timeline, i) => (timeline.parentId = timelineParentIds[i]), undoRedoId);
       }
     } else if (this._clipboardAction === ClipboardAction.Cut) {
-      if (toWorkspaceId === fromWorkspaceId) {
+      if (isMove) {
         // Mismo workspace: solo cambian padre y orden.
         const original = new Map(elementsToPaste.map((v) => [v._id, v]));
-        const moved = elements.filter((v) => !isContainerElement(v) || original.has(v._id));
         service.updateElements(
-          moved.map((v) => original.get(v._id)!),
-          moved.map((v) => ({ parentId: v.parentId, order: v.order })),
+          elements.map((v) => original.get(v._id)!),
+          elements.map((v) => ({ parentId: v.parentId, order: v.order })),
           true,
           undoRedoId,
         );
@@ -784,7 +807,7 @@ export class OrganizerService {
           service.addContainers(toWorkspaceId, containers, undoRedoId);
         }
         if (timelines.length > 0) {
-          await this._copyTimelines(toWorkspaceId, timelines, timelines.map(() => false), (timeline, i) => (timeline.parentId = timelineParentIds[i]), undoRedoId);
+          await this._copyTimelines(toWorkspaceId, timelines, timelines.map(() => true), (timeline, i) => (timeline.parentId = timelineParentIds[i]), undoRedoId);
         }
         this.removeElements(elementsToPaste, undoRedoId, false);
       }
@@ -920,13 +943,14 @@ export class OrganizerService {
     const from = this._dbs(fromTimelines[0].workspaceId);
     const to = this._dbs(toWorkspaceId);
     const toTimelines: TimelineDocument[] = [];
+    const copiedVideos = new Map<string, string>();
     for (let i = 0; i < fromTimelines.length; i += 1) {
       const toTimeline = structuredClone(fromTimelines[i]);
       mutate?.(toTimeline, i);
       const prefix = fromTimelines[i]._id.split(OrganizerServiceConstants.separator)[0] || OrganizerServiceConstants.videoPrefix;
       toTimeline._id = this._timelineId(prefix);
       toTimeline.workspaceId = toWorkspaceId;
-      toTimeline.medias = await copyMedias(toTimeline, { id: from.id, folderPath: from.folderPath }, { id: to.id, folderPath: to.folderPath }, copyMediaFiles[i]);
+      toTimeline.medias = await copyMedias(toTimeline, { id: from.id, folderPath: from.folderPath }, { id: to.id, folderPath: to.folderPath }, copyMediaFiles[i], copiedVideos);
       toTimelines.push(withoutOrder(toTimeline));
     }
     const result = this._organizerElementsService.addTimelines(toWorkspaceId, toTimelines, undoRedoId);

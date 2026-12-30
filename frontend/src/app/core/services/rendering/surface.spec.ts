@@ -209,3 +209,17 @@ describe('ajustes de superficie', () => {
     expect(fillValues('fillSurfaceIndexValues', { selected: '0' }, two).options).toEqual([{ id: '0', label: 'Presión' }, { id: '1', label: 'Superficie 2' }]);
   });
 });
+
+it('repintar el mismo cuadro no vuelve a subir la superficie a la gráfica', () => {
+  const header = { version: 1, nFrames: 2, fromFrame: 0, fps: 25, width: 2, height: 2, limitLow: 0, limitHigh: 1 };
+  const handler = new SurfaceHandler(header, new Float32Array([0, 0.25, 0.5, 1, 1, 1, 1, 1]), 25);
+  const { renderer, at } = setup({ getSurface: () => handler });
+  const paint = (ms: number) => (renderer as unknown as { onUpdate(time: TimeCode): void }).onUpdate(at(ms));
+  const version = () => (renderer as unknown as { _texture: THREE.Texture })._texture.version;
+  paint(0);
+  const before = version();
+  for (let n = 0; n < 5; n++) paint(0);
+  expect(version()).toBe(before);
+  paint(40);
+  expect(version()).toBe(before + 1);
+});

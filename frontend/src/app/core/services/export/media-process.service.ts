@@ -24,6 +24,8 @@ export const MediaProcessEventName = 'media-process';
 @Injectable({ providedIn: 'root' })
 export class MediaProcessService {
   private readonly _watchers = new Map<string, (event: MediaProcessEvent) => void>();
+  /** Los que arrancan: Rust todavía no tiene proceso que cancelar. `true` si ya se pidió. */
+  private readonly _starting = new Map<string, boolean>();
   private _listening: Promise<UnlistenFn> | null = null;
 
   /**
@@ -43,16 +45,23 @@ export class MediaProcessService {
         resolve(event);
       });
     });
+    this._starting.set(id, false);
     try {
       await start();
     } catch (error) {
       this._watchers.delete(id);
+      this._starting.delete(id);
       throw error;
     }
+    const canceled = this._starting.get(id);
+    this._starting.delete(id);
+    if (canceled) await this.cancel(id);
     return done;
   }
 
+  /** Si todavía está arrancando, se cancela en cuanto exista. */
   cancel(id: string): Promise<boolean> {
+    if (this._starting.has(id)) this._starting.set(id, true);
     return invoke<boolean>('media_process_cancel', { id });
   }
 

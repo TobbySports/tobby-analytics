@@ -18,7 +18,7 @@ import { colorToCss } from '../../components/controls/edit-event';
 import { TrackRoleColors } from '../../constants/tracking-data.constants';
 import { VisualizationService } from '../visualization.service';
 import { toBuiltinVisualization, VisualizationCategories } from '../visualization-catalog';
-import { BuiltinPresetsData } from '../visualization-catalog.data';
+import { BuiltinDesigns as BuiltinPresetsData } from '../visualization-designs';
 import { createDefaultRenderingController } from './controllers/default-controllers';
 import { VideoComponentType } from '../../models/rendering/video-component-type.model';
 import { AnnotationType } from '../../models/rendering/annotation-type.model';
@@ -688,7 +688,7 @@ describe('catálogo de visualizaciones incluidas', () => {
     const source = presets.drawingSource('builtin|arrow-1', target, 2000, 16 / 9)!;
     expect(source.innerType).toBe(VideoComponentType.Line);
     expect([source.startTime, source.endTime]).toEqual([2000, 3000]);
-    expect(source.options!['color'].color).toBe('#ffffff');
+    expect(source.options!['color'].color).toBe('rgba(255, 230, 10, 0.95)');
   });
 
   it('la distancia se dibuja con el ratón y su texto se agrega colgado de la línea', async () => {

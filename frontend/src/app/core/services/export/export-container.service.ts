@@ -1,4 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
+import { probedSize } from '../../utils/video-media.utils';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { filter, take } from 'rxjs';
@@ -55,7 +56,7 @@ export function buildContainerElement(timeline: TimelineDocument, order: number,
   if (media) {
     const fps = probe.fps || media.video.fps;
     Object.assign(media.video, { filePath: `${VideosPath}/${videoName}`, exists: true, isChecked: true, needsConversion: false, warnConversion: false, isConverted: true,
-      hasVideo: probe.hasVideo, hasAudio: probe.hasAudio, width: probe.width || media.video.width, height: probe.height || media.video.height, rotation: 0,
+      hasVideo: probe.hasVideo, hasAudio: probe.hasAudio, ...probedSize(probe, media.video),
       fps, length: probe.durationMs, frames: Math.round((probe.durationMs / 1000) * fps), fromTime: range.from, fromFrame: Math.round((range.from / 1000) * fps), dateUpdate: now });
   }
   const copied = annotations.map((annotation) => {

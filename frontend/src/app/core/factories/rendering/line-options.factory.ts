@@ -86,7 +86,7 @@ export function createBaseTrailOptions(payload: object = {}, media: AnnotationMe
 }
 
 export function createFutureTrailOptions(payload: object = {}, media: AnnotationMedia | null = null, annotationId: string | null = null, annotationStorageType: DataStorageType | null = null, parentAnnotationId: string | null = null) {
-  const futureTrailPayload = { ...payload, color: { color: '#ff9e2d' } };
+  const futureTrailPayload = { color: { color: '#ff9e2d' }, ...payload };
   return {
     ...createBaseTrailOptions(futureTrailPayload, media, annotationId, annotationStorageType, parentAnnotationId),
     showFuture: true,

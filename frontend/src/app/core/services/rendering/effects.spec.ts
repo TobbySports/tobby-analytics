@@ -36,7 +36,7 @@ import { TextRenderer } from './text/text.renderer';
 import { LineRenderer } from './lines/line.renderers';
 import { builtinItemOptions } from '../visualization.service';
 import { toBuiltinVisualization } from '../visualization-catalog';
-import { BuiltinPresetsData } from '../visualization-catalog.data';
+import { BuiltinDesigns as BuiltinPresetsData } from '../visualization-designs';
 
 function createEngine() {
   let target: THREE.WebGLRenderTarget | null = null;
