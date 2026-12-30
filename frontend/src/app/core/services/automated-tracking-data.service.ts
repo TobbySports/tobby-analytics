@@ -664,6 +664,12 @@ export class AutomatedTrackingDataService implements PlayerTrackSource {
     return this._field.player(mediaId)?.images ?? null;
   }
 
+  /** Color del equipo de cada uno de esos jugadores (los que ya no existen no cuentan). */
+  teamColors(mediaId: string | null | undefined, trackIds: readonly string[]): string[] {
+    const tracks = this.result(mediaId)?.tracks.tracks ?? [];
+    return trackIds.flatMap((id) => tracks.filter((track) => String(track.id) === id).map((track) => TrackRoleColors[track.role]));
+  }
+
   /** Jugadores del resultado, para elegir a quién anclar un dibujo. */
   players(mediaId: string | null | undefined): { id: number; label: string; role: TrackRole }[] {
     const loaded = mediaId ? this._results().get(this._copies.resolve(mediaId)) : undefined;

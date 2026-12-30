@@ -1,3 +1,5 @@
+import { AutomatedTrackingDataService } from '../automated-tracking-data.service';
+import { teamColorEdits } from './element-settings/team-color';
 import { groupMemberChanges, trackListChanges } from './element-settings/track-list';
 import { createTextAnnotationOptions } from '../../factories/rendering/text-options.factory';
 import { createAnnotationBaseRendererOptions } from '../../factories/rendering/annotation-base-options.factory';
@@ -583,9 +585,11 @@ export class AnnotationEditorService {
     const all = this.items(target);
     const item = all.find((v) => v._id === id);
     if (!item?.options) throw new Error('El dibujo ya no existe');
-    const edits = [{ id, changes: trackListChanges(item, values) }, ...groupMemberChanges(all, item, values)];
+    const colors = this.injector.get(AutomatedTrackingDataService).teamColors(target.timeline.medias[0]?.id, values);
+    const edits = new Map<string, { path: string; value: unknown }[]>();
+    for (const e of [{ id, changes: trackListChanges(item, values) }, ...groupMemberChanges(all, item, values), ...teamColorEdits(all, item, colors)]) edits.set(e.id, [...(edits.get(e.id) ?? []), ...e.changes]);
     const byId = new Map<string, AnnotationDocument>();
-    for (const e of edits) for (const doc of this.buildOptions(target, e.id, e.changes)) byId.set(doc._id, doc);
+    for (const [editedId, changes] of edits) for (const doc of this.buildOptions(target, editedId, changes)) byId.set(doc._id, doc);
     if (byId.size) this.save(target, [...byId.values()]);
   }
 

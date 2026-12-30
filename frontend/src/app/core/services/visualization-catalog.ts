@@ -1,13 +1,9 @@
-import { simpleVisualizations } from './visualization-simple';
 import { VisualizationGroupType } from '../../features/visualizations/models/visualization-group.model';
-import { withTrackRoleColors } from '../factories/rendering/field-options.factory';
 import type { VideoComponentType } from '../models/rendering/video-component-type.model';
 import type { VisualizationPreset, VisualizationPresetItem } from './visualization.service';
 
-// Catálogo de visualizaciones incluidas: los mismos datos que la referencia
-// (piezas, opciones, colores, animaciones y requisitos), importados con
-// tools/import-metrica-visualizations.cjs en visualization-catalog.data.ts.
-// Los datos se cargan en diferido para no agrandar la carga inicial.
+// Catálogo de visualizaciones incluidas. Sus diseños (visualization-designs.ts) se cargan en
+// diferido para no agrandar la carga inicial.
 
 /** Una pieza tal como viene en los datos del catálogo. */
 export interface BuiltinPresetItemData {
@@ -18,7 +14,7 @@ export interface BuiltinPresetItemData {
   innerType: VideoComponentType;
   name: string;
   order: number;
-  /** Ajustes que la referencia marca como favoritos (★). */
+  /** Ajustes marcados de entrada como favoritos (★). */
   favoriteOptionIds: string[];
   options: Record<string, any>;
 }
@@ -28,7 +24,7 @@ export interface BuiltinPresetData {
   id: string;
   name: string;
   categories: VisualizationGroupType[];
-  /** Lugar dentro de cada categoria (como la referencia). */
+  /** Lugar dentro de cada categoria. */
   categoryOrder: Partial<Record<VisualizationGroupType, number>>;
   requires: {
     /** Necesita datos de seguimiento automático (fuera de juego, tamaño de equipo). */
@@ -39,7 +35,7 @@ export interface BuiltinPresetData {
   items: BuiltinPresetItemData[];
 }
 
-/** Una pieza de una visualización incluida, con lo que hace falta para insertarla como la referencia. */
+/** Una pieza de una visualización incluida. */
 export interface BuiltinPresetItem extends VisualizationPresetItem {
   itemType: 'video' | 'group';
   favoriteOptionIds: string[];
@@ -49,7 +45,7 @@ export interface BuiltinPresetItem extends VisualizationPresetItem {
 export interface BuiltinVisualization extends VisualizationPreset {
   builtin: true;
   categories: VisualizationGroupType[];
-  /** Lugar dentro de cada categoria (como la referencia). */
+  /** Lugar dentro de cada categoria. */
   categoryOrder: Partial<Record<VisualizationGroupType, number>>;
   items: BuiltinPresetItem[];
   /** Necesita datos de seguimiento automático (y la cancha calibrada). */
@@ -59,7 +55,7 @@ export interface BuiltinVisualization extends VisualizationPreset {
   description: string;
 }
 
-/** Duración con la que se inserta una visualización (como la referencia: 1 s desde el momento actual). */
+/** Duración con la que se inserta una visualización (1 s desde el momento actual). */
 export const BuiltinInsertDurationMs = 1000;
 
 function describe(data: BuiltinPresetData): string {
@@ -67,18 +63,6 @@ function describe(data: BuiltinPresetData): string {
   if (data.requires.is3d) return 'Necesita la cancha calibrada.';
   const pieces = data.items.filter((item) => item.innerType !== 'group').length;
   return pieces === 1 ? '1 elemento' : `${pieces} elementos`;
-}
-
-/**
- * Etiquetas que muestran el nombre (o el número) del jugador elegido. La referencia trae un
- * texto de ejemplo («10 | PLAYER») que había que escribir a mano en cada una.
- */
-const NamedLabels = new Set(['builtin|id-ring-1', 'builtin|id-ring-2']);
-
-/** Las opciones de la referencia, con lo que Tobby cambia de ellas. */
-function itemOptions(data: BuiltinPresetData, item: BuiltinPresetItemData): Record<string, any> {
-  if (NamedLabels.has(data.id) && item.innerType === 'text') return { ...item.options, text: { text: '%name%' } };
-  return withTrackRoleColors(item.innerType, item.options);
 }
 
 /** Convierte los datos del catálogo al formato de los presets. */
@@ -104,7 +88,7 @@ export function toBuiltinVisualization(data: BuiltinPresetData): BuiltinVisualiz
       duration: BuiltinInsertDurationMs,
       order: item.order,
       favoriteOptionIds: item.favoriteOptionIds,
-      options: itemOptions(data, item),
+      options: item.options,
     })),
   };
 }
@@ -112,16 +96,13 @@ export function toBuiltinVisualization(data: BuiltinPresetData): BuiltinVisualiz
 /** Carga el catálogo (una sola vez). */
 let loading: Promise<readonly BuiltinVisualization[]> | null = null;
 export function loadBuiltinVisualizations(): Promise<readonly BuiltinVisualization[]> {
-  loading ??= import('./visualization-catalog.data').then((m) => {
-    const catalog = m.BuiltinPresetsData.map(toBuiltinVisualization);
-    return [...catalog, ...simpleVisualizations(catalog)];
-  });
+  loading ??= import('./visualization-designs').then((m) => [...m.BuiltinDesigns, ...m.SimpleDesigns].map(toBuiltinVisualization));
   return loading;
 }
 
 const G = VisualizationGroupType;
 
-/** Categorías del panel, en el orden y con los nombres de la referencia. */
+/** Categorías del panel. */
 export const VisualizationCategories: readonly { id: VisualizationGroupType; name: string }[] = [
   { id: G.PlayerVizs, name: 'Visualizaciones de Jugador' },
   { id: G.DrawingVizs, name: 'Dibujos' },

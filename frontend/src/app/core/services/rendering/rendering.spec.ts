@@ -5,7 +5,7 @@ import { createFreehandOptions, createLineOptions } from '../../factories/render
 import { shapeFromGesture } from './drawing-gesture';
 import { AnnotationDatabase } from '../database/annotation-database';
 import { toBuiltinVisualization } from '../visualization-catalog';
-import { BuiltinPresetsData } from '../visualization-catalog.data';
+import { BuiltinDesigns as BuiltinPresetsData } from '../visualization-designs';
 import type { FieldRadarRenderer } from './fields/field-radar.renderer';
 import { createCircleOptions, createPolygonOptions, createRingAnnotationOptions, createShape3dOptions, createShapePlanarAnnotationOptions } from '../../factories/rendering/shape-options.factory';
 import { createGroupVideoAnnotationOptions } from '../../factories/rendering/group-options.factory';
@@ -603,19 +603,21 @@ describe('conexion con el reproductor', () => {
     controller.tearDown();
   });
 
-  it('las áreas de equipo del radar van del color de los puntos de su equipo, y ninguna otra visualización cambia', () => {
-    const changed = BuiltinPresetsData.flatMap((data) => {
-      const { items } = toBuiltinVisualization(data);
-      return items.flatMap((item, i) => {
-        const team = items.find((parent) => parent.key === item.parentKey)?.options['metadata']?.teamType;
-        return item.innerType === VideoComponentType.Text || item.options === data.items[i].options ? [] : [[data.id, item.innerType, team, item.options['color']?.color]];
-      });
-    });
-    expect(changed.filter(([, type]) => type !== VideoComponentType.FieldRadar)).toEqual([
-      ['builtin|field-radar-2d-team-size', VideoComponentType.ShapePlanar, 'home', colorToCss({ color: TrackRoleColors.team0, opacity: 60 })],
-      ['builtin|field-radar-2d-team-size', VideoComponentType.ShapePlanar, 'away', colorToCss({ color: TrackRoleColors.team1, opacity: 60 })],
+  it('los radares y sus áreas de equipo van del color de los recuadros del video', () => {
+    const items = BuiltinPresetsData.flatMap((data) => toBuiltinVisualization(data).items);
+    const radars = items.filter((item) => item.innerType === VideoComponentType.FieldRadar);
+    expect(radars).toHaveLength(6);
+    for (const { options } of radars) {
+      expect([options['teamAColor'].color, options['teamBColor'].color, options['teamCColor'].color].map((c: string) => c.toLowerCase()))
+        .toEqual([TrackRoleColors.team0, TrackRoleColors.team1, TrackRoleColors.referee].map((c) => c.toLowerCase()));
+    }
+    const board = toBuiltinVisualization(BuiltinPresetsData.find((data) => data.id === 'builtin|field-radar-2d-team-size')!).items;
+    const areas = board.filter((item) => item.innerType === VideoComponentType.ShapePlanar)
+      .map((item) => [board.find((parent) => parent.key === item.parentKey)?.options['metadata']?.teamType, item.options['color'].color]);
+    expect(areas).toEqual([
+      ['home', colorToCss({ color: TrackRoleColors.team0, opacity: 30 })],
+      ['away', colorToCss({ color: TrackRoleColors.team1, opacity: 30 })],
     ]);
-    expect(changed).toHaveLength(8);
   });
 
   it('no guarda visualizaciones 3D sin calibración activa y explica el motivo', () => {

@@ -5,6 +5,8 @@ import { VisualizationService, toolName } from '../visualization.service';
 import { AnnotationEditorService, DrawingTool } from './annotation-editor.service';
 import { CanvasGesture, DrawingSessionService } from './drawing-session.service';
 import { quickColors, quickPieces, recolor, type QuickChange, type QuickColor } from './element-settings/quick-settings';
+import { AutomatedTrackingDataService } from '../automated-tracking-data.service';
+import { teamColorEdits } from './element-settings/team-color';
 import { groupMemberChanges, trackListChanges } from './element-settings/track-list';
 
 /** Herramienta suelta (`tool|arrow`) o visualización del catálogo (`builtin|ring-1`). */
@@ -102,6 +104,7 @@ export class DrawingTrayService {
   private readonly _session = inject(DrawingSessionService);
   private readonly _editor = inject(AnnotationEditorService);
   private readonly _visualizations = inject(VisualizationService);
+  private readonly _tracking = inject(AutomatedTrackingDataService);
 
   readonly colors = signal<readonly string[]>(read(Keys.colors, isColorList, [...DefaultColors]));
   /** Color del próximo dibujo; `null` = los propios de cada visualización. */
@@ -286,7 +289,11 @@ export class DrawingTrayService {
       }
       const color = this.color() ?? DefaultColors[0];
       this._tint(documents, color, opacity * 100);
-    } else if (this.color()) this._tint(documents, this.color()!);
+    } else if (this.color()) {
+      this._tint(documents, this.color()!);
+      // Lo eligió el usuario: no cambia al elegir jugador.
+      for (const item of documents) delete item.options!['teamColor'];
+    }
     for (const item of documents) item.originalOptions = structuredClone(item.options);
   }
 
@@ -295,7 +302,7 @@ export class DrawingTrayService {
     for (const root of documents.filter((item) => !item.parentId && item.options?.['isTracking'])) {
       applyChanges(documents, [
         ...trackListChanges(root, [trackId]).map((change) => ({ id: root._id, ...change })),
-        ...groupMemberChanges(documents, root, [trackId]).flatMap(({ id, changes }) => changes.map((change) => ({ id, ...change }))),
+        ...[...groupMemberChanges(documents, root, [trackId]), ...teamColorEdits(documents, root, this._tracking.teamColors(root.mediaId, [trackId]))].flatMap(({ id, changes }) => changes.map((change) => ({ id, ...change }))),
       ]);
     }
   }

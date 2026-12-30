@@ -20,7 +20,11 @@ describe('tamaños de visualizaciones 3D', () => {
     scaleSizesToField('shape-planar', shape, 2);
     expect(shape.size.x.value).toBeCloseTo(0.26);
     expect(shape.size.y.value).toBeCloseTo(0.06);
-    expect(shape.borderRadius.value).toBeCloseTo(0.32);
+    // El rectángulo guarda la raíz del radio: al doble de tamaño, el doble de radio.
+    expect(shape.borderRadius.value ** 2).toBeCloseTo(0.16 ** 2 * 2);
+    const hexagon = { size: { x: { value: 0.1 }, y: { value: 0.1 } }, borderRadius: { value: 0.02 }, shapeType: { selected: 'hexagon' } };
+    scaleSizesToField('shape-planar', hexagon, 2);
+    expect(hexagon.borderRadius.value).toBeCloseTo(0.04);
     // El borde no se escala.
     expect(shape.strokeWidth.value).toBe(0.2);
 

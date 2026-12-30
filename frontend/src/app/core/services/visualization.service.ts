@@ -150,14 +150,16 @@ const FieldFactorStep = 0.01;
  * mismos campos que la referencia (updatePayloadByFactor). Los bordes no se escalan.
  */
 export function scaleSizesToField(innerType: string, options: Record<string, any>, factor: number): void {
-  const scale = (field: { value?: number } | undefined) => {
-    if (field && typeof field.value === 'number') field.value *= factor;
+  const scale = (field: { value?: number } | undefined, by = factor) => {
+    if (field && typeof field.value === 'number') field.value *= by;
   };
   switch (innerType) {
     case VideoComponentType.ShapePlanar:
       scale(options['size']?.x);
       scale(options['size']?.y);
-      scale(options['borderRadius']);
+      // El rectángulo guarda la raíz del radio: escalada igual que el tamaño, sus esquinas quedaban casi
+      // cuadradas. Triángulo y hexágono guardan el radio.
+      scale(options['borderRadius'], ['triangle', 'hexagon'].includes(options['shapeType']?.selected) ? factor : Math.sqrt(factor));
       break;
     case VideoComponentType.Ring:
     case VideoComponentType.Halo:
