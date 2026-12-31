@@ -14,6 +14,7 @@
 pub mod appearance;
 pub mod assignment;
 pub mod camera;
+pub mod crossings;
 pub mod detector;
 pub mod follow;
 pub mod follow_run;
@@ -133,6 +134,9 @@ pub struct TrackingStats {
     /// Cuadros de cajas estimadas quitados porque saltaban mas de lo posible.
     #[serde(default)]
     pub dropped_estimates: usize,
+    /// Cruces entre companeros donde los numeros habian salido cambiados y se corrigieron.
+    #[serde(default)]
+    pub crossing_swaps: usize,
     pub tracks: usize,
     pub scene_cuts: usize,
     /// Fraccion de detecciones seguras que terminaron dentro de un track.
@@ -245,10 +249,17 @@ impl TrackingStream {
     let (linked, links) = offline::link_fragments(fragments, &cameras, &changes, fps, params, teams.as_ref());
     let cumulative = geometry::accumulate(&cameras);
     // Pasos imposibles (el numero paso a otra persona): el track se corta antes de rellenar.
-    let (linked, jump_cuts) = offline::split_at_jumps(linked, &cumulative, fps, params);
+    let (mut linked, jump_cuts) = offline::split_at_jumps(linked, &cumulative, fps, params);
+    let cuts: Vec<usize> = (0..changes.len()).filter(|&t| changes[t] >= params.scene_cut_threshold).collect();
+    // Companeros que salieron de un cruce con el numero del otro.
+    let crossed = if std::env::var("TOBBY_SIN_REVISAR_CRUCES").is_err() {
+        let scene = crossings::Scene { cumulative: &cumulative, cuts: &cuts, fps };
+        crossings::review_crossings(&mut linked, &scene, teams.as_ref(), params.referee_vote)
+    } else {
+        crossings::CrossingReview::default()
+    };
 
     // En los cruces, los pies del que queda tapado no son los de su caja.
-    let mut linked = linked;
     if std::env::var("TOBBY_SIN_CRUCES").is_err() {
         offline::fix_crossing_feet(&mut linked, &cumulative, fps, params);
     }
@@ -276,7 +287,6 @@ impl TrackingStream {
     // Orden de aparicion para numerar 1..N.
     kept.sort_by_key(|(t, _)| (t.first_frame(), t.id));
     let refs: Vec<&online::Tracklet> = kept.iter().map(|(t, _)| *t).collect();
-    let cuts: Vec<usize> = (0..changes.len()).filter(|&t| changes[t] >= params.scene_cut_threshold).collect();
     let roles = offline::assign_roles(&refs, params, &cuts);
 
     let mut stats = TrackingStats {
@@ -287,6 +297,7 @@ impl TrackingStream {
         doubtful_links: links.iter().filter(|l| l.doubtful).count(),
         jump_cuts: jump_cuts + team_cuts,
         dropped_estimates,
+        crossing_swaps: crossed.swapped,
         tracks: kept.len(),
         scene_cuts: changes.iter().filter(|&&c| c >= params.scene_cut_threshold).count(),
         ..Default::default()
