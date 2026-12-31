@@ -1,6 +1,7 @@
 import { colorToCss } from '../../../components/controls/edit-event';
 import { TrackRoleColors } from '../../../constants/tracking-data.constants';
 import { parseCssColor } from '../../../utils/css-color';
+import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import type { AnnotationDocument } from '../../database/annotation-database';
 
 /** Color de Tobby: el de las marcas que no siguen a nadie, o a jugadores de equipos distintos. */
@@ -30,6 +31,7 @@ const sameColor = (a: string, b: string): boolean => {
 /**
  * Añade a esos cambios hechos por el usuario que los colores elegidos dejan de ser del equipo:
  * aunque elija uno de los que pone Tobby, no cambian al elegir jugador. La transparencia no cuenta.
+ * En «Fuera de Juego» también apaga el verde o rojo automático de esa línea, que tapaba el elegido.
  */
 export function withChosenColors<T extends { id: string; path: string; value: unknown }>(items: readonly AnnotationDocument[], changes: readonly T[]): (T | { id: string; path: string; value: unknown })[] {
   const kept = [...new Set(changes.map(({ id }) => id))].flatMap((id) => {
@@ -38,7 +40,14 @@ export function withChosenColors<T extends { id: string; path: string; value: un
     const chosen = changes.filter((change) => change.id === id && fields.includes(change.path) && !sameColor(options![change.path]?.color ?? '', (change.value as { color?: string } | null)?.color ?? '')).map(({ path }) => path);
     return chosen.length ? [{ id, path: 'teamColor', value: { ...options!['teamColor'], fields: fields.filter((path) => !chosen.includes(path)) } }] : [];
   });
-  return [...changes, ...kept];
+  const manual = changes.flatMap(({ id, path, value }) => {
+    const line = path === 'color' ? items.find((item) => item._id === id) : undefined;
+    const offside = line && items.find((item) => item._id === line.parentId && item.innerType === VideoComponentType.Offside);
+    const attack = (line?.options?.['metadata'] as { subType?: string } | undefined)?.subType === 'attack';
+    if (!offside?.options?.['automaticColor']?.checked || !attack || sameColor(line!.options!['color']?.color ?? '', (value as { color?: string } | null)?.color ?? '')) return [];
+    return [{ id: offside._id, path: 'automaticColor', value: { ...offside.options['automaticColor'], checked: false } }];
+  });
+  return [...changes, ...kept, ...manual];
 }
 
 /** Los mismos cambios para el dibujo y todas las piezas que lleva dentro. */

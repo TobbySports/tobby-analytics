@@ -83,3 +83,13 @@ it('un color elegido por el usuario no cambia al elegir jugador, aunque sea uno 
   // Cambiar solo la transparencia no es elegir otro color.
   expect(withChosenColors([item], [{ id: 'a', path: 'color', value: { color: `${TobbyYellow}80` } }])).toHaveLength(1);
 });
+
+it('elegir el color de la línea de fuera de juego apaga el automático, que lo tapaba', () => {
+  const line = (id: string, subType: string) => ({ _id: id, parentId: 'fdj', innerType: 'line', options: { color: { color: TobbyYellow }, metadata: { type: 'offside', subType } } });
+  const items = [{ _id: 'fdj', innerType: 'offside', options: { automaticColor: { checked: true } } }, line('a', 'attack'), line('d', 'defense')] as unknown as AnnotationDocument[];
+  const pick = (id: string, color: string) => withChosenColors(items, [{ id, path: 'color', value: { color } }]).slice(1);
+  expect(pick('a', '#ff00ff')).toEqual([{ id: 'fdj', path: 'automaticColor', value: { checked: false } }]);
+  // La defensa nunca fue automática, y cambiar solo la transparencia no elige otro color.
+  expect(pick('d', '#ff00ff')).toEqual([]);
+  expect(pick('a', `${TobbyYellow}80`)).toEqual([]);
+});

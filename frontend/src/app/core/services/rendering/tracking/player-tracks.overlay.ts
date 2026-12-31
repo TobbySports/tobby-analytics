@@ -183,13 +183,25 @@ export class PlayerTracksOverlay {
     return true;
   }
 
-  /** El jugador cuya caja contiene ese punto de la imagen (0..1); si hay varias, la más chica. */
-  trackAt(u: number, v: number): number | null {
+  /**
+   * El jugador cuya caja contiene ese punto de la imagen (0..1); si hay varias, la más chica.
+   * `reach`: si no cae en ninguna, la más cercana dentro de ese margen.
+   */
+  trackAt(u: number, v: number, reach: { u: number; v: number } | null = null): number | null {
     const pad = 0.004;
     let best: PlayerTrackBox | null = null;
     for (const b of this._last) {
       if (u < b.u1 - pad || u > b.u2 + pad || v < b.v1 - pad || v > b.v2 + pad) continue;
       if (!best || (b.u2 - b.u1) * (b.v2 - b.v1) < (best.u2 - best.u1) * (best.v2 - best.v1)) best = b;
+    }
+    if (best || !reach || !(reach.u > 0) || !(reach.v > 0)) return best?.id ?? null;
+    let nearest = 1;
+    for (const b of this._last) {
+      const away = Math.hypot(Math.max(b.u1 - u, 0, u - b.u2) / reach.u, Math.max(b.v1 - v, 0, v - b.v2) / reach.v);
+      if (away <= nearest) {
+        nearest = away;
+        best = b;
+      }
     }
     return best?.id ?? null;
   }

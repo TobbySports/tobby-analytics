@@ -1886,7 +1886,7 @@ export class PlaybackPanelComponent implements AfterViewInit, OnDestroy {
     const target = this._workspaceTimeline();
     const controller = this._canvasController;
     if (!target || !controller) return;
-    const track = at ? controller.playerTrackAt(at.clientX, at.clientY) : null;
+    const track = at ? controller.playerTrackAt(at.clientX, at.clientY, true) : null;
     const point = at ? controller.input.worldPoint(at.clientX, at.clientY) : null;
     this.playback()?.pause();
     void this._visualizations.buildPresetInteractive(id, target, this.session.currentTime(), this.session.aspect(), point).then((documents) => {

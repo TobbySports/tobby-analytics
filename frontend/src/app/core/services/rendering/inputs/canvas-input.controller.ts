@@ -36,6 +36,12 @@ interface Gesture {
   leftPan: boolean;
 }
 
+/** Cuánto puede fallar un clic junto a un dibujo, en píxeles: muchas líneas miden uno o dos. */
+const PickSlop = [1, 2, 3, 4, 5, 6, 7, 8];
+const PickDirections = Array.from({ length: 8 }, (_, i) => [Math.cos((i * Math.PI) / 4), Math.sin((i * Math.PI) / 4)] as const);
+/** Hasta esta distancia del centro cuenta tocar dentro de un aro: en uno enorme, el medio es el vídeo. */
+const InsideRingPixels = 60;
+
 /** Entrada de un solo lienzo. Los consumidores convierten los gestos de edición en comandos. */
 export class CanvasInputController {
   private readonly objects = new Set<THREE.Object3D>();
@@ -154,8 +160,54 @@ export class CanvasInputController {
     return { x: point.x, y: point.y };
   }
 
-  /** Lo que hay bajo ese punto. `seenOnly`: sin contar lo que ahora no pinta nada (una estela que aún no empieza). */
+  /**
+   * Lo que se elige al tocar ese punto: lo que hay justo ahí y, si solo está el vídeo, el dibujo
+   * que pasa al lado o el aro que lo rodea. `seenOnly`: solo lo que se ve justo ahí (el borrador
+   * tiene su propia goma).
+   */
   pick(clientX: number, clientY: number, seenOnly = false): CanvasHit | null {
+    const exact = this.pickExact(clientX, clientY, seenOnly);
+    if (seenOnly || (exact && !this.isBackground(exact))) return exact;
+    for (const slop of PickSlop) {
+      for (const [x, y] of PickDirections) {
+        const near = this.pickExact(clientX + x * slop, clientY + y * slop, true);
+        if (near && !this.isBackground(near)) return near;
+      }
+    }
+    return this.pickInsideRing(clientX, clientY) ?? exact;
+  }
+
+  private isBackground(hit: CanvasHit): boolean {
+    const renderer = this.engine.getRendererObject(hit.rendererId);
+    return !renderer || isMediaComponent(renderer.type);
+  }
+
+  /** El aro más chico que rodea ese punto. */
+  private pickInsideRing(clientX: number, clientY: number): CanvasHit | null {
+    const ndc = this.ndc(clientX, clientY);
+    const rect = this.canvas?.getBoundingClientRect();
+    if (!ndc || !rect) return null;
+    const raycaster = new THREE.Raycaster();
+    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+    let best: { hit: CanvasHit; away: number } | null = null;
+    for (const { object, camera, rendererId } of this.pickable()) {
+      const radius = (object.userData as RendererUserData).pickRadius;
+      if (!radius || unseen(object)) continue;
+      const active = camera === this.engine.getActiveCamera3d();
+      setRayFromCamera(raycaster, active ? this.engine.activeCameraNdc(ndc) : ndc, camera);
+      const local = raycaster.ray.clone().applyMatrix4(object.matrixWorld.clone().invert()).intersectPlane(plane, new THREE.Vector3());
+      if (!local || Math.hypot(local.x, local.y) > radius) continue;
+      const projected = new THREE.Vector3().applyMatrix4(object.matrixWorld).project(camera);
+      const center = active ? this.engine.screenNdc(projected) : projected;
+      const away = Math.hypot(((center.x - ndc.x) * rect.width) / 2, ((center.y - ndc.y) * rect.height) / 2);
+      if (away > InsideRingPixels || (best && best.away <= away)) continue;
+      best = { hit: { rendererId, object, point: local.applyMatrix4(object.matrixWorld) }, away };
+    }
+    return best?.hit ?? null;
+  }
+
+  /** Lo que hay justo bajo ese punto. `seenOnly`: sin contar lo que ahora no pinta nada (una estela que aún no empieza). */
+  private pickExact(clientX: number, clientY: number, seenOnly: boolean): CanvasHit | null {
     const ndc = this.ndc(clientX, clientY);
     if (!ndc) return null;
     const raycaster = new THREE.Raycaster();
