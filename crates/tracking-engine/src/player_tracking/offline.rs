@@ -139,7 +139,7 @@ pub fn link_fragments(
 }
 
 /// Dos elementos distintos de un slice, mutables a la vez.
-fn pair_mut<T>(items: &mut [T], a: usize, b: usize) -> (&mut T, &mut T) {
+pub(crate) fn pair_mut<T>(items: &mut [T], a: usize, b: usize) -> (&mut T, &mut T) {
     assert_ne!(a, b, "un fragmento no se une consigo mismo");
     if a < b {
         let (left, right) = items.split_at_mut(b);
@@ -173,7 +173,7 @@ pub struct CleanFrame {
 
 /// Caja del cuadro `t` llevada al espacio del cuadro 0 (o al reves si `back`).
 /// El movimiento es de similitud: se transforman los pies y se escala el tamano.
-fn to_world(b: &BoxPx, cumulative: &[CameraMotion], t: usize, back: bool) -> BoxPx {
+pub(crate) fn to_world(b: &BoxPx, cumulative: &[CameraMotion], t: usize, back: bool) -> BoxPx {
     let m = if back { Some(cumulative[t]) } else { cumulative[t].inverse() };
     let Some(m) = m else { return *b };
     let s = m.scale();
@@ -312,11 +312,11 @@ impl TeamColors {
     }
 
     /// Hacia que equipo tira un color: positivo el primero, negativo el segundo.
-    fn balance(&self, s: &Signature) -> f64 {
+    pub(crate) fn balance(&self, s: &Signature) -> f64 {
         (appearance::hellinger(s, &self.teams[1]) - appearance::hellinger(s, &self.teams[0])) / self.separation
     }
 
-    fn side(&self, balance: f64) -> Option<bool> {
+    pub(crate) fn side(&self, balance: f64) -> Option<bool> {
         (balance.abs() > TEAM_COLOR_LEAN).then_some(balance > 0.0)
     }
 }

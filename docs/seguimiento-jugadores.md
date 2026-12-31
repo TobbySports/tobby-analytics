@@ -233,3 +233,17 @@ Cambios:
 - **Velocidad**: una pasada del detector para todos los jugadores (hasta 4 recortes en mosaico
   dentro de la entrada de 416×416, porque el modelo acepta una imagen por pasada); un jugador
   solo (nadie a menos de 1,5 alturas) se detecta un cuadro de cada dos; el video se lee a 540p.
+
+## Cruces entre compañeros (30 de diciembre de 2026)
+
+`player_tracking/crossings.rs` revisa cada cruce cuando ya se recorrió todo el tramo (idea de ARC-SORT, con el movimiento en lugar de una red de apariencia). Compara posición y velocidad limpias de 0,9 s antes y después. Solo intercambia los números si la otra opción explica mucho mejor el movimiento y el color dice que son del mismo equipo; si no, no toca nada.
+
+| Clips | Intercambios | Resultado |
+|---|---|---|
+| Con los que se ajustó: PSG ×3 y Bayern, 167 s | 1 | Correcto, visto a ojo (Bayern) |
+| Nacional, por televisión, 30 s | 1, antes de exigir el mismo equipo | Error: pasó el número a un rival. Ya no lo hace |
+| Nuevos: Fenerbahçe, Colombia (34 s), Tottenham, América y Villarreal, 274 s | 0 | Nada estropeado, nada corregido |
+
+Es prudente pero aporta poco. Descartado: decidir en metros (estropeaba un cruce bueno) y marcar los dudosos (30 avisos en 274 s; de 15 mirados a ojo, casi todos iban bien). Los grupos y los cruces largos siguen sin resolverse.
+
+`TOBBY_SIN_REVISAR_CRUCES=1` lo apaga para comparar.
