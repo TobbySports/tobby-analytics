@@ -154,6 +154,9 @@ export interface PlaybackCanvasOptions {
 }
 
 /** Clic para elegir jugador: sobre la caja de uno, o un punto de la imagen (0..1) donde no hay caja. */
+/** Al poner algo a un jugador, a cuántos píxeles de su recuadro sigue contando el clic. */
+const PlayerReachPixels = 16;
+
 export type PlayerPick = { trackId: number } | { u: number; v: number };
 
 /** Segundos alrededor del cuadro con los que se promedia el alto de un jugador. */
@@ -1030,7 +1033,8 @@ export class PlaybackCanvasController {
     this.input.clickInterceptor = handler
       ? (clientX, clientY) => {
           if (!this._playerPick) return false;
-          const trackId = this.playerTrackAt(clientX, clientY);
+          // Uniendo jugadores, tocar al lado también vale; si no, ese clic sirve para crear a uno sin detectar.
+          const trackId = this.playerTrackAt(clientX, clientY, keepSelection);
           if (trackId !== null) {
             this._playerPick({ trackId });
             return true;
@@ -1264,11 +1268,17 @@ export class PlaybackCanvasController {
   }
 
   /** El jugador del tracking cuya caja está bajo ese punto de la pantalla (o null). */
-  playerTrackAt(clientX: number, clientY: number): number | null {
+  playerTrackAt(clientX: number, clientY: number, near = false): number | null {
     if (!this._playerTracks) return null;
-    const world = this.input.worldPoint(clientX, clientY);
-    const uv = world ? (this._videoRenderers[0]?.canvasToUv(world.x, world.y) ?? null) : null;
-    return uv ? this._playerTracks.trackAt(uv[0], uv[1]) : null;
+    const uvAt = (x: number, y: number) => {
+      const world = this.input.worldPoint(x, y);
+      return world ? (this._videoRenderers[0]?.canvasToUv(world.x, world.y) ?? null) : null;
+    };
+    const uv = uvAt(clientX, clientY);
+    if (!uv) return null;
+    // El margen se mide en la pantalla: con zoom, la misma puntería abarca menos vídeo.
+    const beside = near ? (uvAt(clientX + PlayerReachPixels, clientY + PlayerReachPixels) ?? uvAt(clientX - PlayerReachPixels, clientY - PlayerReachPixels)) : null;
+    return this._playerTracks.trackAt(uv[0], uv[1], beside && { u: Math.abs(beside[0] - uv[0]), v: Math.abs(beside[1] - uv[1]) });
   }
 
   /** Vuelve a dibujar las cajas (por ejemplo, al cargar un resultado nuevo). */

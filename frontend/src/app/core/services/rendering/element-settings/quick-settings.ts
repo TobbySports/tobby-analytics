@@ -128,6 +128,12 @@ function colorSlots(item: AnnotationDocument): ColorSlot[] {
   });
 }
 
+/** Grosor del borde que lleva ese color; `null` si no es de un borde. */
+function borderWidth(item: AnnotationDocument, path: string): number | null {
+  const width = path === 'strokeColor' ? 'strokeWidth' : path === 'borderColor' ? 'borderWidth' : null;
+  return width && (optionsOf(item)[width]?.value ?? null);
+}
+
 /** Se nota en la imagen, ahora o cuando se creó: no es transparente ni un borde sin grosor. */
 function shows({ item, path, now, born }: ColorSlot): boolean {
   if (Math.max(now.a, born.a) <= 0.02) return false;
@@ -160,7 +166,12 @@ export function quickColors(pieces: readonly AnnotationDocument[]): QuickColor[]
     opacity: Math.round(Math.max(...slots.map((v) => v.now.a)) * 100),
     slots: slots.map((v) => ({ id: v.item._id, path: v.path })),
   });
-  if (pieces.length === 1) return colorSlots(pieces[0]).map((slot) => describe(slot.label, [slot]));
+  if (pieces.length === 1) {
+    // Un borde sin grosor no se ve de ningún color: aparece al darle grosor.
+    const slots = colorSlots(pieces[0]);
+    const seen = slots.filter((slot) => borderWidth(slot.item, slot.path) !== 0);
+    return (seen.length ? seen : slots).map((slot) => describe(slot.label, [slot]));
+  }
   let left = pieces.flatMap(colorSlots).filter(shows);
   const colors: QuickColor[] = [];
   while (left.length && colors.length < 2) {
@@ -409,15 +420,40 @@ function measureChange({ item, path, raw }: MeasureSlot, next: number): QuickCha
   return { id: item._id, path, value: { ...(field ?? {}), value: next } };
 }
 
+// Lo más chico que se puede pedir en «Rápidas» todavía se ve: por debajo, el dibujo desaparecía
+// del vídeo y parecía borrado.
+/** Trazo, en píxeles del vídeo. */
+const ThinnestLine = 1;
+/** Radio en metros, o en píxeles si no va en la cancha ni con un jugador. */
+const SmallestRadius = { m: 0.3, px: 6 } as const;
+/** Escala, en porcentaje. */
+const SmallestSize = 25;
+
+const OnlyLine = new Set<string>([VideoComponentType.Ring, VideoComponentType.Line, VideoComponentType.Freehand, VideoComponentType.Trace, VideoComponentType.FutureTrail]);
+
+/** Sin grosor no queda nada que ver: es una línea, o una figura con el relleno transparente. */
+function onlyStroke(item: AnnotationDocument): boolean {
+  if (OnlyLine.has(item.innerType)) return true;
+  const fill = quickDefinition(item.innerType)?.colors.find((v) => v.label === 'Relleno');
+  const color = fill && optionsOf(item)[fill.path];
+  return !!color && !optionsOf(item)['image'] && (parseColor(color.color ?? color)?.a ?? 1) <= 0.02;
+}
+
+function atLeast(measure: QuickMeasure | null, least: number): QuickMeasure | null {
+  return measure && { ...measure, min: Math.max(measure.min, least), change: (next) => measure.change(Math.max(next, least)) };
+}
+
 export function quickThickness(items: readonly AnnotationDocument[], pieces: readonly AnnotationDocument[], scale: QuickScale): QuickMeasure | null {
   const slots = pieces.flatMap((item) => thicknessSlot(items, item));
   // Un borde sin grosor de una etiqueta no decide el del anillo.
   const drawn = slots.filter((v) => v.raw > 0 && !(v.screen && slots.some((s) => !s.screen)));
-  return measure(items, drawn.length ? drawn : slots, scale, true);
+  const thickness = measure(items, drawn.length ? drawn : slots, scale, true);
+  return slots.some((v) => onlyStroke(v.item)) ? atLeast(thickness, ThinnestLine) : thickness;
 }
 
 export function quickRadius(items: readonly AnnotationDocument[], pieces: readonly AnnotationDocument[], scale: QuickScale): QuickMeasure | null {
-  return measure(items, pieces.flatMap((item) => radiusSlot(items, item)), scale, false);
+  const radius = measure(items, pieces.flatMap((item) => radiusSlot(items, item)), scale, false);
+  return atLeast(radius, radius ? SmallestRadius[radius.unit as 'm' | 'px'] ?? 0 : 0);
 }
 
 /** Tamaño de lo que no tiene radio: su escala, en porcentaje. */
@@ -429,11 +465,11 @@ export function quickSize(units: readonly AnnotationDocument[]): QuickMeasure | 
   return {
     value: Math.round(current * 100),
     unit: '%',
-    min: 1,
+    min: SmallestSize,
     max: 500,
     step: 1,
     decimals: 0,
-    change: (next) => sized.map((item) => ({ id: item._id, path: 'scaleAll', value: { ...(optionsOf(item)['scaleAll'] ?? {}), value: Math.min(5, Math.max(0.01, proportional(now(item), current, next / 100, 1))) } })),
+    change: (next) => sized.map((item) => ({ id: item._id, path: 'scaleAll', value: { ...(optionsOf(item)['scaleAll'] ?? {}), value: Math.min(5, Math.max(0.01, proportional(now(item), current, Math.max(next, SmallestSize) / 100, 1))) } })),
   };
 }
 

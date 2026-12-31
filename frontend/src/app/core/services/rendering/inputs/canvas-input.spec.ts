@@ -4,7 +4,7 @@ import { createBaseRendererOptions } from '../../../factories/rendering/base-ren
 import { VideoComponentType } from '../../../models/rendering/video-component-type.model';
 import { BaseObjectRenderer, type RenderingContext } from '../base-object.renderer';
 import { type GpuRenderer, RenderEngine } from '../render-engine';
-import { InputOrder, RenderingCanvasType } from '../rendering.model';
+import { InputOrder, RenderingCanvasType, type RendererUserData } from '../rendering.model';
 import { CanvasInputController, setRayFromCamera, type CanvasInputEvent } from './canvas-input.controller';
 
 class Square extends BaseObjectRenderer {
@@ -257,6 +257,39 @@ describe('entrada del lienzo', () => {
     expect(input.pick(500, 275)?.rendererId).toBe('bottom');
     bottom.setVisible(false);
     expect(input.pick(500, 275)).toBeNull();
+  });
+
+  it('no exige puntería: vale tocar al lado de una línea fina o dentro de un aro', () => {
+    const { input, context } = setup();
+    const figure = (id: string, geometry: THREE.BufferGeometry, x: number, pickRadius?: number) => {
+      const renderer = new Square(context, id);
+      renderer.mesh.geometry.dispose();
+      renderer.mesh.geometry = geometry as THREE.PlaneGeometry;
+      if (pickRadius) (renderer.mesh.userData as RendererUserData).pickRadius = pickRadius;
+      renderer.setPosition(x, 0.5, 0);
+      input.addSelectableObject(renderer.mesh);
+      return renderer;
+    };
+    // 450 px = 1 de alto: la línea mide menos de 1 px y el aro, 22 px de radio.
+    figure('línea', new THREE.PlaneGeometry(0.4, 0.002), 0.5);
+    figure('aro', new THREE.RingGeometry(0.048, 0.05, 32), 1.2, 0.05);
+    const at = (x: number, y: number, seenOnly = false) => input.pick(100 + x * 450, 50 + 0.5 * 450 + y, seenOnly)?.rendererId ?? null;
+    expect([at(0.5, 0), at(0.5, 6), at(0.5, 14)]).toEqual(['línea', 'línea', null]);
+    expect([at(1.2, 0), at(1.2, 12), at(1.2, 40)]).toEqual(['aro', 'aro', null]);
+    // El borrador tiene su propia goma: solo cuenta lo que toca.
+    expect([at(0.5, 6, true), at(1.2, 0, true)]).toEqual([null, null]);
+  });
+
+  it('en un aro enorme, el medio sigue siendo el vídeo', () => {
+    const { input, context } = setup();
+    const renderer = new Square(context, 'aro');
+    renderer.mesh.geometry.dispose();
+    renderer.mesh.geometry = new THREE.RingGeometry(0.4, 0.402, 64) as unknown as THREE.PlaneGeometry;
+    (renderer.mesh.userData as RendererUserData).pickRadius = 0.402;
+    input.addSelectableObject(renderer.mesh);
+    const x = 100 + (8 / 9) * 450;
+    expect(input.pick(x + 100, 275)).toBeNull();
+    expect(input.pick(x + 184, 275)?.rendererId).toBe('aro');
   });
 
   it('selecciona, alterna con Shift y retira la selección al destruir el objeto', () => {

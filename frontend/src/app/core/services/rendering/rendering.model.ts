@@ -41,6 +41,8 @@ export interface RendererUserData {
   storageType?: DataStorageType | null;
   is3d?: boolean;
   isSelectable?: boolean;
+  /** Aro cerrado: también se elige tocando dentro de este radio, en el espacio de la malla. */
+  pickRadius?: number;
   isGroupObject?: boolean;
   /** Ayudas de edicion (puntos de control...): siempre arriba de todo. */
   isEdition?: boolean;

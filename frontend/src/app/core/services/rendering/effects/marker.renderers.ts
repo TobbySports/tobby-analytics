@@ -168,6 +168,7 @@ export class RingRenderer extends BaseObjectRenderer<RingOptions> {
     this.addMesh(this.glowMesh, 'ring-glow', false, false, this.groupObject);
     (this.glowMesh.userData as RendererUserData).excludeFromFit = true;
     this.addMesh(this.ringMesh, 'ring', true, false, this.groupObject);
+    (this.ringMesh.userData as RendererUserData).pickRadius = 1;
     this.updateGeometry();
     this.updateMaterial();
   }

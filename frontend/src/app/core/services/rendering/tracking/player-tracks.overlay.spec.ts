@@ -50,6 +50,16 @@ describe('cajas del tracking', () => {
     expect(at(null)).toEqual(place);
   });
 
+  it('con margen, un clic al lado del recuadro cuenta como ese jugador', () => {
+    const overlay = new PlayerTracksOverlay({ boxesAt: () => [box(1, false), { ...box(2, false), u1: 0.24, u2: 0.3 }] }, fakeText);
+    const mesh = new THREE.Mesh();
+    new THREE.Group().add(mesh);
+    overlay.update({ mesh } as unknown as VideoRenderer, 'm', { currentTime: 0 } as HTMLVideoElement);
+    const reach = { u: 0.03, v: 0.05 };
+    expect([overlay.trackAt(0.15, 0.2), overlay.trackAt(0.21, 0.2), overlay.trackAt(0.15, 0.33)]).toEqual([1, null, null]);
+    expect([overlay.trackAt(0.21, 0.2, reach), overlay.trackAt(0.23, 0.2, reach), overlay.trackAt(0.15, 0.33, reach), overlay.trackAt(0.5, 0.2, reach)]).toEqual([1, 2, 1, null]);
+  });
+
   it('una caja detectada es un rectángulo (4 lados)', () => {
     expect(drawn([box(1, false)]).vertices).toBe(8);
   });
